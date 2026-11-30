@@ -26,6 +26,13 @@ const listLeads = async (c: AjcoreConfig) => (await ajcore<{ leads?: RawLead[] }
 /** Settings → AJOps "Save": proves the URL, user and password work and the user has Ops access. */
 export async function testAjcore(c: AjcoreConfig) { await ajcore(c, '/ops/leads?per_page=1'); }
 
+/** Fills phone/email on an existing AJOps lead (AJCore PATCH changes only the fields sent). */
+export async function patchAjopsLead(id: number, fields: { phone?: string; email?: string }) {
+  const c = (await readState()).integrations.ajcore;
+  if (!ajcoreConfigured(c) || (!fields.phone && !fields.email)) return;
+  await ajcore(c, `/ops/leads/${id}`, { method: 'PATCH', body: JSON.stringify(fields) });
+}
+
 export type AjopsResult = { key: string; status: 'created' | 'exists' | 'skipped' | 'failed'; id: number; name: string; error: string };
 
 /** Adds the selected lead emails' prospects to AJOps (one at a time) and remembers the AJOps lead id on each email. */
@@ -44,13 +51,17 @@ export async function addToAjops(scoped: AadOSState, keys: string[]): Promise<{ 
     try {
       if (!row || !lead) throw new Error('Email not found.');
       if (lead.ajopsId) { results.push({ key, status: 'exists', id: lead.ajopsId, name, error: '' }); continue; }
-      if (!lead.phone && !lead.email) { results.push({ key, status: 'skipped', id: 0, name, error: 'No phone or email found for this prospect.' }); continue; }
-      const email = lead.email.toLowerCase(), phone = digits10(lead.phone);
+      if (lead.scam) { results.push({ key, status: 'skipped', id: 0, name, error: `Likely scam: ${lead.scam}` }); continue; }
+      // Zillow before the helper has read the contact page: use Zillow's relay address (mail to it reaches the renter).
+      const relay = lead.source === 'zillow' ? (row.sender.match(/[\w.+-]+@convo\.zillow\.com/i) || [''])[0].toLowerCase() : '';
+      const leadEmail = lead.email || relay;
+      if (!lead.phone && !leadEmail) { results.push({ key, status: 'skipped', id: 0, name, error: 'No phone or email found for this prospect.' }); continue; }
+      const email = leadEmail.toLowerCase(), phone = digits10(lead.phone);
       const match = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || 0;
       if (match) { saved.set(row.id, match); results.push({ key, status: 'exists', id: match, name, error: '' }); continue; }
       const source = lead.source === 'zillow' ? 'Zillow' : lead.source === 'rent.com' ? 'Rent.com' : 'Email lead';
-      const notes = `Added from AadOS (Leads tab).\nEmail: ${row.subject}\nReceived: ${row.receivedAt}`;
-      const created = await ajcore<{ lead?: { id: number } }>(c, '/ops/leads', { method: 'POST', body: JSON.stringify({ name: name || 'Unknown prospect', email: lead.email, phone: lead.phone, source, notes, status: 'new', ...(c.siteUuid ? { site_uuid: c.siteUuid } : {}) }) });
+      const notes = `Added from AadOS (Leads tab).\nEmail: ${row.subject}\nReceived: ${row.receivedAt}${relay && !lead.email ? `\nEmail is Zillow's relay address (forwards to the renter).${lead.url ? `\nPhone: ${lead.url}` : ''}` : ''}`;
+      const created = await ajcore<{ lead?: { id: number } }>(c, '/ops/leads', { method: 'POST', body: JSON.stringify({ name: name || 'Unknown prospect', email: leadEmail, phone: lead.phone, source, notes, status: 'new', ...(c.siteUuid ? { site_uuid: c.siteUuid } : {}) }) });
       const id = Number(created.lead?.id) || 0;
       if (!id) throw new Error('AJCore did not return a lead id.');
       if (email) byEmail.set(email, id);

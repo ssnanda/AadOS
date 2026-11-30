@@ -17,12 +17,29 @@ const cleanPhone = (s: string) => { const d = s.replace(/\D/g, '').replace(/^1(?
 const goodEmail = (e: string) => /^[\w.+'-]+@[\w-]+(\.[\w-]+)+$/.test(e) && !PLATFORM.test(e.split('@')[1] || '') && !/^(no-?reply|mail|info|support|notifications?)@/i.test(e);
 const displayName = (sender: string) => sender.replace(/<[^>]*>/g, '').replace(/["']/g, '').trim();
 
+/**
+ * Zillow relay scams: the "renter's message" carries a link (often disguised, e.g. "https://a3hjyc%2Eabout-renter…"
+ * or a tinyurl), or the "renter" poses as Zillow ("Assistant Zllw"). Real renters write plain text. '' = looks fine.
+ */
+export function scamReason(body: string, name: string): string {
+  const at = body.search(/renter['’]?s\s+message|\bsays\s*:/i);
+  // The renter's own words only: stop where Zillow's boilerplate (buttons, safety notice, footer) starts.
+  const tail = at >= 0 ? body.slice(at, at + 800) : body;
+  const end = tail.slice(20).search(/send application|reply directly|reply on zillow|some rental inquiries|learn about staying safe|see [^\n]{0,40}contact info|unsubscribe/i);
+  const msg = end >= 0 ? tail.slice(0, end + 20) : tail;
+  if (/https?:\/\/|\bwww\.|%2E|\b(?:tinyurl|bit\.ly|t\.co|rb\.gy|cutt\.ly|is\.gd|shorturl)\b|\b[\w-]+\.(?:help|xyz|top|click|link|site|online|info|ly)\b/i.test(msg)) return 'Link in the renter\'s message';
+  if (/\b(z+i?l+o?w|zillow|assistant|support|admin|team|verification)\b/i.test(name)) return `Renter name “${name}” poses as Zillow`;
+  if (/advertisement needs updating|verify your (identity|account|listing)|listing (will be )?(removed|suspended)|scan (the|this) qr/i.test(msg)) return 'Account/listing scare message';
+  return '';
+}
+
 /** Labelled details in the email itself, plus the Zillow contact link if there is one. */
 export function extractContact(html: string, text: string, sender: string): Omit<LeadContact, 'checkedAt'> {
   const body = text || htmlToText(html);
   const label = (re: RegExp) => (body.match(re)?.[1] || '').trim();
   // Stop at the next label: some bodies come through as one line ("Name: X Phone: … Email: …").
-  const name = label(/\bName\s*:\s*\n?\s*([^\n]{2,60}?)(?=\s+(?:Phone|Mobile|Cell|Tel|E-?mail|Move-in|Message|Address)\b|\s*\n|\s*$)/i);
+  const renter = label(/\bRenter['’]?s\s+name\s*:?\s*\n\s*([^\n]{2,60})/i);
+  const name = renter || label(/\bName\s*:\s*\n?\s*([^\n]{2,60}?)(?=\s+(?:Phone|Mobile|Cell|Tel|E-?mail|Move-in|Message|Address)\b|\s*\n|\s*$)/i);
   let phone = cleanPhone(label(/\b(?:Phone|Mobile|Cell|Tel)(?:\s*number)?\s*:\s*\n?\s*([+()\d][\d\s().+-]{6,20})/i));
   let email = label(/\bE-?mail(?:\s*address)?\s*:\s*\n?\s*([\w.+'-]+@[\w.-]+\.\w+)/i).toLowerCase();
   if (!phone) phone = cleanPhone(decode(html.match(/href=["']tel:([^"']+)["']/i)?.[1] || ''));
@@ -34,7 +51,12 @@ export function extractContact(html: string, text: string, sender: string): Omit
     if (/inquiry-contact/.test(href) || /contact info/.test(label)) { url = href; break; }
   }
   const zillow = /zillow/i.test(sender) || /zillow\.com/i.test(url) || /@convo\.zillow\.com/i.test(sender);
-  return { name: name || (zillow ? displayName(sender) : ''), phone, email: goodEmail(email) ? email : '', url: /^https:\/\//i.test(url) ? url : '', source: zillow ? 'zillow' : /rent\.com/i.test(sender) ? 'rent.com' : 'email', error: '' };
+  // Zillow: "Andrea Arguello says:" in the body, else the sender's display name (never a bare relay address), else
+  // the first name in the subject is not available here, so the caller's subject fallback applies.
+  const said = (body.match(/([A-Z][\w'’-]+(?:[ \t]+[A-Z][\w'’-]+){0,3})[ \t]+says[ \t]*:/) || [])[1] || '';
+  const shown = displayName(sender);
+  const finalName = name || (zillow ? said || (shown.includes('@') ? '' : shown) : '');
+  return { scam: zillow ? scamReason(body, finalName) : '', name: finalName, phone, email: goodEmail(email) ? email : '', url: /^https:\/\//i.test(url) ? url : '', source: zillow ? 'zillow' : /rent\.com/i.test(sender) ? 'rent.com' : 'email', error: '' };
 }
 
 const zillowHost = (u: string) => { try { const h = new URL(u).hostname.toLowerCase(); return h === 'zillow.com' || h.endsWith('.zillow.com'); } catch { return false; } };
@@ -46,7 +68,7 @@ const normName = (n: string) => n.toLowerCase().replace(/[^a-z\s]/g, ' ').replac
  * emails by inquiry id (when the stored link carries it), else by the prospect's full name, preferring the inquiry
  * date in the URL. Every unresolved email of that prospect gets the contact.
  */
-export async function saveBrowserContact(input: { url: string; name: string; phone: string; email: string }): Promise<{ matched: number }> {
+export async function saveBrowserContact(input: { url: string; name: string; phone: string; email: string }): Promise<{ matched: number; ajops: { id: number; phone?: string; email?: string }[] }> {
   if (!zillowHost(input.url)) throw new Error('Only zillow.com contact pages are accepted.');
   const phone = cleanPhone(input.phone), email = goodEmail(input.email.toLowerCase()) ? input.email.toLowerCase() : '';
   if (!phone && !email) throw new Error('No phone or email on the page.');
@@ -55,6 +77,7 @@ export async function saveBrowserContact(input: { url: string; name: string; pho
   const date = u.searchParams.get('date') || ''; // MM/DD/YY
   const name = normName(input.name);
   let matched = 0;
+  const updates = new Map<number, { phone?: string; email?: string }>();
   await updateState((s) => {
     const open = s.items.filter((i) => i.lead?.source === 'zillow' && !(i.lead.phone && i.lead.email));
     let hits = inquiry ? open.filter((i) => i.lead!.url.includes(inquiry)) : [];
@@ -63,14 +86,24 @@ export async function saveBrowserContact(input: { url: string; name: string; pho
       const sameDay = hits.filter((i) => { const d = new Date(i.receivedAt); return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${String(d.getFullYear()).slice(2)}` === date; });
       if (sameDay.length) hits = [...new Set([...sameDay, ...hits])];
     }
-    for (const i of hits) { i.lead = { ...i.lead!, phone: i.lead!.phone || phone, email: i.lead!.email || email, error: '', checkedAt: new Date().toISOString() }; matched++; }
+    for (const i of hits) {
+      const before = i.lead!;
+      // Already in AJOps: fill the fields it lacked (phone; email when AJOps got Zillow's relay address).
+      if (before.ajopsId && !updates.has(before.ajopsId)) {
+        const u: { phone?: string; email?: string } = {};
+        if (phone && !before.phone) u.phone = phone;
+        if (email && !before.email) u.email = email;
+        if (u.phone || u.email) updates.set(before.ajopsId, u);
+      }
+      i.lead = { ...before, phone: before.phone || phone, email: before.email || email, error: '', checkedAt: new Date().toISOString() }; matched++;
+    }
   });
-  return { matched };
+  return { matched, ajops: [...updates].map(([id, u]) => ({ id, ...u })) };
 }
 
 // Saved results are reused; ↻ (force) re-reads an email that has no phone/email yet.
-// A name saved by the earlier parser that ran into the next label ("X Phone: …") is re-read once.
-const fresh = (c: LeadContact | undefined, force: boolean) => Boolean(c) && !/\b(phone|e-?mail)\s*:/i.test(c!.name) && (Boolean(c!.phone || c!.email) || !force);
+// A name saved by the earlier parser (ran into the next label, or a bare relay address) is re-read once.
+const fresh = (c: LeadContact | undefined, force: boolean) => Boolean(c) && c!.scam !== undefined && !/\b(phone|e-?mail)\s*:|@/i.test(c!.name) && (Boolean(c!.phone || c!.email) || !force);
 
 /** Contacts for the given row keys (scoped state). Missing ones are looked up now (bodies read, 3 at a time) and saved. */
 export async function leadContacts(scoped: AadOSState, keys: string[], force = false): Promise<Record<string, LeadContact>> {
@@ -88,6 +121,7 @@ export async function leadContacts(scoped: AadOSState, keys: string[], force = f
   await fetchBodies(state, jobsFor(state, items), async ({ item }, body) => {
     remember(bodyKey(item.pipelineId, item.messageId), body);
     const c = extractContact(body.html, body.text, item.sender);
+    if (!c.name) c.name = (item.subject.match(/^(.{2,40}?)\s+is\s+(?:requesting|interested)\b/i) || [])[1] || '';
     if (c.source === 'zillow' && c.url && !c.phone && !c.email) c.error = 'Open the Zillow contact page; the AadOS Zillow helper sends the details back.';
     found.set(item.id, { ...c, checkedAt: new Date().toISOString() });
   });

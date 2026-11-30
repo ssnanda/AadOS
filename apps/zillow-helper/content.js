@@ -30,7 +30,8 @@
     sent = true;
     chrome.runtime.sendMessage({ type: 'aados-contact', url: location.href, ...c }, (r) => {
       if (chrome.runtime.lastError) return badge('AadOS helper: ' + chrome.runtime.lastError.message, false);
-      badge(r && r.ok ? (r.matched ? `Sent to AadOS ✓ (${r.matched} lead email${r.matched === 1 ? '' : 's'})` : 'AadOS: no matching lead email found') : 'AadOS: ' + ((r && r.error) || 'failed'), Boolean(r && r.ok && r.matched));
+      const aj = r && r.ok ? (r.ajopsUpdated ? ` · AJOps updated` : r.ajopsError ? ` · AJOps: ${r.ajopsError}` : '') : '';
+      badge(r && r.ok ? (r.matched ? `Sent to AadOS ✓ (${r.matched} lead email${r.matched === 1 ? '' : 's'})${aj}` : 'AadOS: no matching lead email found') : 'AadOS: ' + ((r && r.error) || 'failed'), Boolean(r && r.ok && r.matched && !r.ajopsError));
     });
     return true;
   };

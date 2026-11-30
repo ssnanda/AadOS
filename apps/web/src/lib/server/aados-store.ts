@@ -74,7 +74,7 @@ export type PipelineItem = {
   /** Zoho folder holding the message (needed to fetch its body). */
   folderId?: string;
   /** Leads tab: prospect contact pulled from the email (or its Zillow contact link). Local only; see lead-contacts.ts. */
-  lead?: { name: string; phone: string; email: string; url: string; source: 'zillow' | 'rent.com' | 'email'; error: string; checkedAt: string; /** AJOps (AJCore) lead id once added. */ ajopsId?: number };
+  lead?: { name: string; phone: string; email: string; url: string; source: 'zillow' | 'rent.com' | 'email'; error: string; checkedAt: string; /** AJOps (AJCore) lead id once added. */ ajopsId?: number; /** Why the email looks like a scam ('' = checked, looks fine; undefined = not checked yet). */ scam?: string };
   facts: Record<string, string | number | boolean>;
 };
 // Shared OAuth app credentials per provider; one OAuth client serves many accounts.

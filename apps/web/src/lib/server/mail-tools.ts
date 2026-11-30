@@ -95,9 +95,14 @@ export async function residentialBulk(keys: string[], sendNow: boolean) {
   const templates = new Map<string, string>(); // account email → template text (one Zoho fetch per account)
   const seen = new Set<string>();
   const results: ResidentialBulkResult[] = [];
+  // Never reply to a Zillow email flagged as a scam (lead-contacts.ts scamReason).
+  const st = await readState(), allRows = rowsOf(st);
+  const scamOf = (key: string) => { const row = allRows.find((r) => r.key === key); return st.items.find((i) => i.id === row?.id)?.lead?.scam || ''; };
   for (const key of keys) {
     let to = '', cc = RESIDENTIAL_ADDRESS, subject = '';
     try {
+      const scam = scamOf(key);
+      if (scam) { results.push({ key, to, cc, subject, status: 'skipped', error: `Likely scam: ${scam}` }); continue; }
       const reply = await prepare(key, 'reply');
       to = reply.to; subject = reply.subject;
       cc = Array.from(new Set([...list(reply.cc), RESIDENTIAL_ADDRESS])).join(', ');
