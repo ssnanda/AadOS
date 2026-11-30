@@ -7,7 +7,7 @@ import { recipients } from '../recipients.ts';
 export type InboxView = 'inbox' | 'all' | 'unread' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
 export type InboxQuery = {
   view?: InboxView; account?: string; provider?: string; sender?: string; from?: string; to?: string;
-  read?: 'read' | 'unread' | ''; category?: string; importance?: 'high' | ''; pipeline?: string; thread?: string; folder?: string;
+  read?: 'read' | 'unread' | 'all' | ''; category?: string; importance?: 'high' | ''; pipeline?: string; thread?: string; folder?: string;
   /** Parsed kind of the copy in `pipeline` (Shopping: order, shipping, return, coupon, other). */
   kind?: string;
   /** Saved value on the message (Shopping tiles: Coupons, Gift Cards). */
@@ -168,26 +168,9 @@ const isLead = (r: InboxRow) => {
 };
 /** Scans: the office printer's "Scan from …" mail (sent through the itspector relay). */
 const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || addressOf(r.sender) === 'sandip.smtp@itspector.com' || /itspector/i.test(r.sender);
-/** Cash App tab: money received by hand (posted manually) — Cash App, Zelle (any bank's alert), Venmo, PayPal, and
- *  tenants' own rent emails or forwarded payment proof. Not money you sent, requests, codes or statements, and not Rentec. */
-const SENT_BY_YOU = /\byou sent\b|\byou paid\b|\byou requested\b|requested money|\bstatements?\b|\bcode\b|unlinked|privacy/i;
-const NOT_A_PAYMENT = /\brent (charge|overdue|due|increase|reminder|notice)|\bpast due\b|\boverdue\b|late fee|\bfor rent\b|\brental account\b|\bproperty\b/i;
-const MONTH = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
-const TENANT_PAYMENT = new RegExp(`payment (received|confirmation|sent)|\\b(paid|sent)\\b.*\\$\\d|\\brent\\b.*\\b(paid|payment|partial|receipt)\\b|\\b(paid|payment|partial|receipt)\\b.*\\brent\\b|\\brent\\b\\s*(for\\s+)?(\\d{1,2}/\\d{2,4}|${MONTH}\\b)`, 'i');
-const isCashApp = (r: InboxRow) => {
-  const a = addressOf(r.sender), s = r.subject.trim();
-  if (fromDomain(r, ['rentecdirect.com'])) return false;
-  if (SENT_BY_YOU.test(s) && !/^(fw|fwd):/i.test(s)) return false;
-  if (a === 'cash@square.com' || /^cash ?app\b/.test(a)) return /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(s);
-  // Zelle alerts come from the bank (Truist: alertnotifications@message.truist.com, "Money was sent to you with Zelle"; older BB&T: alerts@zelle.bbt.com).
-  if (/zelle/i.test(s) || a.includes('zelle')) return /sent to you|you('ve)? (received|got)|received|deposited|payment of \$.* has been sent/i.test(s);
-  if (fromDomain(r, ['venmo.com'])) return /\bpaid you \$/i.test(s);
-  if (fromDomain(r, ['paypal.com'])) return /you('ve)? got money|sent you \$|payment received/i.test(s);
-  // A tenant reporting a payment ("Rent 9/2026 partial", "Rent paid") or forwarding a receipt ("… Payment Received …").
-  // Not rent-charge / overdue / late-fee threads (conversations, not money in), listing or "for rent" mail, or bulk mail.
-  if (NOT_A_PAYMENT.test(s) || isBulk(r) || fromDomain(r, LEAD_SITES)) return false;
-  return TENANT_PAYMENT.test(s);
-};
+/** Cash App tab: money received through Cash App only — mail from cash@square.com saying someone paid you.
+ *  Not money you sent, requests, codes or statements. Zelle / Venmo / PayPal / tenant mail can be added as include rules. */
+const isCashApp = (r: InboxRow) => addressOf(r.sender) === 'cash@square.com' && /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
 /** An ACH / payment failure (the only Rentec mail that needs action). */
 const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
 export const isAchFailure = (subject: string) => ACH_FAILURE.test(subject);
@@ -210,12 +193,7 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
     'Unread until marked handled'
   ],
   cashapp: [
-    'Not Rentec, and not when the subject says you sent / you paid / you requested / statement / code (unless forwarded)',
-    'Cash App (cash@square.com): “sent you $”, “You accepted $”, “paid you $”',
-    'Zelle (subject or sender): sent to you / received / deposited',
-    'Venmo “paid you $” · PayPal “you’ve got money”, “sent you $”, “payment received”',
-    'Otherwise a tenant payment: “payment received/confirmation/sent”, “paid/sent … $”, rent + paid/payment/partial/receipt, or “Rent 9/2026” / “Rent Nov”',
-    'Never: rent charge / overdue / past due / late fee / reminder threads, “for rent” / rental account / property mail, bulk mail or listing sites'
+    'From cash@square.com, subject “… sent you $”, “You accepted $” or “… paid you $” (money received, not sent / requested / statements / codes)'
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
@@ -245,8 +223,6 @@ function matchesText(row: InboxRow, terms: string[]) {
 }
 
 const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rentec', 'cashapp', 'rent'];
-/** Rentec tab display: an ACH failure is unread until handled; every other Rentec notice reads as read. */
-const rentecRow = (r: InboxRow): InboxRow => ({ ...r, unread: r.achFailure && !r.posted });
 
 /** `bodyHits`: `account\0messageId` of emails whose indexed body text matches the search (body-index.ts). */
 export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now(), bodyHits?: Set<string>, tabs?: TabRules): InboxResult {
@@ -275,11 +251,11 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   }
   // Leads, Scans and Rent span every folder of the account (mail filed out of the Inbox still counts).
   const accountRows = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider));
-  // Rentec counts open ACH failures; Cash App counts payments not yet posted. `rent` (older app builds) is both.
+  // Rentec counts unread failed payments; Cash App counts payments not yet posted. `rent` (older app builds) is both.
   for (const r of accountRows) {
     if (inTab('leads', r, tabs)) counts.leads++;
     if (inTab('scans', r, tabs)) counts.scans++;
-    if (!r.posted && r.achFailure && inTab('rentec', r, tabs)) counts.rentec++;
+    if (r.unread && inTab('rentec', r, tabs)) counts.rentec++;
     if (!r.posted && inTab('cashapp', r, tabs)) counts.cashapp++;
   }
   counts.rent = counts.rentec + counts.cashapp;
@@ -294,7 +270,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
-    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || inTab('rentec', r, tabs)) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
+    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (Boolean(query.read) || r.unread))) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
     && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)
@@ -307,7 +283,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
   // Rentec: open ACH failures first (newest first within each group).
-  if (view === 'rentec' && !searching) { filtered = filtered.map(rentecRow); filtered.sort((a, b) => Number(b.unread) - Number(a.unread)); }
+  if (view === 'rentec' && !searching) { filtered.sort((a, b) => Number(b.unread) - Number(a.unread)); }
   // Saved coupons: soonest expiry first.
   if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.
