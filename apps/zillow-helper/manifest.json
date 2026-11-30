@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "AadOS Zillow helper",
+  "version": "0.1.0",
+  "description": "Reads the renter's phone/email on a Zillow Rental Manager contact page (in your own logged-in browser) and sends it to your AadOS Leads tab.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.zillow.com/rental-manager/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{ "matches": ["https://www.zillow.com/rental-manager/inquiry-contact*"], "js": ["content.js"], "run_at": "document_idle" }],
+  "options_page": "options.html"
+}

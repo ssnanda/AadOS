@@ -1,13 +1,15 @@
 import { fail, type Actions } from '@sveltejs/kit';
+import { randomBytes } from 'node:crypto';
 import type { PageServerLoad } from './$types';
 import { defaultAjcore, readState, updateState } from '$lib/server/aados-store';
 import { testAjcore } from '$lib/server/ajops-leads';
 
 // AJOps link for Leads → AJOps (owner only). AJCore master-site URL + a WordPress Application Password of a user
 // with Ops access. Stored encrypted with the other integration secrets; the password never reaches the browser.
-export const load: PageServerLoad = async () => {
-  const c = (await readState()).integrations.ajcore;
-  return { url: c.url, username: c.username, hasPassword: Boolean(c.appPassword), siteUuid: c.siteUuid, ajopsUrl: c.ajopsUrl };
+export const load: PageServerLoad = async ({ url }) => {
+  const s = await readState(), c = s.integrations.ajcore;
+  // Zillow helper: the owner pastes this origin + token into the extension's options (owner-only page).
+  return { url: c.url, username: c.username, hasPassword: Boolean(c.appPassword), siteUuid: c.siteUuid, ajopsUrl: c.ajopsUrl, helperToken: s.integrations.leadHelper.token, origin: url.origin };
 };
 
 const clean = (v: FormDataEntryValue | null) => String(v || '').trim().replace(/\/+$/, '');
@@ -23,5 +25,6 @@ export const actions: Actions = {
     await updateState((s) => { s.integrations.ajcore = next; });
     return { saved: true };
   },
+  helperToken: async () => { await updateState((s) => { s.integrations.leadHelper.token = randomBytes(24).toString('base64url'); }); return { helper: true }; },
   disconnect: async () => { await updateState((s) => { s.integrations.ajcore = defaultAjcore(); }); return { disconnected: true }; }
 };

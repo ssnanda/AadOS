@@ -6,8 +6,9 @@ import { startTriageWorker } from '$lib/server/ai/email-service';
 import { startExtractionWorker } from '$lib/server/documents/service';
 
 // /messages/hook is BlueBubbles' webhook; it authenticates with its own secret token.
+// /emails/leads/browser is the Zillow helper extension; it authenticates with its own secret token (Settings → AJOps).
 // /api/mobile/login exchanges a username/password for a token (rate limited like /login).
-const PUBLIC_PATHS = new Set(['/health', '/login', '/oauth/zoho/callback', '/oauth/gmail/callback', '/messages/hook', '/api/mobile/login']);
+const PUBLIC_PATHS = new Set(['/health', '/login', '/oauth/zoho/callback', '/oauth/gmail/callback', '/messages/hook', '/api/mobile/login', '/emails/leads/browser']);
 initStorage();
 startPipelineScheduler();
 startTriageWorker(); // does nothing unless AI + background triage are enabled in Settings → AI

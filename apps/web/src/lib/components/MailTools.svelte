@@ -5,7 +5,7 @@
   import RuleBuilder from './RuleBuilder.svelte';
   type Item = { key: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; unread?: boolean };
   // `footer`: an element below the email body where the same button row is mounted again (shared state).
-  let { item, accountId = '', aiAvailable = false, aiBlocked = '', onfind, header, lead, trail, footer = null, moreOpen = false, onmore, residentialPrimary = false }: { item: Item; accountId?: string; aiAvailable?: boolean; aiBlocked?: string; onfind?: (term: string) => void; header?: Snippet; lead?: Snippet; trail?: Snippet; footer?: HTMLElement | null; moreOpen?: boolean; onmore?: () => void; residentialPrimary?: boolean } = $props();
+  let { item, accountId = '', aiAvailable = false, aiBlocked = '', onfind, header, lead, trail, footer = null, moreOpen = false, onmore, residentialPrimary = false, onallinone }: { item: Item; accountId?: string; aiAvailable?: boolean; aiBlocked?: string; onfind?: (term: string) => void; header?: Snippet; lead?: Snippet; trail?: Snippet; footer?: HTMLElement | null; moreOpen?: boolean; onmore?: () => void; residentialPrimary?: boolean; onallinone?: () => void } = $props();
   // Moves the node into `target`, keeping it reactive and owned by this component.
   function portal(node: HTMLElement, target: HTMLElement) {
     target.appendChild(node);
@@ -91,7 +91,7 @@
 
 {#snippet buttons(where: 'top' | 'bottom')}
     {@render lead?.()}
-    {#if residentialPrimary && canResidential}<button class="primary" onclick={startResidential} disabled={!!busy}>🏠 Reply with Residential</button>{/if}
+    {#if residentialPrimary && canResidential}<button class="primary" onclick={startResidential} disabled={!!busy}>🏠 Reply with Residential</button>{/if}{#if residentialPrimary && canResidential && onallinone}<button class="primary" onclick={onallinone} disabled={!!busy} title="Add to AJOps, send the residential reply, then move this email to Trash (preview first)">⚡ AJOps + Reply + Delete</button>{/if}
     <div class="menuwrap">
       <button onclick={() => (menu = menu === where ? '' : where)} aria-haspopup="menu" aria-expanded={menu === where}>↩ Reply ▾</button>
       {#if menu === where}<div class="menu" role="menu">
