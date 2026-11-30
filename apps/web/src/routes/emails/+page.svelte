@@ -119,20 +119,39 @@
     return true;
   }
   // Leads tab: prospect name/phone/email per row (Rent.com from the body; Zillow via its contact link). Looked up once.
-  type Lead = { name: string; phone: string; email: string; url: string; source: string; error: string };
+  type Lead = { name: string; phone: string; email: string; url: string; source: string; error: string; ajopsId?: number };
   let leads = $state<Record<string, Lead | 'loading'>>({});
+  let ajops = $state<{ configured: boolean; url: string }>({ configured: false, url: '' });
+  let addingAjops = $state(false);
+  const ajopsHref = (id: number) => (ajops.url ? `${ajops.url}/leads/${id}` : '');
+  // Leads → AJOps (owner's click only). Existing AJOps leads with the same email/phone are linked, not duplicated.
+  async function addAjops(keys: string[]) {
+    if (!keys.length || addingAjops) return;
+    addingAjops = true;
+    try {
+      const res = await fetch('/emails/leads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'ajops', keys }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { notice = body.error || 'Could not add to AJOps.'; return; }
+      const r = body.results as { key: string; status: string; id: number; error: string }[];
+      for (const x of r) { const c = leads[x.key]; if (x.id && c && c !== 'loading') leads[x.key] = { ...c, ajopsId: x.id }; }
+      const n = (s: string) => r.filter((x) => x.status === s).length;
+      const fails = r.filter((x) => x.status === 'failed' || x.status === 'skipped');
+      notice = `AJOps: ${n('created')} added, ${n('exists')} already there${fails.length ? `, ${fails.length} not added (${[...new Set(fails.map((x) => x.error))].join('; ')})` : ''}.`;
+    } finally { addingAjops = false; }
+  }
   async function loadLeads(keys: string[], force = false) {
     if (!keys.length) return;
     for (const k of keys) leads[k] = 'loading';
     try {
       const res = await fetch('/emails/leads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys, force }) });
       const body = await res.json().catch(() => ({}));
+      if (body.ajops) ajops = body.ajops;
       for (const k of keys) leads[k] = body.contacts?.[k] ?? { name: '', phone: '', email: '', url: '', source: '', error: body.error || 'Not found.' };
     } catch { for (const k of keys) delete leads[k]; }
   }
   $effect(() => { if (data.query.view !== 'leads') return; const keys = rows.map((r) => r.key); untrack(() => loadLeads(keys.filter((k) => !leads[k]))); });
   // Leads tab: residential reply to every selected email. Preview first (recipients, skips, errors); send only on confirm.
-  type ResRow = { key: string; to: string; subject: string; status: 'ready' | 'sent' | 'skipped' | 'failed'; error: string };
+  type ResRow = { key: string; to: string; cc: string; subject: string; status: 'ready' | 'sent' | 'skipped' | 'failed'; error: string };
   let resBulk = $state<{ phase: 'loading' | 'preview' | 'sending' | 'done'; rows: ResRow[]; from: string; template: string; error: string } | null>(null);
   async function residentialCall(keys: string[], send: boolean) {
     const res = await fetch('/emails/tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'residentialBulk', keys, send }) });
@@ -229,12 +248,12 @@
   <div class="split">
   <section class="listcol">
   {#if data.query.view === 'rentec' && !data.query.q}<nav class="seg" aria-label="Failed payments shown"><a class:on={data.query.read !== 'all'} href={href({ read: '' })}>Not handled</a><a class:on={data.query.read === 'all'} href={href({ read: 'all' })}>All failed payments</a></nav>{/if}
-  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button>{#if data.query.view === 'leads'}<button class="primary" disabled={acting || !!resBulk} onclick={previewResidential}>🏠 Reply with Residential</button>{/if}</div>{/if}</div>{/if}
+  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button>{#if data.query.view === 'leads'}<button class="primary" disabled={acting || !!resBulk} onclick={previewResidential}>🏠 Reply with Residential</button>{#if ajops.configured}<button disabled={acting || addingAjops} onclick={() => addAjops([...selected])}>{addingAjops ? 'Adding…' : '→ Add to AJOps'}</button>{:else}<a class="setup" href="/settings/ajops">Connect AJOps</a>{/if}{/if}</div>{/if}</div>{/if}
   {#if resBulk}<div class="resbulk">
     <div class="rb-head"><strong>Reply with Residential</strong>{#if resBulk.template}<small>{resBulk.template} · from {resBulk.from}</small>{/if}<span class="sp"></span>{#if resBulk.phase !== 'sending'}<button onclick={() => (resBulk = null)}>{resBulk.phase === 'done' ? 'Close' : 'Cancel'}</button>{/if}</div>
     {#if resBulk.phase === 'loading'}<p class="muted">Checking {selected.length} emails…</p>{/if}
     {#if resBulk.error}<p class="err">{resBulk.error}</p>{/if}
-    {#if resBulk.rows.length}<ul>{#each resBulk.rows as r (r.key)}<li class={r.status}><b>{r.status === 'ready' ? 'Will send' : r.status === 'sent' ? '✓ Sent' : r.status === 'skipped' ? 'Skip' : '✕ Failed'}</b><span>{r.to || '—'}</span><em>{r.error || r.subject}</em></li>{/each}</ul>{/if}
+    {#if resBulk.rows.length}<ul><li class="hd"><b></b><span>To</span><span>Cc</span><em>Subject</em></li>{#each resBulk.rows as r (r.key)}<li class={r.status}><b>{r.status === 'ready' ? 'Will send' : r.status === 'sent' ? '✓ Sent' : r.status === 'skipped' ? 'Skip' : '✕ Failed'}</b><span>{r.to || '—'}</span><span class="cc">{r.cc}</span><em>{r.error || r.subject}</em></li>{/each}</ul>{/if}
     {#if resBulk.phase === 'preview' && resBulk.rows.some((r) => r.status === 'ready')}<button class="primary" onclick={sendResidential}>Send {resBulk.rows.filter((r) => r.status === 'ready').length} replies</button>{/if}
     {#if resBulk.phase === 'sending'}<p class="muted">Sending one at a time…</p>{/if}
   </div>{/if}
@@ -248,7 +267,7 @@
         <span class="subj"><strong>{r.subject || '(no subject)'}</strong><em>{r.summary}</em></span>
         <time>{ago(r.receivedAt)}</time>
       </button></div>
-      {#if data.query.view === 'leads' && leads[r.key]}{@const c = leads[r.key]}<div class="lead">{#if c === 'loading'}<span class="muted">Looking up contact…</span>{:else}{#if c.name}<b>{c.name}</b>{/if}{#if c.phone}<a href={`tel:${c.phone.replace(/\D/g, '')}`}>📞 {c.phone}</a>{/if}{#if c.email}<a href={`mailto:${c.email}`}>✉ {c.email}</a>{/if}{#if c.url && !(c.phone && c.email)}<a href={c.url} target="_blank" rel="noopener noreferrer" title={c.error}>{c.source === 'zillow' ? 'Zillow' : 'Open'} contact ↗</a><button type="button" class="link" title="Try the lookup again" onclick={() => loadLeads([r.key], true)}>↻</button>{/if}{#if !c.phone && !c.email && !c.url}<span class="muted">No contact details in this email</span>{/if}{/if}</div>{/if}
+      {#if data.query.view === 'leads' && leads[r.key]}{@const c = leads[r.key]}<div class="lead">{#if c === 'loading'}<span class="muted">Looking up contact…</span>{:else}{#if c.name}<b>{c.name}</b>{/if}{#if c.phone}<a href={`tel:${c.phone.replace(/\D/g, '')}`}>📞 {c.phone}</a>{/if}{#if c.email}<a href={`mailto:${c.email}`}>✉ {c.email}</a>{/if}{#if c.url && !(c.phone && c.email)}<a href={c.url} target="_blank" rel="noopener noreferrer" title={c.error}>{c.source === 'zillow' ? 'Zillow' : 'Open'} contact ↗</a><button type="button" class="link" title="Try the lookup again" onclick={() => loadLeads([r.key], true)}>↻</button>{/if}{#if !c.phone && !c.email && !c.url}<span class="muted">No contact details in this email</span>{/if}{#if c.ajopsId}{#if ajopsHref(c.ajopsId)}<a class="ajops in" href={ajopsHref(c.ajopsId)} target="_blank" rel="noopener noreferrer">✓ AJOps #{c.ajopsId}</a>{:else}<span class="ajops in">✓ AJOps #{c.ajopsId}</span>{/if}{:else if ajops.configured && (c.phone || c.email)}<button type="button" class="ajops" disabled={addingAjops} onclick={() => addAjops([r.key])}>→ AJOps</button>{/if}{/if}</div>{/if}
       <div class="meta">
         {#if data.insights[r.key]}{@const ai = data.insights[r.key]}<span class="aitag" title={`AI suggestion (${ai.confidence >= 0.8 ? 'high' : ai.confidence >= 0.5 ? 'medium' : 'low'} confidence): ${ai.summary}`}>✦ {ai.category}{ai.paymentDue ? ` · due ${ai.paymentDue}` : ''}</span>{/if}<span class="acct {r.provider}" title={r.accountEmail}>{r.provider === 'gmail' ? 'Gmail' : 'Zoho'} · {r.accountEmail}</span>{#if r.to.length}<a class="tag to" href={href({ view: 'all', q: r.to[0] })} title={`Sent to ${r.to.join(', ')}`}>To {recipientLabel(r.to)}</a>{/if}
         {#each payTab ? [] : r.categories.filter((c) => c !== 'Other' || r.categories.length === 1) as c (c)}<a class="tag" href={href({ view: 'all', category: c })}>{c}</a>{/each}
@@ -306,11 +325,11 @@
   .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:7px;font-weight:700}.bulk strong{color:#3157de}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}
   .list{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
   .bulk+.list{border-top:0;border-radius:0 0 12px 12px}
-  .lead{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:3px 0 0 96px;font-size:12px;color:#43516c}.lead a{color:#3157de;font-weight:700;text-decoration:none}.lead a:hover{text-decoration:underline}.lead .muted{color:#8a95a8}.lead .link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-size:12px}
+  .lead{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:3px 0 0 96px;font-size:12px;color:#43516c}.lead a{color:#3157de;font-weight:700;text-decoration:none}.lead a:hover{text-decoration:underline}.lead .muted{color:#8a95a8}.lead .link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-size:12px}.lead .ajops{border:1px solid #d9dfeb;background:#fff;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer;text-decoration:none}.lead .ajops.in{border-color:#bfe3cf;background:#e9f7ef;color:#1e7a47;cursor:default}.lead a.ajops.in{cursor:pointer}.bulk .setup{font-size:11px;font-weight:700;color:#3157de;text-decoration:none;align-self:center}
   .bulk button.primary,.resbulk button.primary{background:#3157de;border-color:#3157de;color:#fff}.bulk button.primary:hover,.resbulk button.primary:hover{color:#fff;background:#2747c0}
   .resbulk{border:1px solid #e4e9f2;border-top:0;background:#fbfcff;padding:8px 10px;font-size:12px;display:grid;gap:6px}.rb-head{display:flex;gap:8px;align-items:center}.rb-head small{color:#8a95a8}.resbulk .sp{flex:1}
   .resbulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer;justify-self:start}
-  .resbulk ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:240px;overflow:auto}.resbulk li{display:grid;grid-template-columns:70px minmax(0,1fr) minmax(0,1.4fr);gap:8px;padding:3px 0;border:0}.resbulk li span,.resbulk li em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resbulk li em{color:#8a95a8}
+  .resbulk ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:240px;overflow:auto}.resbulk li{display:grid;grid-template-columns:70px minmax(0,1fr) minmax(0,.6fr) minmax(0,1.4fr);gap:8px;padding:3px 0;border:0}.resbulk li span,.resbulk li em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resbulk li em{color:#8a95a8}.resbulk li.hd{color:#8a95a8;font-weight:700;font-size:11px;text-transform:uppercase}.resbulk li.hd em{font-style:normal}.resbulk li .cc{color:#53607a}
   .resbulk li.ready b{color:#3157de}.resbulk li.sent b{color:#0f7f74}.resbulk li.skipped b{color:#8a95a8}.resbulk li.failed b,.resbulk .err{color:#a5414d}.resbulk .err,.resbulk .muted{margin:0}.resbulk .muted{color:#8a95a8}
   li{padding:10px 14px;border-top:1px solid #eef0f5}li:first-child{border-top:0}li.unread{background:#fbfcff}li.selected{background:#f3f6ff}.email-line{display:grid;grid-template-columns:32px 32px 20px minmax(0,1fr);gap:6px;align-items:center}.ic{border:0;background:none;padding:3px;border-radius:6px;cursor:pointer;font-size:21px;line-height:1;color:#53607a;opacity:.85}.ic:hover{opacity:1;background:#eef1f8}.pick{width:15px;height:15px;margin:0;accent-color:#3157de}
   .row{display:grid;grid-template-columns:200px minmax(0,1fr) 70px;gap:14px;align-items:baseline;width:100%;border:0;background:none;text-align:left;padding:0;cursor:pointer;font:inherit;color:#29344c}

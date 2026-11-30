@@ -7,6 +7,7 @@ export const SETTINGS_PAGES = [
   { href: '/settings', label: 'General', icon: '⚙' },
   { href: '/settings/family', label: 'Family', icon: '👪' },
   { href: '/settings/messages', label: 'Messages', icon: '💬' },
+  { href: '/settings/ajops', label: 'AJOps', icon: '🏠' },
   { href: '/settings/ai', label: 'AI', icon: '✦' },
   { href: '/settings/storage', label: 'Storage', icon: '▤' }
 ];

@@ -74,7 +74,7 @@ export type PipelineItem = {
   /** Zoho folder holding the message (needed to fetch its body). */
   folderId?: string;
   /** Leads tab: prospect contact pulled from the email (or its Zillow contact link). Local only; see lead-contacts.ts. */
-  lead?: { name: string; phone: string; email: string; url: string; source: 'zillow' | 'rent.com' | 'email'; error: string; checkedAt: string };
+  lead?: { name: string; phone: string; email: string; url: string; source: 'zillow' | 'rent.com' | 'email'; error: string; checkedAt: string; /** AJOps (AJCore) lead id once added. */ ajopsId?: number };
   facts: Record<string, string | number | boolean>;
 };
 // Shared OAuth app credentials per provider; one OAuth client serves many accounts.
@@ -183,7 +183,7 @@ type Reminder = Record<string, unknown>;
 export type AiPrefs = { enabled: boolean; background: boolean; share: { email: boolean; calendar: boolean; documents: boolean; /** Finance facts — off until explicitly enabled */ finance: boolean }; emailBodies: boolean };
 export type AiStatus = { lastOk: string; lastError: string; lastErrorAt: string; provider: string; model: string; gatewayVersion: string; checkedAt: string };
 /** Integration settings edited in Settings. Stored with the other secrets (encrypted credential vault in PostgreSQL). */
-export type Integrations = { ajmcp: { url: string; token: string }; asana: { token: string; workspaceGid: string; workspaceName: string; userName: string }; bluebubbles: { url: string; password: string; hookSecret: string }; etrade: EtradeConfig; plaid: PlaidConfig; s3: { endpoint: string; bucket: string; region: string; accessKey: string; secretKey: string; forcePathStyle: boolean; prefix: string } };
+export type Integrations = { ajmcp: { url: string; token: string }; /** AJCore REST (master site) for Leads → AJOps; WordPress Application Password of an Ops user. */ ajcore: AjcoreConfig; asana: { token: string; workspaceGid: string; workspaceName: string; userName: string }; bluebubbles: { url: string; password: string; hookSecret: string }; etrade: EtradeConfig; plaid: PlaidConfig; s3: { endpoint: string; bucket: string; region: string; accessKey: string; secretKey: string; forcePathStyle: boolean; prefix: string } };
 /** E*TRADE (read-only). Consumer key/secret per environment; OAuth 1.0a tokens expire at midnight US Eastern. */
 export type EtradeConfig = { sandbox: boolean; consumerKey: string; consumerSecret: string; accessToken: string; accessSecret: string; requestToken: string; requestSecret: string; connectedAt: string; lastError: string; lastSyncedAt: string };
 export const defaultEtrade = (): EtradeConfig => ({ sandbox: false, consumerKey: '', consumerSecret: '', accessToken: '', accessSecret: '', requestToken: '', requestSecret: '', connectedAt: '', lastError: '', lastSyncedAt: '' });
@@ -191,7 +191,9 @@ export const defaultEtrade = (): EtradeConfig => ({ sandbox: false, consumerKey:
 export type PlaidItem = { id: string; itemId: string; accessToken: string; institutionId: string; institutionName: string; status: 'ok' | 'login_required'; lastError: string; lastSyncedAt: string; lastSyncSummary: string };
 export type PlaidConfig = { env: 'sandbox' | 'production'; clientId: string; secret: string; redirectUri: string; items: PlaidItem[] };
 export const defaultPlaid = (): PlaidConfig => ({ env: 'sandbox', clientId: '', secret: '', redirectUri: '', items: [] });
-export const defaultIntegrations = (): Integrations => ({ ajmcp: { url: '', token: '' }, asana: { token: '', workspaceGid: '', workspaceName: '', userName: '' }, bluebubbles: { url: '', password: '', hookSecret: '' }, etrade: defaultEtrade(), plaid: defaultPlaid(), s3: { endpoint: '', bucket: '', region: '', accessKey: '', secretKey: '', forcePathStyle: true, prefix: '' } });
+export type AjcoreConfig = { url: string; username: string; appPassword: string; siteUuid: string; ajopsUrl: string };
+export const defaultAjcore = (): AjcoreConfig => ({ url: '', username: '', appPassword: '', siteUuid: '', ajopsUrl: '' });
+export const defaultIntegrations = (): Integrations => ({ ajmcp: { url: '', token: '' }, ajcore: defaultAjcore(), asana: { token: '', workspaceGid: '', workspaceName: '', userName: '' }, bluebubbles: { url: '', password: '', hookSecret: '' }, etrade: defaultEtrade(), plaid: defaultPlaid(), s3: { endpoint: '', bucket: '', region: '', accessKey: '', secretKey: '', forcePathStyle: true, prefix: '' } });
 export const defaultAiPrefs = (): AiPrefs => ({ enabled: false, background: false, share: { email: true, calendar: true, documents: true, finance: false }, emailBodies: false });
 export const defaultAiStatus = (): AiStatus => ({ lastOk: '', lastError: '', lastErrorAt: '', provider: '', model: '', gatewayVersion: '', checkedAt: '' });
 export const defaultPrefs = (): Prefs => ({ timeZone: '', eventLeadMinutes: 15, taskReminderTime: '09:00', weekStart: 0 });
@@ -248,7 +250,7 @@ export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<stri
     ai: { ...defaultAiPrefs(), ...(saved.ai || {}), share: { ...defaultAiPrefs().share, ...(saved.ai?.share || {}) } },
     aiStatus: { ...defaultAiStatus(), ...(saved.aiStatus || {}) },
     notify: { browser: false, ...(saved.notify || {}) },
-    integrations: { ajmcp: { ...defaultIntegrations().ajmcp, ...(saved.integrations?.ajmcp || {}) }, asana: { ...defaultIntegrations().asana, ...(saved.integrations?.asana || {}) }, bluebubbles: { ...defaultIntegrations().bluebubbles, ...(saved.integrations?.bluebubbles || {}) }, etrade: { ...defaultEtrade(), ...(saved.integrations?.etrade || {}) }, plaid: { ...defaultPlaid(), ...(saved.integrations?.plaid || {}), items: saved.integrations?.plaid?.items || [] }, s3: { ...defaultIntegrations().s3, ...(saved.integrations?.s3 || {}) } },
+    integrations: { ajmcp: { ...defaultIntegrations().ajmcp, ...(saved.integrations?.ajmcp || {}) }, ajcore: { ...defaultAjcore(), ...(saved.integrations?.ajcore || {}) }, asana: { ...defaultIntegrations().asana, ...(saved.integrations?.asana || {}) }, bluebubbles: { ...defaultIntegrations().bluebubbles, ...(saved.integrations?.bluebubbles || {}) }, etrade: { ...defaultEtrade(), ...(saved.integrations?.etrade || {}) }, plaid: { ...defaultPlaid(), ...(saved.integrations?.plaid || {}), items: saved.integrations?.plaid?.items || [] }, s3: { ...defaultIntegrations().s3, ...(saved.integrations?.s3 || {}) } },
     pipelines: (saved.pipelines || []).map((pipeline) => ({ ...pipeline, parser: isLegacyAadView(pipeline) ? 'digest' : pipeline.parser, source: pipeline.source || 'zoho', accountId: pipeline.accountId || firstAccount(pipeline.source || 'zoho'), folders: pipeline.folders?.length ? pipeline.folders : [{ id: pipeline.folderId, name: pipeline.folderName }] }))
   } as AadOSState;
 }
