@@ -84,6 +84,22 @@ test('Needs Reply view and count exclude reviewed messages', () => {
   assert.equal(result.total, 1); assert.equal(result.counts.needsReply, 1);
 });
 
+test('payment tabs use local handled/posted state and recognize legacy Cash App sender names', () => {
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-zoho-a', 'rentec-open', { sender: 'Rentec Online Payments', subject: 'ACH Payment Failed [Tenant]', unread: false }),
+    item('inbox-zoho-a', 'rentec-handled', { sender: 'Rentec Online Payments', subject: 'ACH Payment Returned [Tenant]', unread: true, posted: '2026-11-29T10:00:00Z' }),
+    item('inbox-zoho-a', 'cash-open', { sender: 'Cash App', subject: 'Alex sent you $1,250.00', unread: false }),
+    item('inbox-zoho-a', 'cash-sent', { sender: 'Cash App', subject: 'You sent Alex $25.00', unread: true })
+  ] });
+  const rentec = queryInbox(rows, { view: 'rentec' });
+  assert.equal(rentec.counts.rentec, 1);
+  assert.deepEqual(rentec.rows.map((r) => r.messageId), ['rentec-open']);
+  assert.deepEqual(queryInbox(rows, { view: 'rentec', read: 'all' }).rows.map((r) => r.messageId), ['rentec-open', 'rentec-handled']);
+  const cash = queryInbox(rows, { view: 'cashapp' });
+  assert.equal(cash.counts.cashapp, 1);
+  assert.deepEqual(cash.rows.map((r) => r.messageId), ['cash-open']);
+});
+
 import { extractDue } from '../src/lib/server/dates.ts';
 test('due-date extraction', () => {
   const now = new Date('2026-11-16T12:00:00Z'); // Monday

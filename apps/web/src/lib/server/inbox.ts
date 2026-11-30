@@ -169,8 +169,12 @@ const isLead = (r: InboxRow) => {
 /** Scans: the office printer's "Scan from …" mail (sent through the itspector relay). */
 const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || addressOf(r.sender) === 'sandip.smtp@itspector.com' || /itspector/i.test(r.sender);
 /** Cash App tab: money received through Cash App only — mail from cash@square.com saying someone paid you.
- *  Not money you sent, requests, codes or statements. Zelle / Venmo / PayPal / tenant mail can be added as include rules. */
-const isCashApp = (r: InboxRow) => addressOf(r.sender) === 'cash@square.com' && /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
+ *  Older Zoho rows may contain only the sender name "Cash App", without the address. */
+const isCashApp = (r: InboxRow) => {
+  const sender = addressOf(r.sender);
+  const fromCashApp = sender === 'cash@square.com' || (!sender.includes('@') && /^cash\s*app\b/i.test(sender));
+  return fromCashApp && /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
+};
 /** An ACH / payment failure (the only Rentec mail that needs action). */
 const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
 export const isAchFailure = (subject: string) => ACH_FAILURE.test(subject);
@@ -190,10 +194,10 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
   scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com, or a sender containing “itspector”'],
   rentec: [
     'From rentecdirect.com (not applications@), and the subject is a failed payment: failed, returned, rejected, declined, NSF, insufficient funds, reversed',
-    'Unread until marked handled'
+    'Open until marked handled (mailbox read/unread does not change this)'
   ],
   cashapp: [
-    'From cash@square.com, subject “… sent you $”, “You accepted $” or “… paid you $” (money received, not sent / requested / statements / codes)'
+    'From cash@square.com (or an older sender stored as “Cash App”), subject “… sent you $”, “You accepted $” or “… paid you $” (money received, not sent / requested / statements / codes)'
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
@@ -251,11 +255,12 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   }
   // Leads, Scans and Rent span every folder of the account (mail filed out of the Inbox still counts).
   const accountRows = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider));
-  // Rentec counts unread failed payments; Cash App counts payments not yet posted. `rent` (older app builds) is both.
+  // Both payment tabs count unresolved work: Rentec failures not handled and Cash App payments not posted.
+  // `posted` stores either local action; mailbox read/unread is independent. `rent` (older app builds) is both.
   for (const r of accountRows) {
     if (inTab('leads', r, tabs)) counts.leads++;
     if (inTab('scans', r, tabs)) counts.scans++;
-    if (r.unread && inTab('rentec', r, tabs)) counts.rentec++;
+    if (!r.posted && inTab('rentec', r, tabs)) counts.rentec++;
     if (!r.posted && inTab('cashapp', r, tabs)) counts.cashapp++;
   }
   counts.rent = counts.rentec + counts.cashapp;
@@ -270,7 +275,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
-    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (Boolean(query.read) || r.unread))) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
+    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
     && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)
@@ -282,8 +287,8 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.kind || r.kinds.some((k) => query.pipeline ? k === `${query.pipeline}:${query.kind}` : k.endsWith(`:${query.kind}`)))
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
-  // Rentec: open ACH failures first (newest first within each group).
-  if (view === 'rentec' && !searching) { filtered.sort((a, b) => Number(b.unread) - Number(a.unread)); }
+  // Rentec: unhandled ACH failures first (newest first within each group).
+  if (view === 'rentec' && !searching) { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
   // Saved coupons: soonest expiry first.
   if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.
