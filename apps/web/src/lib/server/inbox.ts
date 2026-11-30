@@ -1,10 +1,10 @@
 // Unified inbox: one row per source message across every connected account and view.
 // Pure module (type-only imports) so it can be tested with `node --test`.
-import type { MailAccount, Pipeline, PipelineItem, TabId, TabRule, TabRuleCondition } from './aados-store';
+import type { LegacyTabId, MailAccount, Pipeline, PipelineItem, TabId, TabRule, TabRuleCondition } from './aados-store';
 import { classify, couponExpiry, detectAction, importance, type ActionKind } from './categories.ts';
 import { recipients } from '../recipients.ts';
 
-export type InboxView = 'inbox' | 'all' | 'unread' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rent';
+export type InboxView = 'inbox' | 'all' | 'unread' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
 export type InboxQuery = {
   view?: InboxView; account?: string; provider?: string; sender?: string; from?: string; to?: string;
   read?: 'read' | 'unread' | ''; category?: string; importance?: 'high' | ''; pipeline?: string; thread?: string; folder?: string;
@@ -20,6 +20,10 @@ export type InboxRow = {
   to: string[];
   unread: boolean; accountId: string; accountEmail: string; provider: 'zoho' | 'gmail' | ''; categories: string[];
   importance: 'high' | 'normal'; action: ActionKind | null; actionReason: string; due: string; reviewed: boolean; followUp: string;
+  /** When the payment was marked posted (Cash App) / the ACH failure handled (Rentec); '' = not yet. */
+  posted: string;
+  /** A Rentec Direct ACH / payment failure (shown unread until handled). Notices (autopay on/changed/cancelled) are not. */
+  achFailure: boolean;
   savedKind: 'coupon' | 'gift-card' | ''; savedExpiry: string;
   /** `${pipelineId}:${kind}` for each view copy (the parsed kind differs per view parser). */
   kinds: string[];
@@ -27,7 +31,7 @@ export type InboxRow = {
 };
 export type InboxResult = {
   rows: InboxRow[]; total: number; page: number; pageSize: number; pages: number;
-  counts: { inbox: number; all: number; unread: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
+  counts: { inbox: number; all: number; unread: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
 };
 
 export const RECENT_DAYS = 7;
@@ -98,6 +102,7 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       importance: copies.find((c) => c.importance)?.importance,
       actionState: copies.find((c) => c.actionState)?.actionState,
       followUp: copies.find((c) => c.followUp)?.followUp,
+      posted: copies.find((c) => c.posted)?.posted,
       savedValue: copies.find((c) => c.savedValue)?.savedValue,
       savedValueDismissed: copies.some((c) => c.savedValueDismissed)
     };
@@ -115,7 +120,7 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       unread: copies.every((c) => c.unread !== false),
       accountId, accountEmail: account?.email || '', provider: account?.provider || '', categories,
       importance: importance(merged, categories, ctx), action: suggestion?.kind || null, actionReason: suggestion?.reason || '', due: suggestion?.due || '',
-      reviewed: merged.actionState === 'reviewed', followUp: merged.followUp || '',
+      reviewed: merged.actionState === 'reviewed', followUp: merged.followUp || '', posted: merged.posted || '', achFailure: /rentec/i.test(first.sender) && isAchFailure(first.subject),
       savedKind: merged.savedValue?.kind || (automaticCouponExpiry ? 'coupon' : ''), savedExpiry: merged.savedValue?.expiresOn || automaticCouponExpiry,
       inInbox: copies.some((c) => byPipeline.get(c.pipelineId)?.system), threadId, threadCount: 1,
       pipelines: [...new Set(copies.map((c) => byPipeline.get(c.pipelineId)).filter((p): p is Pipeline => Boolean(p && !p.system)).map((p) => p.name))],
@@ -163,26 +168,32 @@ const isLead = (r: InboxRow) => {
 };
 /** Scans: the office printer's "Scan from …" mail (sent through the itspector relay). */
 const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || addressOf(r.sender) === 'sandip.smtp@itspector.com' || /itspector/i.test(r.sender);
-/** Rent: money received through Cash App, Zelle (any bank's alert), Venmo, PayPal or Rentec EasyPay, and tenants' own
- *  rent emails or forwarded payment proof. Not money you sent, requests, codes or statements. */
+/** Cash App tab: money received by hand (posted manually) — Cash App, Zelle (any bank's alert), Venmo, PayPal, and
+ *  tenants' own rent emails or forwarded payment proof. Not money you sent, requests, codes or statements, and not Rentec. */
 const SENT_BY_YOU = /\byou sent\b|\byou paid\b|\byou requested\b|requested money|\bstatements?\b|\bcode\b|unlinked|privacy/i;
-const isRent = (r: InboxRow) => {
+const isCashApp = (r: InboxRow) => {
   const a = addressOf(r.sender), s = r.subject.trim();
+  if (fromDomain(r, ['rentecdirect.com'])) return false;
   if (SENT_BY_YOU.test(s) && !/^(fw|fwd):/i.test(s)) return false;
   if (a === 'cash@square.com' || /^cash ?app\b/.test(a)) return /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(s);
   // Zelle alerts come from the bank (Truist: alertnotifications@message.truist.com, "Money was sent to you with Zelle"; older BB&T: alerts@zelle.bbt.com).
   if (/zelle/i.test(s) || a.includes('zelle')) return /sent to you|you('ve)? (received|got)|received|deposited|payment of \$.* has been sent/i.test(s);
   if (fromDomain(r, ['venmo.com'])) return /\bpaid you \$/i.test(s);
   if (fromDomain(r, ['paypal.com'])) return /you('ve)? got money|sent you \$|payment received/i.test(s);
-  if (fromDomain(r, ['rentecdirect.com'])) return /payment/i.test(s) && !/^applications@/.test(a);
   // A tenant writing about rent ("Rent 9/2026 partial") or forwarding a receipt ("… Payment Received …"); not listing sites or bulk mail.
   return (/\brent\b/i.test(s) || /payment (received|confirmation)|\bpaid\b.*\$\d/i.test(s)) && !isBulk(r) && !fromDomain(r, LEAD_SITES);
 };
+/** Rentec tab: Rentec Direct payment mail (EasyPay / ACH / autopay enabled, changed, cancelled, failures); applications are Leads. */
+const RENTEC_SUBJECT = /pay|\bach\b|e-?check|\bnsf\b|fail|return|reject|declin|recurring|bank account/i;
+const isRentec = (r: InboxRow) => fromDomain(r, ['rentecdirect.com']) && !/^applications@/.test(addressOf(r.sender)) && RENTEC_SUBJECT.test(r.subject);
+/** An ACH / payment failure (the only Rentec mail that needs action). */
+const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
+export const isAchFailure = (subject: string) => ACH_FAILURE.test(subject);
 
 // ---- Inbox tab rules: built-in detection above, plus the owner's include/exclude conditions (Settings → Rules). ----
-export type TabRules = Partial<Record<TabId, TabRule>>;
-export const TABS: { id: TabId; label: string; view: InboxView }[] = [{ id: 'leads', label: '🏠 Leads', view: 'leads' }, { id: 'scans', label: '🖨 Scanned Docs', view: 'scans' }, { id: 'rent', label: '💵 Rent Payments', view: 'rent' }];
-/** Built-in detection in words (keep in step with isLead / isScan / isRent above). */
+export type TabRules = Partial<Record<TabId | LegacyTabId, TabRule>>;
+export const TABS: { id: TabId; label: string; view: InboxView }[] = [{ id: 'leads', label: '🏠 Leads', view: 'leads' }, { id: 'scans', label: '🖨 Scanned Docs', view: 'scans' }, { id: 'rentec', label: '🏦 Rentec', view: 'rentec' }, { id: 'cashapp', label: '💵 Cash App', view: 'cashapp' }];
+/** Built-in detection in words (keep in step with isLead / isScan / isRentec / isCashApp above). */
 export const TAB_BUILTIN: Record<TabId, string[]> = {
   leads: [
     'From applications@rentecdirect.com (Rentec applications), or',
@@ -190,15 +201,21 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
     'Facebook mail only when the subject mentions marketplace/listing/rental/interested and a lead word'
   ],
   scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com, or a sender containing “itspector”'],
-  rent: [
-    'Not when the subject says you sent / you paid / you requested / statement / code (unless forwarded)',
+  rentec: [
+    'From rentecdirect.com (not applications@), subject about pay / ACH / e-check / NSF / failed / returned / recurring / bank account',
+    'ACH failures (failed, returned, rejected, declined, NSF, insufficient funds, reversed) show as unread until marked handled; other Rentec notices show as read'
+  ],
+  cashapp: [
+    'Not Rentec, and not when the subject says you sent / you paid / you requested / statement / code (unless forwarded)',
     'Cash App (cash@square.com): “sent you $”, “You accepted $”, “paid you $”',
     'Zelle (subject or sender): sent to you / received / deposited',
-    'Venmo “paid you $” · PayPal “you’ve got money”, “sent you $”, “payment received” · Rentec Direct emails about a payment',
+    'Venmo “paid you $” · PayPal “you’ve got money”, “sent you $”, “payment received”',
     'Otherwise: subject mentions rent, “payment received/confirmation” or “paid … $”, and not bulk mail or a listing site'
   ]
 };
-const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rent: (r) => isRent(r) };
+const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
+/** A tab's saved rule; Cash App falls back to the former Rent Payments rule until it is saved itself. */
+export const tabRule = (rules: TabRules | undefined, tab: TabId) => rules?.[tab] ?? (tab === 'cashapp' ? rules?.rent : undefined);
 const tabCondHit = (c: TabRuleCondition, r: InboxRow) => {
   const hay = c.field === 'from' ? r.sender : c.field === 'subject' ? r.subject : r.to.join(' ');
   if (c.op === 'regex') { try { return new RegExp(c.text, 'i').test(hay); } catch { return false; } }
@@ -206,7 +223,7 @@ const tabCondHit = (c: TabRuleCondition, r: InboxRow) => {
 };
 /** Is this email in the tab, and why: 'excluded' (your exclude wins), 'yours' (your include), 'built-in', or ''. */
 export function tabReason(tab: TabId, r: InboxRow, rules?: TabRules): '' | 'excluded' | 'yours' | 'built-in' {
-  const t = rules?.[tab];
+  const t = tabRule(rules, tab);
   if (t?.exclude?.some((c) => tabCondHit(c, r))) return 'excluded';
   if (t?.include?.some((c) => tabCondHit(c, r))) return 'yours';
   return t?.builtIn !== false && BUILTIN[tab](r) ? 'built-in' : '';
@@ -222,7 +239,9 @@ function matchesText(row: InboxRow, terms: string[]) {
   return terms.every((term) => hay.includes(term) || (noAddress && term.includes('@')));
 }
 
-const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rent'];
+const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rentec', 'cashapp', 'rent'];
+/** Rentec tab display: an ACH failure is unread until handled; every other Rentec notice reads as read. */
+const rentecRow = (r: InboxRow): InboxRow => ({ ...r, unread: r.achFailure && !r.posted });
 
 /** `bodyHits`: `account\0messageId` of emails whose indexed body text matches the search (body-index.ts). */
 export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now(), bodyHits?: Set<string>, tabs?: TabRules): InboxResult {
@@ -236,7 +255,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
 
   // Counts reflect the whole (deduplicated) mailbox, narrowed only by account/provider scope.
   const scoped = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider) && (!query.folder || r.folders.includes(query.folder)));
-  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rent: 0, categories: {}, accounts: {} };
+  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, rent: 0, categories: {}, accounts: {} };
   for (const r of scoped) {
     if (r.inInbox) counts.inbox++;
     if (r.unread) counts.unread++;
@@ -251,7 +270,14 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   }
   // Leads, Scans and Rent span every folder of the account (mail filed out of the Inbox still counts).
   const accountRows = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider));
-  for (const r of accountRows) { if (inTab('leads', r, tabs)) counts.leads++; if (inTab('scans', r, tabs)) counts.scans++; if (inTab('rent', r, tabs)) counts.rent++; }
+  // Rentec counts open ACH failures; Cash App counts payments not yet posted. `rent` (older app builds) is both.
+  for (const r of accountRows) {
+    if (inTab('leads', r, tabs)) counts.leads++;
+    if (inTab('scans', r, tabs)) counts.scans++;
+    if (!r.posted && r.achFailure && inTab('rentec', r, tabs)) counts.rentec++;
+    if (!r.posted && inTab('cashapp', r, tabs)) counts.cashapp++;
+  }
+  counts.rent = counts.rentec + counts.cashapp;
   counts.recent = Math.min(RECENT_COUNT, scoped.length);
   for (const r of rows) counts.accounts[r.accountId] = (counts.accounts[r.accountId] || 0) + 1;
 
@@ -259,11 +285,12 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   const searching = terms.length > 0;
   const textMatch = (r: InboxRow) => matchesText(r, terms) || Boolean(bodyHits?.has(`${r.accountId}\u0000${r.messageId}`));
   const pool = searching || PROPERTY_VIEWS.includes(view) ? accountRows : scoped;
-  const filtered = pool.filter((r) => searching ? textMatch(r) : (
+  let filtered = pool.filter((r) => searching ? textMatch(r) : (
     (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
-    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rent' || inTab('rent', r, tabs))
+    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || inTab('rentec', r, tabs)) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
+    && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)
     && (query.read !== 'unread' || r.unread) && (query.read !== 'read' || !r.unread)
@@ -274,6 +301,8 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.kind || r.kinds.some((k) => query.pipeline ? k === `${query.pipeline}:${query.kind}` : k.endsWith(`:${query.kind}`)))
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
+  // Rentec: open ACH failures first (newest first within each group).
+  if (view === 'rentec' && !searching) { filtered = filtered.map(rentecRow); filtered.sort((a, b) => Number(b.unread) - Number(a.unread)); }
   // Saved coupons: soonest expiry first.
   if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.

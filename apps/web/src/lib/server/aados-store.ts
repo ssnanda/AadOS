@@ -67,6 +67,8 @@ export type PipelineItem = {
   savedValueDismissed?: boolean;
   /** ISO time a local follow-up was created for this message. */
   followUp?: string;
+  /** ISO time the owner marked a payment as posted (Cash App tab) or an ACH failure as handled (Rentec tab). Local only. */
+  posted?: string;
   /** Mailbox the message came from (views can span accounts); missing = the view's account. */
   accountId?: string;
   /** Zoho folder holding the message (needed to fetch its body). */
@@ -135,11 +137,13 @@ export type MailRule = { id: string; field: MailRuleCondition['field']; text: st
 export type MailRuleLog = { at: string; ruleId: string; rule: string; action: string; count: number; how: 'auto' | 'manual'; error?: string };
 /** One undoable mailbox change (Undo / shake to undo). `items`: full copies of deleted emails, restored on undo. */
 export type MailUndo = { id: string; at: string; op: 'delete' | 'mark-read' | 'mark-unread'; keys: string[]; label: string; items?: PipelineItem[] };
-/** Inbox tabs (Leads, Scanned Docs, Rent Payments): built-in detection on/off plus the owner's include/exclude conditions. */
+/** Inbox tabs (Leads, Scanned Docs, Rentec, Cash App): built-in detection on/off plus the owner's include/exclude conditions. */
 export type TabRuleCondition = { field: 'from' | 'subject' | 'to'; op?: 'contains' | 'regex'; text: string };
 export type TabRule = { builtIn: boolean; include: TabRuleCondition[]; exclude: TabRuleCondition[] };
-export type TabId = 'leads' | 'scans' | 'rent';
-export type AadOSState = { /** Owner edits to the inbox tab rules (Settings → Rules → Inbox tabs). */ tabRules?: Partial<Record<TabId, TabRule>>; /** Recent undoable mailbox changes, newest first. */ mailUndo?: MailUndo[]; /** Email rules (Settings → Rules), their activity log and suggestions the owner dismissed. */ mailRules?: MailRule[]; mailRuleLog?: MailRuleLog[]; mailRuleDismissed?: string[]; /** Weekly review results per view id (cached per email). */ digests?: Record<string, DigestState>; /** Messages: address keys moved to Spam (never shown in the main view). */ messageSpam?: string[]; /** Messages: spam senders whose stop reply was delivered — shown under Spam reports, not Spam. */ messageSpamDone?: string[]; /** Messages sender groups: several numbers shown as one contact (e.g. "Atrium notifications"). */ messageGroups?: { id: string; name: string; addresses: string[] }[]; /** Canned replies for Messages (seeded with defaults on first use). */ messageTemplates?: { id: string; title: string; text: string }[]; asanaTimers?: Record<string, AsanaTimer>; /** iMessage chat guid → when it was last opened in AadOS (ms), for unread. */ messagesRead?: Record<string, number>; zoho: ZohoState; gmail: GmailState; accounts: MailAccount[]; pipelines: Pipeline[]; items: PipelineItem[]; dismissed: string[]; tasks: Task[]; calendars: CalendarInfo[]; events: CalEvent[]; calendarSync: Record<string, string>; calendarDisabled: string[]; reminders: Reminder[]; prefs: Prefs; ai: AiPrefs; aiStatus: AiStatus; notify: { browser: boolean }; integrations: Integrations; storageOk?: string };
+/** 'rent' = the former combined Rent Payments tab; its saved rule now applies to Cash App (see inbox.ts tabRule). */
+export type TabId = 'leads' | 'scans' | 'rentec' | 'cashapp';
+export type LegacyTabId = 'rent';
+export type AadOSState = { /** Owner edits to the inbox tab rules (Settings → Rules → Inbox tabs). */ tabRules?: Partial<Record<TabId | LegacyTabId, TabRule>>; /** Recent undoable mailbox changes, newest first. */ mailUndo?: MailUndo[]; /** Email rules (Settings → Rules), their activity log and suggestions the owner dismissed. */ mailRules?: MailRule[]; mailRuleLog?: MailRuleLog[]; mailRuleDismissed?: string[]; /** Weekly review results per view id (cached per email). */ digests?: Record<string, DigestState>; /** Messages: address keys moved to Spam (never shown in the main view). */ messageSpam?: string[]; /** Messages: spam senders whose stop reply was delivered — shown under Spam reports, not Spam. */ messageSpamDone?: string[]; /** Messages sender groups: several numbers shown as one contact (e.g. "Atrium notifications"). */ messageGroups?: { id: string; name: string; addresses: string[] }[]; /** Canned replies for Messages (seeded with defaults on first use). */ messageTemplates?: { id: string; title: string; text: string }[]; asanaTimers?: Record<string, AsanaTimer>; /** iMessage chat guid → when it was last opened in AadOS (ms), for unread. */ messagesRead?: Record<string, number>; zoho: ZohoState; gmail: GmailState; accounts: MailAccount[]; pipelines: Pipeline[]; items: PipelineItem[]; dismissed: string[]; tasks: Task[]; calendars: CalendarInfo[]; events: CalEvent[]; calendarSync: Record<string, string>; calendarDisabled: string[]; reminders: Reminder[]; prefs: Prefs; ai: AiPrefs; aiStatus: AiStatus; notify: { browser: boolean }; integrations: Integrations; storageOk?: string };
 
 const emptyState = (): AadOSState => ({
   zoho: { clientId: '', clientSecret: '', dataCenter: 'com', oauthState: '', oauthStateExpiresAt: 0 },

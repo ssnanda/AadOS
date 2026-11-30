@@ -373,6 +373,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _keepUnread(close: true);
       case 'follow':
         _run(() => widget.inbox.setFollowUp([row.key], !row.followUp));
+      case 'posted':
+        _run(() => widget.inbox.setPosted([row.key], !row.posted));
       case 'reviewed':
         _run(
           () => widget.inbox.review(
@@ -479,6 +481,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
                 ),
                 const PopupMenuDivider(),
+                // Cash App: payment posted by hand. Rentec: ACH failure handled.
+                if (widget.inbox.query.view == 'cashapp' || row.achFailure)
+                  PopupMenuItem(
+                    value: 'posted',
+                    child: ListTile(
+                      leading: const Icon(Icons.task_alt),
+                      title: Text(row.achFailure ? (row.posted ? 'Not handled' : 'Mark handled') : (row.posted ? 'Not posted' : 'Mark posted')),
+                    ),
+                  ),
                 PopupMenuItem(
                   value: 'follow',
                   child: ListTile(

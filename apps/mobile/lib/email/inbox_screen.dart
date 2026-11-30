@@ -246,9 +246,9 @@ class _InboxScreenState extends State<InboxScreen> {
     return '$unread unread${checked != null ? ' · checked ${shortTime(checked)}' : ''}';
   }
 
-  /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rent Payments) and All mail, with counts.
-  static const _viewNames = {'unread': 'Unread', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rent': 'Rent Payments', 'all': 'All mail'};
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rent': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
+  /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, Cash App) and All mail, with counts.
+  static const _viewNames = {'unread': 'Unread', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'Cash App', 'all': 'All mail'};
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(

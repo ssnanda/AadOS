@@ -61,7 +61,8 @@ class DashboardScreenState extends State<DashboardScreen> {
       // Property tiles (same views as the inbox's top strip).
       (Icons.home_work_outlined, 'Leads', _count('leads'), const InboxQuery(view: 'leads'), AppColors.follow),
       (Icons.print_outlined, 'Scanned Docs', _count('scans'), const InboxQuery(view: 'scans'), Colors.blueGrey),
-      (Icons.payments_outlined, 'Rent Payments', _count('rent'), const InboxQuery(view: 'rent'), AppColors.action),
+      (Icons.account_balance_outlined, 'Rentec ACH failures', _count('rentec'), const InboxQuery(view: 'rentec'), AppColors.action),
+      (Icons.payments_outlined, 'Cash App to post', _count('cashapp'), const InboxQuery(view: 'cashapp'), AppColors.action),
       (Icons.local_offer_outlined, 'Coupons', d?.savedCoupons.length ?? 0, const InboxQuery(view: 'all', saved: 'coupon'), AppColors.star),
       (Icons.card_giftcard_outlined, 'Gift Cards', d?.savedGiftCards.length ?? 0, const InboxQuery(view: 'all', saved: 'gift-card'), AppColors.star),
     ];

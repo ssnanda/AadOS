@@ -26,6 +26,8 @@ class EmailRow {
         due = _str(j['due']),
         reviewed = j['reviewed'] == true,
         followUp = _str(j['followUp']).isNotEmpty,
+        posted = _str(j['posted']).isNotEmpty,
+        achFailure = j['achFailure'] == true,
         threadId = _str(j['threadId']),
         threadCount = _int(j['threadCount']),
         pipelines = _strings(j['pipelines']),
@@ -54,6 +56,8 @@ class EmailRow {
         due = '',
         reviewed = false,
         followUp = false,
+        posted = false,
+        achFailure = false,
         threadId = '',
         threadCount = 0,
         pipelines = const [],
@@ -72,6 +76,10 @@ class EmailRow {
   final int threadCount;
   // Changed optimistically by the app before the server confirms.
   bool unread, important, reviewed, followUp;
+  /// Cash App: payment posted. Rentec: ACH failure handled (same local flag).
+  bool posted;
+  /// Rentec ACH / payment failure.
+  final bool achFailure;
 
   bool get manuallyPending => actionReason == 'Marked by you' && !reviewed;
   String get actionLabel {

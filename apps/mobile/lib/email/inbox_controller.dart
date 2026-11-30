@@ -155,6 +155,8 @@ class InboxController extends ChangeNotifier {
 
   Future<String> setFollowUp(List<String> keys, bool on) => _optimistic(on ? 'follow-up' : 'clear-follow-up', keys, (r) => r.followUp = on, (r, was) => r.followUp = was, (r) => r.followUp);
 
+  Future<String> setPosted(List<String> keys, bool on) => _optimistic(on ? 'posted' : 'clear-posted', keys, (r) => r.posted = on, (r, was) => r.posted = was, (r) => r.posted);
+
   Future<String> saveValue(String key, {required String kind, String expiry = ''}) async {
     final row = rows.where((r) => r.key == key).firstOrNull;
     final oldKind = row?.savedKind ?? '', oldExpiry = row?.savedExpiry ?? '';

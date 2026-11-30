@@ -77,7 +77,7 @@
 </section>
 
 <section>
-  <h2>Inbox tabs <small>Leads · Scanned Docs · Rent Payments</small></h2>
+  <h2>Inbox tabs <small>Leads · Scanned Docs · Rentec · Cash App</small></h2>
   <TabRules />
 </section>
 

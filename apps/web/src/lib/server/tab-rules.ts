@@ -1,10 +1,10 @@
 import { readState, updateState, type TabId, type TabRule, type TabRuleCondition } from './aados-store';
 import type { SessionUser } from './auth';
-import { TAB_BUILTIN, TABS, tabReason } from './inbox';
+import { TAB_BUILTIN, TABS, tabReason, tabRule } from './inbox';
 import { regexError, rowsOf } from './mail-rules';
 import { keyAllowed } from './scope';
 
-// Inbox tab rules (Leads, Scanned Docs, Rent Payments) on Settings → Rules: see the built-in detection, switch it
+// Inbox tab rules (Leads, Scanned Docs, Rentec, Cash App) on Settings → Rules: see the built-in detection, switch it
 // off, add include / exclude conditions, and dry run what the tab catches. Tabs only label; nothing is changed in mail.
 
 const IDS = TABS.map((t) => t.id);
@@ -13,7 +13,7 @@ const blank = (): TabRule => ({ builtIn: true, include: [], exclude: [] });
 export async function tabsInfo(user: SessionUser | null) {
   if (!user?.owner) return { ok: false as const, error: 'Only the owner can see tab rules.' };
   const state = await readState();
-  return { ok: true as const, tabs: TABS.map((t) => ({ ...t, builtInText: TAB_BUILTIN[t.id], rule: { ...blank(), ...(state.tabRules?.[t.id] || {}) } })) };
+  return { ok: true as const, tabs: TABS.map((t) => ({ ...t, builtInText: TAB_BUILTIN[t.id], rule: { ...blank(), ...(tabRule(state.tabRules, t.id) || {}) } })) };
 }
 
 function clean(list: unknown): TabRuleCondition[] | string {

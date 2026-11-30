@@ -17,7 +17,7 @@ import { kindMeta } from '../kinds';
 export type ShopTile = { key: string; label: string; icon: string; tone: string; count: number; detail: string };
 
 // Tabs: unread, recent, smart views, all. Older views (important, needs-reply, inbox, read) still work for existing links.
-const VIEWS: InboxView[] = ['unread', 'recent', 'leads', 'scans', 'rent', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read'];
+const VIEWS: InboxView[] = ['unread', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
 
 /** URL parameters → inbox query (unknown values fall back to the defaults). */
 export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
@@ -155,6 +155,8 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         else if (op === 'clear-action') delete item.actionState;
         else if (op === 'follow-up') item.followUp = item.followUp || new Date().toISOString();
         else if (op === 'clear-follow-up') delete item.followUp;
+        else if (op === 'posted') item.posted = item.posted || new Date().toISOString();
+        else if (op === 'clear-posted') delete item.posted;
         else if (op === 'importance-high' || op === 'importance-normal') item.importance = op === 'importance-high' ? 'high' : 'normal';
         else if (op === 'clear-importance') delete item.importance;
         else if (op === 'save-coupon') {

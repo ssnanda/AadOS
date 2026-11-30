@@ -40,9 +40,12 @@
 
   // Unread, Recent (newest 10), the property tiles (Leads, Scans, Rent — always shown), All mail.
   // Needs attention / People / Bills / Bulk are no longer tabs; their ?view= links still work.
-  const TABS = [['unread', 'Unread', 'Unread mail'], ['recent', 'Recent', 'The newest 10 messages'], ['leads', '🏠 Leads', 'Rental prospects from Zillow, Trulia, HotPads, Apartments.com, Rent.com and similar sites, plus Rentec applications — new and old'], ['scans', '🖨 Scanned Docs', 'Printer scans ("Scan from UPOS Reception")'], ['rent', '💵 Rent Payments', 'Money received through Cash App, Zelle, Venmo, PayPal and Rentec EasyPay'], ['attention', 'Needs attention', ''], ['people', 'People', ''], ['bills', 'Bills & renewals', ''], ['bulk', 'Bulk', ''], ['all', 'All mail', 'Everything']] as const;
-  const tabCount = (v: string) => ({ all: data.counts.all, unread: data.counts.unread, recent: data.counts.recent, leads: data.counts.leads, scans: data.counts.scans, rent: data.counts.rent, attention: data.counts.attention, people: data.counts.people, bills: data.counts.bills, bulk: data.counts.bulk } as Record<string, number>)[v] ?? 0;
-  const SHOWN = ['unread', 'recent', 'leads', 'scans', 'rent', 'all'];
+  const TABS = [['unread', 'Unread', 'Unread mail'], ['recent', 'Recent', 'The newest 10 messages'], ['leads', '🏠 Leads', 'Rental prospects from Zillow, Trulia, HotPads, Apartments.com, Rent.com and similar sites, plus Rentec applications — new and old'], ['scans', '🖨 Scanned Docs', 'Printer scans ("Scan from UPOS Reception")'], ['rentec', '🏦 Rentec', 'Rentec Direct payment mail; ACH failures stay unread until marked handled. Count = open ACH failures'], ['cashapp', '💵 Cash App', 'Payments to post by hand: Cash App, Zelle, Venmo, PayPal and tenant rent emails. Count = not posted yet'], ['attention', 'Needs attention', ''], ['people', 'People', ''], ['bills', 'Bills & renewals', ''], ['bulk', 'Bulk', ''], ['all', 'All mail', 'Everything']] as const;
+  const tabCount = (v: string) => ({ all: data.counts.all, unread: data.counts.unread, recent: data.counts.recent, leads: data.counts.leads, scans: data.counts.scans, rentec: data.counts.rentec, cashapp: data.counts.cashapp, attention: data.counts.attention, people: data.counts.people, bills: data.counts.bills, bulk: data.counts.bulk } as Record<string, number>)[v] ?? 0;
+  const SHOWN = ['unread', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'all'];
+  // Cash App: mark payments posted. Rentec: mark ACH failures handled (same local flag).
+  const postedLabel = $derived(data.query.view === 'rentec' ? 'Handled' : 'Posted');
+  const canPost = (r: { achFailure: boolean }) => data.query.view === 'cashapp' || (data.query.view === 'rentec' && r.achFailure);
   const tabs = $derived(TABS.filter(([v]) => SHOWN.includes(v) || v === data.query.view));
   // Keeps every active filter when switching view/page, so "back" always lands on the same list.
   const href = (over: Record<string, string | number>) => {
@@ -52,7 +55,7 @@
     const s = q.toString();
     return s ? `?${s}` : '?';
   };
-  const viewHref = (view: string) => href(view === 'all' ? { view } : { view, sender: '', from: '', to: '', read: '', category: '', thread: '', ...(['leads', 'scans', 'rent'].includes(view) ? { folder: '' } : {}) });
+  const viewHref = (view: string) => href(view === 'all' ? { view } : { view, sender: '', from: '', to: '', read: '', category: '', thread: '', ...(['leads', 'scans', 'rentec', 'cashapp'].includes(view) ? { folder: '' } : {}) });
   const unreadHref = (over: Record<string, string>) => href({ view: 'unread', sender: '', from: '', to: '', read: '', category: '', thread: '', ...over });
   const hasFilters = $derived(Boolean(data.query.account || data.query.provider || data.query.sender || data.query.from || data.query.to || data.query.read || data.query.category || data.query.pipeline || data.query.thread || data.query.q));
   const ago = (iso: string) => { const d = new Date(iso); return Date.now() - d.getTime() < 86_400_000 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
@@ -175,7 +178,7 @@
 
   <div class="split">
   <section class="listcol">
-  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button><button disabled={acting} onclick={() => act('importance-high')}>★ Important</button><button disabled={acting} onclick={() => act('follow-up')}>＋ Follow-up</button><button disabled={acting} onclick={() => act('reviewed')}>✓ Reviewed</button><button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button></div>{/if}</div>{/if}
+  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button><button disabled={acting} onclick={() => act('importance-high')}>★ Important</button><button disabled={acting} onclick={() => act('follow-up')}>＋ Follow-up</button><button disabled={acting} onclick={() => act('reviewed')}>✓ Reviewed</button>{#if data.query.view === 'cashapp' || data.query.view === 'rentec'}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button></div>{/if}</div>{/if}
   {#if rows.length === 0}<div class="empty">{data.counts.all === 0 ? 'No messages yet.' : 'No messages match.'}</div>{/if}
   <ul class="list">{#each rows as r (r.key)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -193,9 +196,12 @@
         {#each r.pipelines as p (p)}<span class="tag view">{p}</span>{/each}
         {#if r.action && !r.reviewed}<span class="tag act" title={r.actionReason}>{r.action === 'reply' ? 'Needs reply' : r.action === 'financial' ? 'Payment' : r.action === 'appointment' ? 'Appointment' : 'To-do'}{r.due ? ` · ${r.due}` : ''}</span>{/if}
         {#if r.followUp}<span class="tag follow">Follow-up</span>{/if}
+        {#if r.achFailure}<span class="tag fail">ACH failure</span>{/if}
+        {#if r.posted}<span class="tag posted" title={`Marked ${new Date(r.posted).toLocaleString()}`}>✓ {r.achFailure ? 'Handled' : 'Posted'}</span>{/if}
         {#if r.savedKind === 'coupon'}<span class="tag saved">Coupon{r.savedExpiry ? ` · expires ${r.savedExpiry}` : ''}</span>{:else if r.savedKind === 'gift-card'}<span class="tag saved">Gift Card · no expiry</span>{/if}
         <form method="POST" action="?/mark" use:enhance class="ops"><input type="hidden" name="key" value={r.key}>
           {#if r.action === 'reply' && !r.reviewed}<button name="op" value="reviewed" title="Mark reviewed">✓ Reviewed</button><button name="op" value="dismissed" title="Not actionable">✕ Not needed</button>{:else if !r.action}<button name="op" value="actionable" title="Mark as needing action">⚑ Needs action</button>{:else}<button name="op" value="clear-action">↺ Reset</button>{/if}
+          {#if canPost(r)}{#if r.posted}<button name="op" value="clear-posted">↺ Not {postedLabel.toLowerCase()}</button>{:else}<button name="op" value="posted" class="post">✓ {postedLabel}</button>{/if}{/if}
           {#if r.followUp}<button name="op" value="clear-follow-up">Remove follow-up</button>{:else}<button name="op" value="follow-up">＋ Follow-up</button>{/if}
           <button name="op" value={r.importance === 'high' ? 'importance-normal' : 'importance-high'}>{r.importance === 'high' ? '☆ Not important' : '★ Important'}</button>
           {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button name="op" value="save-gift-card">Gift card</button>{/if}
@@ -245,8 +251,8 @@
   .meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 0 89px}
   .tag,.acct{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;background:#f0f2f7;color:#5b6a86;text-decoration:none}.acct{background:#eef1ff;color:#3157de;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.acct.gmail{background:#fff0ee;color:#d94d43}
   .aitag{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;background:#f1ebff;color:#7c4dde;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .tag.act{background:#fff4df;color:#a1752a}.tag.follow{background:#e3f6f3;color:#0f7f74}.tag.to{background:#eef6ff;color:#245c9e;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}.tag.view{background:#f1ebff;color:#7c4dde}
-  .ops{display:flex;gap:4px;margin:0 0 0 auto}.ops button{border:1px solid #e4e9f2;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;color:#53607a;cursor:pointer}.ops button:hover{border-color:#8da2f0;color:#3157de}
+  .tag.act{background:#fff4df;color:#a1752a}.tag.follow{background:#e3f6f3;color:#0f7f74}.tag.fail{background:#fde8e8;color:#b03a3a}.tag.posted{background:#e6f4ea;color:#1f7a3a}.tag.to{background:#eef6ff;color:#245c9e;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}.tag.view{background:#f1ebff;color:#7c4dde}
+  .ops{display:flex;gap:4px;margin:0 0 0 auto}.ops button{border:1px solid #e4e9f2;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;color:#53607a;cursor:pointer}.ops button:hover{border-color:#8da2f0;color:#3157de}.ops button.post{border-color:#b7dfc3;color:#1f7a3a}
   .pager{display:flex;gap:16px;align-items:center;justify-content:center;margin:16px 0;font-size:12px;color:#8a95a8}.pager a{color:#3157de;font-weight:700;text-decoration:none}
   .empty{background:#fff;border:1px solid #e4e9f2;border-radius:14px;padding:35px;text-align:center;color:#8c96a8}.empty a{color:#3157de}
   @media(max-width:700px){header{margin-bottom:8px}.bulk{align-items:flex-start;flex-wrap:wrap}.bulk-actions{margin-left:0;width:100%}.row{grid-template-columns:1fr 60px}.from,.subj{font-size:16px}.subj{grid-column:1/-1;grid-row:2}.subj em{font-size:14px}.ops{margin:6px 0 0;flex-wrap:wrap}}
