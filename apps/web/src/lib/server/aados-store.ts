@@ -191,8 +191,9 @@ export const defaultEtrade = (): EtradeConfig => ({ sandbox: false, consumerKey:
 export type PlaidItem = { id: string; itemId: string; accessToken: string; institutionId: string; institutionName: string; status: 'ok' | 'login_required'; lastError: string; lastSyncedAt: string; lastSyncSummary: string };
 export type PlaidConfig = { env: 'sandbox' | 'production'; clientId: string; secret: string; redirectUri: string; items: PlaidItem[] };
 export const defaultPlaid = (): PlaidConfig => ({ env: 'sandbox', clientId: '', secret: '', redirectUri: '', items: [] });
-export type AjcoreConfig = { url: string; username: string; appPassword: string; siteUuid: string; ajopsUrl: string };
-export const defaultAjcore = (): AjcoreConfig => ({ url: '', username: '', appPassword: '', siteUuid: '', ajopsUrl: '' });
+/** `assigneeId`: AJOps staff (master-site user id) new leads are assigned to; 0 = AJCore's default. */
+export type AjcoreConfig = { url: string; username: string; appPassword: string; siteUuid: string; ajopsUrl: string; assigneeId: number };
+export const defaultAjcore = (): AjcoreConfig => ({ url: '', username: '', appPassword: '', siteUuid: '', ajopsUrl: '', assigneeId: 0 });
 export const defaultIntegrations = (): Integrations => ({ ajmcp: { url: '', token: '' }, ajcore: defaultAjcore(), leadHelper: { token: '' }, asana: { token: '', workspaceGid: '', workspaceName: '', userName: '' }, bluebubbles: { url: '', password: '', hookSecret: '' }, etrade: defaultEtrade(), plaid: defaultPlaid(), s3: { endpoint: '', bucket: '', region: '', accessKey: '', secretKey: '', forcePathStyle: true, prefix: '' } });
 export const defaultAiPrefs = (): AiPrefs => ({ enabled: false, background: false, share: { email: true, calendar: true, documents: true, finance: false }, emailBodies: false });
 export const defaultAiStatus = (): AiStatus => ({ lastOk: '', lastError: '', lastErrorAt: '', provider: '', model: '', gatewayVersion: '', checkedAt: '' });

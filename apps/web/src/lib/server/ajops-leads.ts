@@ -23,6 +23,18 @@ async function ajcore<T>(c: AjcoreConfig, path: string, init: RequestInit = {}):
 type RawLead = { id: number; name?: string; email?: string; phone?: string; merged_into_lead_id?: number };
 const listLeads = async (c: AjcoreConfig) => (await ajcore<{ leads?: RawLead[] }>(c, '/ops/leads?per_page=2000')).leads ?? [];
 
+/** AJCore sites (Settings → AJOps site picker); each site's leads follow that site's pipeline in AJOps. */
+export async function listAjcoreSites(c: AjcoreConfig): Promise<{ uuid: string; domain: string; master: boolean }[]> {
+  const r = await ajcore<{ sites?: { site_uuid: string; domain: string; is_master: boolean }[] }>(c, '/ops/sites');
+  return (r.sites ?? []).map((x) => ({ uuid: x.site_uuid, domain: x.domain, master: Boolean(x.is_master) })).sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
+/** AJOps staff (Settings → AJOps "Assign new leads to"). */
+export async function listAjcoreStaff(c: AjcoreConfig): Promise<{ id: number; name: string }[]> {
+  const r = await ajcore<{ staff?: { id: number; display_name: string; ops_access?: boolean; is_admin?: boolean }[] }>(c, '/ops/staff');
+  return (r.staff ?? []).filter((x) => x.ops_access !== false || x.is_admin).map((x) => ({ id: x.id, name: x.display_name }));
+}
+
 /** Settings → AJOps "Save": proves the URL, user and password work and the user has Ops access. */
 export async function testAjcore(c: AjcoreConfig) { await ajcore(c, '/ops/leads?per_page=1'); }
 
@@ -31,6 +43,25 @@ export async function patchAjopsLead(id: number, fields: { phone?: string; email
   const c = (await readState()).integrations.ajcore;
   if (!ajcoreConfigured(c) || (!fields.phone && !fields.email)) return;
   await ajcore(c, `/ops/leads/${id}`, { method: 'PATCH', body: JSON.stringify(fields) });
+}
+
+/**
+ * Settings → AJOps "Move leads": every AJOps lead AadOS created (emails carrying an ajopsId) is moved to the chosen
+ * site (and given the chosen assignee), and its name is corrected from the current parse (earlier versions saved "X Phone: … Email: …" or a relay
+ * address). Only site_uuid and name are sent; AJOps edits to other fields are untouched.
+ */
+export async function moveAadosLeads(siteUuid: string): Promise<{ moved: number; failed: string[] }> {
+  const s = await readState(), c = s.integrations.ajcore;
+  if (!ajcoreConfigured(c)) throw new Error('AJOps is not connected.');
+  if (!siteUuid) throw new Error('Pick a site first.');
+  const byId = new Map<number, string>(); // AJOps id → best name seen
+  for (const i of s.items) if (i.lead?.ajopsId && !byId.get(i.lead.ajopsId)) byId.set(i.lead.ajopsId, /@|\b(phone|e-?mail)\s*:/i.test(i.lead.name) ? '' : i.lead.name);
+  let moved = 0; const failed: string[] = [];
+  for (const [id, name] of byId) {
+    try { await ajcore(c, `/ops/leads/${id}`, { method: 'PATCH', body: JSON.stringify({ site_uuid: siteUuid, ...(name ? { name } : {}), ...(c.assigneeId ? { assigned_user_id: c.assigneeId } : {}) }) }); moved++; }
+    catch (e) { failed.push(`#${id}: ${e instanceof Error ? e.message : 'failed'}`); }
+  }
+  return { moved, failed };
 }
 
 export type AjopsResult = { key: string; status: 'created' | 'exists' | 'skipped' | 'failed'; id: number; name: string; error: string };
@@ -61,7 +92,7 @@ export async function addToAjops(scoped: AadOSState, keys: string[]): Promise<{ 
       if (match) { saved.set(row.id, match); results.push({ key, status: 'exists', id: match, name, error: '' }); continue; }
       const source = lead.source === 'zillow' ? 'Zillow' : lead.source === 'rent.com' ? 'Rent.com' : 'Email lead';
       const notes = `Added from AadOS (Leads tab).\nEmail: ${row.subject}\nReceived: ${row.receivedAt}${relay && !lead.email ? `\nEmail is Zillow's relay address (forwards to the renter).${lead.url ? `\nPhone: ${lead.url}` : ''}` : ''}`;
-      const created = await ajcore<{ lead?: { id: number } }>(c, '/ops/leads', { method: 'POST', body: JSON.stringify({ name: name || 'Unknown prospect', email: leadEmail, phone: lead.phone, source, notes, status: 'new', ...(c.siteUuid ? { site_uuid: c.siteUuid } : {}) }) });
+      const created = await ajcore<{ lead?: { id: number } }>(c, '/ops/leads', { method: 'POST', body: JSON.stringify({ name: name || 'Unknown prospect', email: leadEmail, phone: lead.phone, source, notes, status: 'new', ...(c.siteUuid ? { site_uuid: c.siteUuid } : {}), ...(c.assigneeId ? { assigned_user_id: c.assigneeId } : {}) }) });
       const id = Number(created.lead?.id) || 0;
       if (!id) throw new Error('AJCore did not return a lead id.');
       if (email) byEmail.set(email, id);
