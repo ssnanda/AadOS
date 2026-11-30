@@ -171,6 +171,9 @@ const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bsca
 /** Cash App tab: money received by hand (posted manually) — Cash App, Zelle (any bank's alert), Venmo, PayPal, and
  *  tenants' own rent emails or forwarded payment proof. Not money you sent, requests, codes or statements, and not Rentec. */
 const SENT_BY_YOU = /\byou sent\b|\byou paid\b|\byou requested\b|requested money|\bstatements?\b|\bcode\b|unlinked|privacy/i;
+const NOT_A_PAYMENT = /\brent (charge|overdue|due|increase|reminder|notice)|\bpast due\b|\boverdue\b|late fee|\bfor rent\b|\brental account\b|\bproperty\b/i;
+const MONTH = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+const TENANT_PAYMENT = new RegExp(`payment (received|confirmation|sent)|\\b(paid|sent)\\b.*\\$\\d|\\brent\\b.*\\b(paid|payment|partial|receipt)\\b|\\b(paid|payment|partial|receipt)\\b.*\\brent\\b|\\brent\\b\\s*(for\\s+)?(\\d{1,2}/\\d{2,4}|${MONTH}\\b)`, 'i');
 const isCashApp = (r: InboxRow) => {
   const a = addressOf(r.sender), s = r.subject.trim();
   if (fromDomain(r, ['rentecdirect.com'])) return false;
@@ -180,15 +183,16 @@ const isCashApp = (r: InboxRow) => {
   if (/zelle/i.test(s) || a.includes('zelle')) return /sent to you|you('ve)? (received|got)|received|deposited|payment of \$.* has been sent/i.test(s);
   if (fromDomain(r, ['venmo.com'])) return /\bpaid you \$/i.test(s);
   if (fromDomain(r, ['paypal.com'])) return /you('ve)? got money|sent you \$|payment received/i.test(s);
-  // A tenant writing about rent ("Rent 9/2026 partial") or forwarding a receipt ("… Payment Received …"); not listing sites or bulk mail.
-  return (/\brent\b/i.test(s) || /payment (received|confirmation)|\bpaid\b.*\$\d/i.test(s)) && !isBulk(r) && !fromDomain(r, LEAD_SITES);
+  // A tenant reporting a payment ("Rent 9/2026 partial", "Rent paid") or forwarding a receipt ("… Payment Received …").
+  // Not rent-charge / overdue / late-fee threads (conversations, not money in), listing or "for rent" mail, or bulk mail.
+  if (NOT_A_PAYMENT.test(s) || isBulk(r) || fromDomain(r, LEAD_SITES)) return false;
+  return TENANT_PAYMENT.test(s);
 };
-/** Rentec tab: Rentec Direct payment mail (EasyPay / ACH / autopay enabled, changed, cancelled, failures); applications are Leads. */
-const RENTEC_SUBJECT = /pay|\bach\b|e-?check|\bnsf\b|fail|return|reject|declin|recurring|bank account/i;
-const isRentec = (r: InboxRow) => fromDomain(r, ['rentecdirect.com']) && !/^applications@/.test(addressOf(r.sender)) && RENTEC_SUBJECT.test(r.subject);
 /** An ACH / payment failure (the only Rentec mail that needs action). */
 const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
 export const isAchFailure = (subject: string) => ACH_FAILURE.test(subject);
+/** Rentec tab: failed Rentec Direct payments only (ACH / e-check failed, returned, rejected, NSF …); other Rentec notices stay out. */
+const isRentec = (r: InboxRow) => fromDomain(r, ['rentecdirect.com']) && !/^applications@/.test(addressOf(r.sender)) && isAchFailure(r.subject);
 
 // ---- Inbox tab rules: built-in detection above, plus the owner's include/exclude conditions (Settings → Rules). ----
 export type TabRules = Partial<Record<TabId | LegacyTabId, TabRule>>;
@@ -202,15 +206,16 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
   ],
   scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com, or a sender containing “itspector”'],
   rentec: [
-    'From rentecdirect.com (not applications@), subject about pay / ACH / e-check / NSF / failed / returned / recurring / bank account',
-    'ACH failures (failed, returned, rejected, declined, NSF, insufficient funds, reversed) show as unread until marked handled; other Rentec notices show as read'
+    'From rentecdirect.com (not applications@), and the subject is a failed payment: failed, returned, rejected, declined, NSF, insufficient funds, reversed',
+    'Unread until marked handled'
   ],
   cashapp: [
     'Not Rentec, and not when the subject says you sent / you paid / you requested / statement / code (unless forwarded)',
     'Cash App (cash@square.com): “sent you $”, “You accepted $”, “paid you $”',
     'Zelle (subject or sender): sent to you / received / deposited',
     'Venmo “paid you $” · PayPal “you’ve got money”, “sent you $”, “payment received”',
-    'Otherwise: subject mentions rent, “payment received/confirmation” or “paid … $”, and not bulk mail or a listing site'
+    'Otherwise a tenant payment: “payment received/confirmation/sent”, “paid/sent … $”, rent + paid/payment/partial/receipt, or “Rent 9/2026” / “Rent Nov”',
+    'Never: rent charge / overdue / past due / late fee / reminder threads, “for rent” / rental account / property mail, bulk mail or listing sites'
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
