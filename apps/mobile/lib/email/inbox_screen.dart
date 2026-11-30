@@ -115,9 +115,8 @@ class _InboxScreenState extends State<InboxScreen> {
       'mark-read' => await c.setUnread(keys, false),
       'mark-unread' => await c.setUnread(keys, true),
       'important' => await c.setImportant(keys, true),
-      'follow-up' => await c.setFollowUp(keys, true),
-      'pending-action' => await c.review('actionable', keys),
-      _ => await c.review('reviewed', keys),
+      'posted' => await c.setPosted(keys, true),
+      _ => '',
     };
     if (mounted && msg.isNotEmpty) toast(context, msg);
   }
@@ -164,15 +163,13 @@ class _InboxScreenState extends State<InboxScreen> {
           ),
           PopupMenuButton<String>(
             onSelected: _bulk,
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'important', child: Text('★ Important')),
-              PopupMenuItem(value: 'follow-up', child: Text('＋ Follow-up')),
-              PopupMenuItem(value: 'pending-action', child: Text('⚑ Pending action')),
-              PopupMenuItem(value: 'reviewed', child: Text('✓ Reviewed')),
-              PopupMenuItem(value: 'save-coupon', child: Text('🏷 Save as coupon')),
-              PopupMenuItem(value: 'save-gift-card', child: Text('🎁 Save as gift card')),
-              PopupMenuDivider(),
-              PopupMenuItem(value: 'rule', child: Text('☰ Create rule…')),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'important', child: Text('★ Important')),
+              if (c.query.view == 'cashapp' || c.query.view == 'rentec') PopupMenuItem(value: 'posted', child: Text(c.query.view == 'rentec' ? '✓ Handled' : '✓ Posted')),
+              const PopupMenuItem(value: 'save-coupon', child: Text('🏷 Save as coupon')),
+              const PopupMenuItem(value: 'save-gift-card', child: Text('🎁 Save as gift card')),
+              const PopupMenuDivider(),
+              const PopupMenuItem(value: 'rule', child: Text('☰ Create rule…')),
             ],
           ),
         ],

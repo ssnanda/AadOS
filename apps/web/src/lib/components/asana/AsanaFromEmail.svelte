@@ -1,12 +1,12 @@
 <script lang="ts">
   // Email → Asana task. AI drafts title/due/project/notes from the email (editable); checked attachments are
-  // uploaded to the task; the email is then marked read, so the follow-up lives in Asana, not the inbox.
+  // uploaded to the task. The email stays unread unless "mark read" is ticked (owner prefers leaving it unread).
   import { asanaApi } from '$lib/asana-client';
   // title/due: optional pre-fill (e.g. the AI card's suggested follow-up) that wins over the drafted values.
   let { emailKey, subject, title = '', due = '', oncreated, onclose }: { emailKey: string; subject: string; title?: string; due?: string; oncreated: (note: string, markedRead: boolean) => void; onclose: () => void } = $props();
   type Att = { id: string; name: string; size: number; mime: string };
   let loading = $state(true), busy = $state(false), error = $state(''), notConnected = $state(false), aiNote = $state('');
-  let name = $state(''), notes = $state(''), day = $state(''), time = $state(''), project = $state(''), markRead = $state(true);
+  let name = $state(''), notes = $state(''), day = $state(''), time = $state(''), project = $state(''), markRead = $state(false);
   let projects = $state<{ gid: string; name: string }[]>([]), attachments = $state<Att[]>([]), skip = $state<string[]>([]);
   $effect(() => {
     const key = emailKey;

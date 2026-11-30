@@ -5,6 +5,7 @@
   import { onMount, untrack } from 'svelte';
   import AppShell from '$lib/components/AppShell.svelte';
   import EmailViewer from '$lib/components/EmailViewer.svelte';
+  import AsanaFromEmail from '$lib/components/asana/AsanaFromEmail.svelte';
   import { startAutoSync } from '$lib/sync';
   import { mailAction } from '$lib/mail-action';
   import { recipientLabel } from '$lib/recipients';
@@ -19,6 +20,8 @@
   // Deleted rows disappear at once; the mailbox call and the data reload finish in the background.
   let hidden = $state<string[]>([]);
   let ruleKeys = $state<string[] | null>(null); // rule builder for the selection
+  // Row → Asana task (replaces local follow-ups; Asana is the task system).
+  let asanaRow = $state<{ key: string; subject: string } | null>(null);
   const rows = $derived(data.rows.filter((row) => !hidden.includes(row.key)));
 
   // Auto sync of the open folder/inbox: on open, on folder change, every 2 minutes while visible.
@@ -44,6 +47,7 @@
   const tabCount = (v: string) => ({ all: data.counts.all, unread: data.counts.unread, recent: data.counts.recent, leads: data.counts.leads, scans: data.counts.scans, rentec: data.counts.rentec, cashapp: data.counts.cashapp, attention: data.counts.attention, people: data.counts.people, bills: data.counts.bills, bulk: data.counts.bulk } as Record<string, number>)[v] ?? 0;
   const SHOWN = ['unread', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'all'];
   // Cash App: mark payments posted. Rentec: mark ACH failures handled (same local flag).
+  const payTab = $derived(data.query.view === 'cashapp' || data.query.view === 'rentec');
   const postedLabel = $derived(data.query.view === 'rentec' ? 'Handled' : 'Posted');
   const canPost = (r: { achFailure: boolean }) => data.query.view === 'cashapp' || (data.query.view === 'rentec' && r.achFailure);
   const tabs = $derived(TABS.filter(([v]) => SHOWN.includes(v) || v === data.query.view));
@@ -141,6 +145,7 @@
   }
 </script>
 <svelte:window onkeydown={undoKey} />
+{#if asanaRow}<AsanaFromEmail emailKey={asanaRow.key} subject={asanaRow.subject} onclose={() => (asanaRow = null)} oncreated={(note) => { notice = note; invalidateAll(); }} />{/if}
 {#if ruleKeys}<RuleBuilder keys={ruleKeys} onclose={() => (ruleKeys = null)} onsaved={(m) => alert(m)} />{/if}
 <svelte:head><title>Emails · AadOS</title></svelte:head>
 <AppShell title="Emails">
@@ -178,7 +183,7 @@
 
   <div class="split">
   <section class="listcol">
-  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button><button disabled={acting} onclick={() => act('importance-high')}>★ Important</button><button disabled={acting} onclick={() => act('follow-up')}>＋ Follow-up</button><button disabled={acting} onclick={() => act('reviewed')}>✓ Reviewed</button>{#if data.query.view === 'cashapp' || data.query.view === 'rentec'}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button></div>{/if}</div>{/if}
+  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button></div>{/if}</div>{/if}
   {#if rows.length === 0}<div class="empty">{data.counts.all === 0 ? 'No messages yet.' : 'No messages match.'}</div>{/if}
   <ul class="list">{#each rows as r (r.key)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -191,7 +196,7 @@
       </button></div>
       <div class="meta">
         {#if data.insights[r.key]}{@const ai = data.insights[r.key]}<span class="aitag" title={`AI suggestion (${ai.confidence >= 0.8 ? 'high' : ai.confidence >= 0.5 ? 'medium' : 'low'} confidence): ${ai.summary}`}>✦ {ai.category}{ai.paymentDue ? ` · due ${ai.paymentDue}` : ''}</span>{/if}<span class="acct {r.provider}" title={r.accountEmail}>{r.provider === 'gmail' ? 'Gmail' : 'Zoho'} · {r.accountEmail}</span>{#if r.to.length}<a class="tag to" href={href({ view: 'all', q: r.to[0] })} title={`Sent to ${r.to.join(', ')}`}>To {recipientLabel(r.to)}</a>{/if}
-        {#each r.categories.filter((c) => c !== 'Other' || r.categories.length === 1) as c (c)}<a class="tag" href={href({ view: 'all', category: c })}>{c}</a>{/each}
+        {#each payTab ? [] : r.categories.filter((c) => c !== 'Other' || r.categories.length === 1) as c (c)}<a class="tag" href={href({ view: 'all', category: c })}>{c}</a>{/each}
         {#if r.threadCount > 1}<a class="tag thread" href={href({ thread: r.threadId, view: 'all' })} title="Show conversation">💬 {r.threadCount}</a>{/if}
         {#each r.pipelines as p (p)}<span class="tag view">{p}</span>{/each}
         {#if r.action && !r.reviewed}<span class="tag act" title={r.actionReason}>{r.action === 'reply' ? 'Needs reply' : r.action === 'financial' ? 'Payment' : r.action === 'appointment' ? 'Appointment' : 'To-do'}{r.due ? ` · ${r.due}` : ''}</span>{/if}
@@ -200,11 +205,11 @@
         {#if r.posted}<span class="tag posted" title={`Marked ${new Date(r.posted).toLocaleString()}`}>✓ {r.achFailure ? 'Handled' : 'Posted'}</span>{/if}
         {#if r.savedKind === 'coupon'}<span class="tag saved">Coupon{r.savedExpiry ? ` · expires ${r.savedExpiry}` : ''}</span>{:else if r.savedKind === 'gift-card'}<span class="tag saved">Gift Card · no expiry</span>{/if}
         <form method="POST" action="?/mark" use:enhance class="ops"><input type="hidden" name="key" value={r.key}>
-          {#if r.action === 'reply' && !r.reviewed}<button name="op" value="reviewed" title="Mark reviewed">✓ Reviewed</button><button name="op" value="dismissed" title="Not actionable">✕ Not needed</button>{:else if !r.action}<button name="op" value="actionable" title="Mark as needing action">⚑ Needs action</button>{:else}<button name="op" value="clear-action">↺ Reset</button>{/if}
           {#if canPost(r)}{#if r.posted}<button name="op" value="clear-posted">↺ Not {postedLabel.toLowerCase()}</button>{:else}<button name="op" value="posted" class="post">✓ {postedLabel}</button>{/if}{/if}
-          {#if r.followUp}<button name="op" value="clear-follow-up">Remove follow-up</button>{:else}<button name="op" value="follow-up">＋ Follow-up</button>{/if}
-          <button name="op" value={r.importance === 'high' ? 'importance-normal' : 'importance-high'}>{r.importance === 'high' ? '☆ Not important' : '★ Important'}</button>
-          {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button name="op" value="save-gift-card">Gift card</button>{/if}
+          <button type="button" onclick={() => (asanaRow = { key: r.key, subject: r.subject })} title="Create an Asana task from this email">→ Asana</button>
+          {#if r.followUp}<button name="op" value="clear-follow-up" title="Older AadOS follow-up">Remove follow-up</button>{/if}
+          {#if !payTab}{#if r.importance !== 'high'}<button name="op" value="importance-high">★ Important</button>{/if}
+          {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button name="op" value="save-gift-card">Gift card</button>{/if}{/if}
         </form>
       </div>
     </li>{/each}</ul></section>

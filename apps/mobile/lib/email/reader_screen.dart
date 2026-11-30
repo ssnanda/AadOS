@@ -375,17 +375,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _run(() => widget.inbox.setFollowUp([row.key], !row.followUp));
       case 'posted':
         _run(() => widget.inbox.setPosted([row.key], !row.posted));
-      case 'reviewed':
-        _run(
-          () => widget.inbox.review(
-            row.needsAction ? 'reviewed' : 'clear-action',
-            [row.key],
-          ),
-        );
-      case 'actionable':
-        _run(() => widget.inbox.review('actionable', [row.key]));
-      case 'clear-action':
-        _run(() => widget.inbox.review('clear-action', [row.key]));
       case 'save-coupon':
         pickCouponExpiry(context).then((expiry) {
           if (expiry != null) _run(() => widget.inbox.saveValue(row.key, kind: 'coupon', expiry: expiry));
@@ -490,40 +479,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       title: Text(row.achFailure ? (row.posted ? 'Not handled' : 'Mark handled') : (row.posted ? 'Not posted' : 'Mark posted')),
                     ),
                   ),
-                PopupMenuItem(
-                  value: 'follow',
-                  child: ListTile(
-                    leading: const Icon(Icons.flag_outlined),
-                    title: Text(
-                      row.followUp ? 'Remove follow-up' : 'Follow-up',
-                    ),
-                  ),
-                ),
-                if (row.manuallyPending)
+                // Follow-ups and review marks were replaced by Asana tasks; older follow-ups can still be removed.
+                if (row.followUp)
                   const PopupMenuItem(
-                    value: 'clear-action',
-                    child: ListTile(
-                      leading: Icon(Icons.outlined_flag),
-                      title: Text('Clear pending action'),
-                    ),
-                  )
-                else if (row.action != null)
-                  PopupMenuItem(
-                    value: 'reviewed',
-                    child: ListTile(
-                      leading: const Icon(Icons.check_circle_outline),
-                      title: Text(
-                        row.needsAction ? 'Mark reviewed' : 'Reset action',
-                      ),
-                    ),
-                  )
-                else
-                  const PopupMenuItem(
-                    value: 'actionable',
-                    child: ListTile(
-                      leading: Icon(Icons.outlined_flag),
-                      title: Text('Pending action'),
-                    ),
+                    value: 'follow',
+                    child: ListTile(leading: Icon(Icons.flag_outlined), title: Text('Remove follow-up')),
                   ),
                 const PopupMenuDivider(),
                 if (row.savedKind.isNotEmpty)

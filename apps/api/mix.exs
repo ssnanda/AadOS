@@ -4,7 +4,7 @@ defmodule AadOS.Api.MixProject do
   def project do
     [
       app: :aados_api,
-      version: "0.1.129",
+      version: "0.1.130",
       elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
       deps: deps()
