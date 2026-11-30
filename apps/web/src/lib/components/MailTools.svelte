@@ -5,7 +5,7 @@
   import RuleBuilder from './RuleBuilder.svelte';
   type Item = { key: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; unread?: boolean };
   // `footer`: an element below the email body where the same button row is mounted again (shared state).
-  let { item, accountId = '', aiAvailable = false, aiBlocked = '', onfind, header, lead, trail, footer = null, moreOpen = false, onmore }: { item: Item; accountId?: string; aiAvailable?: boolean; aiBlocked?: string; onfind?: (term: string) => void; header?: Snippet; lead?: Snippet; trail?: Snippet; footer?: HTMLElement | null; moreOpen?: boolean; onmore?: () => void } = $props();
+  let { item, accountId = '', aiAvailable = false, aiBlocked = '', onfind, header, lead, trail, footer = null, moreOpen = false, onmore, residentialPrimary = false }: { item: Item; accountId?: string; aiAvailable?: boolean; aiBlocked?: string; onfind?: (term: string) => void; header?: Snippet; lead?: Snippet; trail?: Snippet; footer?: HTMLElement | null; moreOpen?: boolean; onmore?: () => void; residentialPrimary?: boolean } = $props();
   // Moves the node into `target`, keeping it reactive and owned by this component.
   function portal(node: HTMLElement, target: HTMLElement) {
     target.appendChild(node);
@@ -14,6 +14,8 @@
 
   type Details = { from: string; to: string; cc: string; account: string; provider: string; unsubscribe: { url: string; mailto: string }; canSend: boolean; canFilter: boolean };
   let info = $state<Details | null>(null);
+  // Leads tab: the residential reply is the main action, shown as its own large button.
+  const canResidential = $derived(info?.provider === 'zoho' && info.account.toLowerCase().endsWith('@intlord.com'));
   let error = $state('');
   let note = $state('');
   let menu = $state<'' | 'top' | 'bottom'>(''); // which Reply dropdown is open
@@ -89,13 +91,14 @@
 
 {#snippet buttons(where: 'top' | 'bottom')}
     {@render lead?.()}
+    {#if residentialPrimary && canResidential}<button class="primary" onclick={startResidential} disabled={!!busy}>🏠 Reply with Residential</button>{/if}
     <div class="menuwrap">
       <button onclick={() => (menu = menu === where ? '' : where)} aria-haspopup="menu" aria-expanded={menu === where}>↩ Reply ▾</button>
       {#if menu === where}<div class="menu" role="menu">
         <button role="menuitem" onclick={() => startCompose('reply')}>Reply</button>
         <button role="menuitem" onclick={() => startCompose('replyAll')}>Reply All</button>
         <button role="menuitem" onclick={() => startCompose('forward')}>Forward</button>
-        {#if info?.provider === 'zoho' && info.account.toLowerCase().endsWith('@intlord.com')}<hr><button role="menuitem" onclick={startResidential}>Reply with Residential Template</button>{/if}
+        {#if canResidential}<hr><button role="menuitem" onclick={startResidential}>Reply with Residential Template</button>{/if}
         <hr><button role="menuitem" disabled={!aiAvailable} title={aiBlocked} onclick={() => startCompose('reply', true)}>✦ Reply using AI</button><button role="menuitem" disabled={!aiAvailable} title={aiBlocked} onclick={() => startCompose('replyAll', true)}>✦ Reply All using AI</button>
         {#if !aiAvailable && aiBlocked}<a class="aihint" href="/settings/ai">{aiBlocked}</a>{/if}
       </div>{/if}
@@ -169,6 +172,7 @@
   .unsub{color:#3157de;font-weight:700;text-decoration:none}
   .top{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;align-items:start;margin-bottom:6px}.bar{grid-column:1/-1;display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding-top:6px;border-top:1px solid #eef0f5}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:4px 10px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer}button:hover{border-color:#8da2f0;color:#3157de}button:disabled{opacity:.5;cursor:default}button.on{background:#eef1ff;border-color:#8da2f0;color:#3157de}
+  button.primary{background:#3157de;border-color:#3157de;color:#fff;font-size:13px;padding:6px 16px;border-radius:8px}button.primary:hover{background:#2747c0;color:#fff}
   .menuwrap{position:relative}.menu{position:absolute;top:28px;left:0;z-index:5;background:#fff;border:1px solid #e4e9f2;border-radius:10px;box-shadow:0 8px 24px #151c2d22;padding:5px;display:grid;min-width:170px}.menu button{border:0;text-align:left;padding:7px 10px;font-size:12px;border-radius:6px}.menu button:hover{background:#f4f6fb}.menu hr{border:0;border-top:1px solid #eef0f5;margin:4px 0}.foot{grid-column:auto;flex:1;border-top:0;padding-top:0}.foot .menu{top:auto;bottom:28px}.menu button:disabled{color:#a3adbf;cursor:not-allowed;background:none}.aihint{font-size:11px;color:#3157de;padding:2px 10px 6px;text-decoration:none;max-width:220px}
   .busy{color:#8a95a8}.ok{color:#0f7f74}.err{color:#a5414d;margin:6px 0 0}.err a{color:#a5414d;font-weight:700}.muted{color:#8a95a8}
   .link{border:0;background:none;padding:0;color:#3157de}.all{margin-left:auto;color:#3157de;font-weight:700;text-decoration:none}.x{color:#a5414d}

@@ -51,9 +51,8 @@ export async function prepare(key: string, mode: Mode) {
 const RESIDENTIAL_ADDRESS = 'leads@intlord.com';
 const RESIDENTIAL_TEMPLATE = 'Schedule Your Showing – Text Us Directly';
 
-/** Toolbox-compatible residential reply: use the real saved Zoho template and the leads alias. */
-export async function prepareResidential(key: string) {
-  const reply = await prepare(key, 'reply');
+/** The saved Zoho residential template's text for this email's account (read-only provider calls). */
+async function loadResidentialTemplate(key: string) {
   let template = '';
   await updateStateDetached(async (s) => {
     const { account } = locate(s, key);
@@ -70,8 +69,46 @@ export async function prepareResidential(key: string) {
     template = htmlToText(String(body.data?.content || body.data?.htmlContent || '')).trim();
     if (!template) throw new Error(`The saved Zoho template “${RESIDENTIAL_TEMPLATE}” is empty.`);
   });
+  return template;
+}
+
+/** Toolbox-compatible residential reply: use the real saved Zoho template and the leads alias. */
+export async function prepareResidential(key: string) {
+  const reply = await prepare(key, 'reply');
+  const template = await loadResidentialTemplate(key);
   const cc = Array.from(new Set([...list(reply.cc), RESIDENTIAL_ADDRESS])).join(', ');
   return { ...reply, from: RESIDENTIAL_ADDRESS, cc, template, templateTitle: RESIDENTIAL_TEMPLATE, residential: true };
+}
+
+export type ResidentialBulkResult = { key: string; to: string; subject: string; status: 'ready' | 'sent' | 'skipped' | 'failed'; error: string };
+
+/** Residential reply to many lead emails. `send: false` only previews recipients; nothing goes out until the owner
+ *  confirms. Emails run one at a time; a prospect already replied to in this batch is skipped, not emailed twice. */
+export async function residentialBulk(keys: string[], sendNow: boolean) {
+  const templates = new Map<string, string>(); // account email → template text (one Zoho fetch per account)
+  const seen = new Set<string>();
+  const results: ResidentialBulkResult[] = [];
+  for (const key of keys) {
+    let to = '', subject = '';
+    try {
+      const reply = await prepare(key, 'reply');
+      to = reply.to; subject = reply.subject;
+      if (reply.provider !== 'zoho' || !reply.from.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord Zoho mailboxes.');
+      if (!list(reply.to).length) throw new Error('No reply address.');
+      const who = list(reply.to).map((a) => a.toLowerCase()).sort().join(',');
+      if (seen.has(who)) { results.push({ key, to, subject, status: 'skipped', error: 'Same prospect as an earlier email in this batch.' }); continue; }
+      seen.add(who);
+      if (!templates.has(reply.from)) templates.set(reply.from, await loadResidentialTemplate(key));
+      if (sendNow) {
+        const cc = Array.from(new Set([...list(reply.cc), RESIDENTIAL_ADDRESS])).join(', ');
+        await send(key, { mode: 'reply', to: reply.to, cc, bcc: '', subject: reply.subject, text: `${templates.get(reply.from)}${reply.quoted}`, attachments: false, residential: true });
+      }
+      results.push({ key, to, subject, status: sendNow ? 'sent' : 'ready', error: '' });
+    } catch (e) {
+      results.push({ key, to, subject, status: 'failed', error: e instanceof Error ? e.message : 'Failed.' });
+    }
+  }
+  return { templateTitle: RESIDENTIAL_TEMPLATE, from: RESIDENTIAL_ADDRESS, results };
 }
 
 const list = (v: string) => v.split(/[,;]/).map((s) => s.trim()).filter(Boolean);

@@ -1,6 +1,6 @@
 import { keyAllowed } from '$lib/server/scope';
 import { json } from '@sveltejs/kit';
-import { createRule, details, prepare, prepareResidential, related, removeRule, rules, send } from '$lib/server/mail-tools';
+import { createRule, details, prepare, prepareResidential, related, residentialBulk, removeRule, rules, send } from '$lib/server/mail-tools';
 import { rateLimited } from '$lib/server/ai/service';
 import type { Mode } from '$lib/server/compose';
 
@@ -16,6 +16,14 @@ export const POST = async ({ request, locals }) => {
       case 'details': { const d = await details(key); const { headers: _h, text: _t, ...rest } = d; return json(rest); }
       case 'prepare': return json(await prepare(key, MODES.includes(b.mode) ? b.mode : 'reply'));
       case 'prepareResidential': return json(await prepareResidential(key));
+      case 'residentialBulk': {
+        // Bulk residential reply (Leads tab). `send: true` only after the owner confirmed the previewed list.
+        const keys = Array.isArray(b.keys) ? [...new Set(b.keys.map((k: unknown) => String(k).slice(0, 300)))].slice(0, 50) as string[] : [];
+        if (!keys.length) return json({ error: 'Select at least one email.' }, { status: 400 });
+        if (keys.some((k) => !keyAllowed(locals.user, k))) return json({ error: 'Email not found.' }, { status: 404 });
+        if (b.send === true && rateLimited('send-bulk', 3)) return json({ error: 'Too many bulk sends in a minute.' }, { status: 429 });
+        return json(await residentialBulk(keys, b.send === true));
+      }
       case 'send': {
         if (rateLimited('send', 20)) return json({ error: 'Too many messages in a minute.' }, { status: 429 });
         const mode: Mode = MODES.includes(b.mode) ? b.mode : 'reply';

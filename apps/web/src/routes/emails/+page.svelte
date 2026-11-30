@@ -118,6 +118,35 @@
     if (deleting) void invalidateAll(); else await invalidateAll();
     return true;
   }
+  // Leads tab: residential reply to every selected email. Preview first (recipients, skips, errors); send only on confirm.
+  type ResRow = { key: string; to: string; subject: string; status: 'ready' | 'sent' | 'skipped' | 'failed'; error: string };
+  let resBulk = $state<{ phase: 'loading' | 'preview' | 'sending' | 'done'; rows: ResRow[]; from: string; template: string; error: string } | null>(null);
+  async function residentialCall(keys: string[], send: boolean) {
+    const res = await fetch('/emails/tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'residentialBulk', keys, send }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return body as { templateTitle: string; from: string; results: ResRow[] };
+  }
+  async function previewResidential() {
+    if (!selected.length || resBulk) return;
+    resBulk = { phase: 'loading', rows: [], from: '', template: '', error: '' };
+    try { const r = await residentialCall([...selected], false); resBulk = { phase: 'preview', rows: r.results, from: r.from, template: r.templateTitle, error: '' }; }
+    catch (e) { resBulk = { phase: 'preview', rows: [], from: '', template: '', error: e instanceof Error ? e.message : 'Failed.' }; }
+  }
+  async function sendResidential() {
+    if (!resBulk || resBulk.phase !== 'preview') return;
+    const keys = resBulk.rows.filter((r) => r.status === 'ready').map((r) => r.key);
+    if (!keys.length || !confirm(`Send the residential template to ${keys.length} prospect${keys.length === 1 ? '' : 's'}?`)) return;
+    resBulk.phase = 'sending';
+    try {
+      const r = await residentialCall(keys, true);
+      resBulk = { ...resBulk, phase: 'done', rows: r.results, error: '' };
+      const sent = r.results.filter((x) => x.status === 'sent').length;
+      notice = `Residential reply sent to ${sent} of ${keys.length}.`;
+      selected = selected.filter((k) => !r.results.some((x) => x.key === k && x.status === 'sent'));
+      void invalidateAll();
+    } catch (e) { resBulk = { ...resBulk, phase: 'preview', error: e instanceof Error ? e.message : 'Failed.' }; }
+  }
   function move(offset: number) { const row = rows[viewingIndex + offset]; if (row) openViewing(row); }
   async function deleteViewing() {
     if (!viewing) return;
@@ -187,7 +216,15 @@
   <div class="split">
   <section class="listcol">
   {#if data.query.view === 'rentec' && !data.query.q}<nav class="seg" aria-label="Failed payments shown"><a class:on={data.query.read !== 'all'} href={href({ read: '' })}>Not handled</a><a class:on={data.query.read === 'all'} href={href({ read: 'all' })}>All failed payments</a></nav>{/if}
-  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button></div>{/if}</div>{/if}
+  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>✓ {postedLabel}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button>{#if data.query.view === 'leads'}<button class="primary" disabled={acting || !!resBulk} onclick={previewResidential}>🏠 Reply with Residential</button>{/if}</div>{/if}</div>{/if}
+  {#if resBulk}<div class="resbulk">
+    <div class="rb-head"><strong>Reply with Residential</strong>{#if resBulk.template}<small>{resBulk.template} · from {resBulk.from}</small>{/if}<span class="sp"></span>{#if resBulk.phase !== 'sending'}<button onclick={() => (resBulk = null)}>{resBulk.phase === 'done' ? 'Close' : 'Cancel'}</button>{/if}</div>
+    {#if resBulk.phase === 'loading'}<p class="muted">Checking {selected.length} emails…</p>{/if}
+    {#if resBulk.error}<p class="err">{resBulk.error}</p>{/if}
+    {#if resBulk.rows.length}<ul>{#each resBulk.rows as r (r.key)}<li class={r.status}><b>{r.status === 'ready' ? 'Will send' : r.status === 'sent' ? '✓ Sent' : r.status === 'skipped' ? 'Skip' : '✕ Failed'}</b><span>{r.to || '—'}</span><em>{r.error || r.subject}</em></li>{/each}</ul>{/if}
+    {#if resBulk.phase === 'preview' && resBulk.rows.some((r) => r.status === 'ready')}<button class="primary" onclick={sendResidential}>Send {resBulk.rows.filter((r) => r.status === 'ready').length} replies</button>{/if}
+    {#if resBulk.phase === 'sending'}<p class="muted">Sending one at a time…</p>{/if}
+  </div>{/if}
   {#if rows.length === 0}<div class="empty">{data.counts.all === 0 ? 'No messages yet.' : 'No messages match.'}</div>{/if}
   <ul class="list">{#each rows as r (r.key)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -217,7 +254,7 @@
         </form>
       </div>
     </li>{/each}</ul></section>
-  {#if viewing}<div class="pane"><EmailViewer embedded accountId={viewing.accountId || viewing.key.split(':')[0]} onopen={(r) => openViewing(rows.find((x) => x.key === r.key) ?? r)} item={viewing} unread={viewing.unread} onmarkread={() => viewing && act('mark-read', [viewing.key])} onmarkunread={markViewingUnread} onkeepunread={keepUnreadNext} onchanged={() => invalidateAll()} ai={data.aiAvailable} aiBlocked={data.aiBlocked} onclose={() => viewing = null} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={deleteViewing} ondeleteclose={deleteViewingClose} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < rows.length - 1} /></div>{/if}
+  {#if viewing}<div class="pane"><EmailViewer embedded accountId={viewing.accountId || viewing.key.split(':')[0]} onopen={(r) => openViewing(rows.find((x) => x.key === r.key) ?? r)} item={viewing} unread={viewing.unread} onmarkread={() => viewing && act('mark-read', [viewing.key])} onmarkunread={markViewingUnread} onkeepunread={keepUnreadNext} onchanged={() => invalidateAll()} ai={data.aiAvailable} aiBlocked={data.aiBlocked} onclose={() => viewing = null} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={deleteViewing} ondeleteclose={deleteViewingClose} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < rows.length - 1} residentialPrimary={data.query.view === 'leads'} /></div>{/if}
   </div>
   {#if data.pages > 1}<div class="pager">{#if data.page > 1}<a href={href({ page: data.page - 1 })}>← Newer</a>{/if}<span>Page {data.page} of {data.pages} · {data.total} messages</span>{#if data.page < data.pages}<a href={href({ page: data.page + 1 })}>Older →</a>{/if}</div>{/if}
   {/if}
@@ -255,6 +292,11 @@
   .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:7px;font-weight:700}.bulk strong{color:#3157de}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}
   .list{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
   .bulk+.list{border-top:0;border-radius:0 0 12px 12px}
+  .bulk button.primary,.resbulk button.primary{background:#3157de;border-color:#3157de;color:#fff}.bulk button.primary:hover,.resbulk button.primary:hover{color:#fff;background:#2747c0}
+  .resbulk{border:1px solid #e4e9f2;border-top:0;background:#fbfcff;padding:8px 10px;font-size:12px;display:grid;gap:6px}.rb-head{display:flex;gap:8px;align-items:center}.rb-head small{color:#8a95a8}.resbulk .sp{flex:1}
+  .resbulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer;justify-self:start}
+  .resbulk ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:240px;overflow:auto}.resbulk li{display:grid;grid-template-columns:70px minmax(0,1fr) minmax(0,1.4fr);gap:8px;padding:3px 0;border:0}.resbulk li span,.resbulk li em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resbulk li em{color:#8a95a8}
+  .resbulk li.ready b{color:#3157de}.resbulk li.sent b{color:#0f7f74}.resbulk li.skipped b{color:#8a95a8}.resbulk li.failed b,.resbulk .err{color:#a5414d}.resbulk .err,.resbulk .muted{margin:0}.resbulk .muted{color:#8a95a8}
   li{padding:10px 14px;border-top:1px solid #eef0f5}li:first-child{border-top:0}li.unread{background:#fbfcff}li.selected{background:#f3f6ff}.email-line{display:grid;grid-template-columns:32px 32px 20px minmax(0,1fr);gap:6px;align-items:center}.ic{border:0;background:none;padding:3px;border-radius:6px;cursor:pointer;font-size:21px;line-height:1;color:#53607a;opacity:.85}.ic:hover{opacity:1;background:#eef1f8}.pick{width:15px;height:15px;margin:0;accent-color:#3157de}
   .row{display:grid;grid-template-columns:200px minmax(0,1fr) 70px;gap:14px;align-items:baseline;width:100%;border:0;background:none;text-align:left;padding:0;cursor:pointer;font:inherit;color:#29344c}
   .from{font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}li.unread .from,li.unread .subj strong{font-weight:800}.star{color:#e0a21b;margin-right:4px}
