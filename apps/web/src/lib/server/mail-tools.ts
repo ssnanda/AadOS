@@ -6,6 +6,7 @@ import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailB
 import { fetchZohoBody, replyZoho, sendZoho, zohoHeaders, zohoRequest } from './zoho';
 import { addresses, buildMime, quote, recipients, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
+import { extractContact } from './lead-contacts';
 
 const rowsOf = (s: AadOSState) => buildRows({ pipelines: s.pipelines, accounts: s.accounts, items: s.items });
 function locate(s: AadOSState, key: string) {
@@ -45,6 +46,12 @@ export async function details(key: string): Promise<Details> {
 export async function prepare(key: string, mode: Mode) {
   const d = await details(key);
   const r = recipients(mode, d.headers.from ? d.headers : { ...d.headers, from: d.from }, d.account);
+  // Rent.com lead notices come from mail@e.rent.com; the prospect's own address is labelled in the body ("Email:").
+  // Replies go to the prospect instead of the notice sender.
+  if (mode !== 'forward' && /@([\w-]+\.)*rent\.com>?\s*$/i.test(d.from)) {
+    const prospect = extractContact('', d.text, d.from).email;
+    if (prospect) r.to = [prospect, ...r.to.filter((a) => !/@([\w-]+\.)*rent\.com$/i.test(a.replace(/^.*</, '').replace(/>$/, '')))];
+  }
   return { mode, from: d.account, to: r.to.join(', '), cc: r.cc.join(', '), subject: subjectFor(mode, d.subject), quoted: quote(mode, { ...d.headers, from: d.from, subject: d.subject, date: d.date }, d.text), canSend: d.canSend, provider: d.provider };
 }
 

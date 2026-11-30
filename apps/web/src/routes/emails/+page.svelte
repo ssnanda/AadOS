@@ -118,6 +118,19 @@
     if (deleting) void invalidateAll(); else await invalidateAll();
     return true;
   }
+  // Leads tab: prospect name/phone/email per row (Rent.com from the body; Zillow via its contact link). Looked up once.
+  type Lead = { name: string; phone: string; email: string; url: string; source: string; error: string };
+  let leads = $state<Record<string, Lead | 'loading'>>({});
+  async function loadLeads(keys: string[], force = false) {
+    if (!keys.length) return;
+    for (const k of keys) leads[k] = 'loading';
+    try {
+      const res = await fetch('/emails/leads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys, force }) });
+      const body = await res.json().catch(() => ({}));
+      for (const k of keys) leads[k] = body.contacts?.[k] ?? { name: '', phone: '', email: '', url: '', source: '', error: body.error || 'Not found.' };
+    } catch { for (const k of keys) delete leads[k]; }
+  }
+  $effect(() => { if (data.query.view !== 'leads') return; const keys = rows.map((r) => r.key); untrack(() => loadLeads(keys.filter((k) => !leads[k]))); });
   // Leads tab: residential reply to every selected email. Preview first (recipients, skips, errors); send only on confirm.
   type ResRow = { key: string; to: string; subject: string; status: 'ready' | 'sent' | 'skipped' | 'failed'; error: string };
   let resBulk = $state<{ phase: 'loading' | 'preview' | 'sending' | 'done'; rows: ResRow[]; from: string; template: string; error: string } | null>(null);
@@ -235,6 +248,7 @@
         <span class="subj"><strong>{r.subject || '(no subject)'}</strong><em>{r.summary}</em></span>
         <time>{ago(r.receivedAt)}</time>
       </button></div>
+      {#if data.query.view === 'leads' && leads[r.key]}{@const c = leads[r.key]}<div class="lead">{#if c === 'loading'}<span class="muted">Looking up contact…</span>{:else}{#if c.name}<b>{c.name}</b>{/if}{#if c.phone}<a href={`tel:${c.phone.replace(/\D/g, '')}`}>📞 {c.phone}</a>{/if}{#if c.email}<a href={`mailto:${c.email}`}>✉ {c.email}</a>{/if}{#if c.url && !(c.phone && c.email)}<a href={c.url} target="_blank" rel="noopener noreferrer" title={c.error}>{c.source === 'zillow' ? 'Zillow' : 'Open'} contact ↗</a><button type="button" class="link" title="Try the lookup again" onclick={() => loadLeads([r.key], true)}>↻</button>{/if}{#if !c.phone && !c.email && !c.url}<span class="muted">No contact details in this email</span>{/if}{/if}</div>{/if}
       <div class="meta">
         {#if data.insights[r.key]}{@const ai = data.insights[r.key]}<span class="aitag" title={`AI suggestion (${ai.confidence >= 0.8 ? 'high' : ai.confidence >= 0.5 ? 'medium' : 'low'} confidence): ${ai.summary}`}>✦ {ai.category}{ai.paymentDue ? ` · due ${ai.paymentDue}` : ''}</span>{/if}<span class="acct {r.provider}" title={r.accountEmail}>{r.provider === 'gmail' ? 'Gmail' : 'Zoho'} · {r.accountEmail}</span>{#if r.to.length}<a class="tag to" href={href({ view: 'all', q: r.to[0] })} title={`Sent to ${r.to.join(', ')}`}>To {recipientLabel(r.to)}</a>{/if}
         {#each payTab ? [] : r.categories.filter((c) => c !== 'Other' || r.categories.length === 1) as c (c)}<a class="tag" href={href({ view: 'all', category: c })}>{c}</a>{/each}
@@ -292,6 +306,7 @@
   .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:7px;font-weight:700}.bulk strong{color:#3157de}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}
   .list{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
   .bulk+.list{border-top:0;border-radius:0 0 12px 12px}
+  .lead{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:3px 0 0 96px;font-size:12px;color:#43516c}.lead a{color:#3157de;font-weight:700;text-decoration:none}.lead a:hover{text-decoration:underline}.lead .muted{color:#8a95a8}.lead .link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-size:12px}
   .bulk button.primary,.resbulk button.primary{background:#3157de;border-color:#3157de;color:#fff}.bulk button.primary:hover,.resbulk button.primary:hover{color:#fff;background:#2747c0}
   .resbulk{border:1px solid #e4e9f2;border-top:0;background:#fbfcff;padding:8px 10px;font-size:12px;display:grid;gap:6px}.rb-head{display:flex;gap:8px;align-items:center}.rb-head small{color:#8a95a8}.resbulk .sp{flex:1}
   .resbulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer;justify-self:start}
