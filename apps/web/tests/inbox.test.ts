@@ -89,15 +89,17 @@ test('payment tabs use local handled/posted state and recognize legacy Cash App 
     item('inbox-zoho-a', 'rentec-open', { sender: 'Rentec Online Payments', subject: 'ACH Payment Failed [Tenant]', unread: false }),
     item('inbox-zoho-a', 'rentec-handled', { sender: 'Rentec Online Payments', subject: 'ACH Payment Returned [Tenant]', unread: true, posted: '2026-11-29T10:00:00Z' }),
     item('inbox-zoho-a', 'cash-open', { sender: 'Cash App', subject: 'Alex sent you $1,250.00', unread: false }),
-    item('inbox-zoho-a', 'cash-sent', { sender: 'Cash App', subject: 'You sent Alex $25.00', unread: true })
+    item('inbox-zoho-a', 'cash-received', { sender: 'cash@square.com', subject: 'Payment received - SunnyC Today For Rent +$337.00', unread: false }),
+    item('inbox-zoho-a', 'cash-sent', { sender: 'cash@square.com', subject: 'Payment sent - Store $25.00', unread: true }),
+    item('inbox-zoho-a', 'cash-statement', { sender: 'cash@square.com', subject: 'Your October statements', unread: true })
   ] });
   const rentec = queryInbox(rows, { view: 'rentec' });
   assert.equal(rentec.counts.rentec, 1);
   assert.deepEqual(rentec.rows.map((r) => r.messageId), ['rentec-open']);
   assert.deepEqual(queryInbox(rows, { view: 'rentec', read: 'all' }).rows.map((r) => r.messageId), ['rentec-open', 'rentec-handled']);
   const cash = queryInbox(rows, { view: 'cashapp' });
-  assert.equal(cash.counts.cashapp, 1);
-  assert.deepEqual(cash.rows.map((r) => r.messageId), ['cash-open']);
+  assert.equal(cash.counts.cashapp, 2);
+  assert.deepEqual(cash.rows.map((r) => r.messageId), ['cash-open', 'cash-received']);
 });
 
 import { extractDue } from '../src/lib/server/dates.ts';

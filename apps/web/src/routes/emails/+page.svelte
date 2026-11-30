@@ -26,12 +26,15 @@
 
   // Auto sync of the open folder/inbox: on open, on folder change, every 2 minutes while visible.
   let auto: ReturnType<typeof startAutoSync> | undefined;
+  // Property payment tabs must import matching read/archived mail too. A normal live refresh only checks Inbox
+  // plus unread mail in other folders, which leaves older RentecDirect/Cash App history absent from AadOS.
+  const syncQuery = () => data.query.q || (data.query.view === 'rentec' ? 'ACH Payment Failed' : data.query.view === 'cashapp' ? 'cash@square.com' : '');
   onMount(() => {
-    auto = startAutoSync(() => ({ account: data.query.account, folder: data.query.folder, pipeline: data.query.pipeline, q: data.query.q }), () => (acting ? undefined : invalidateAll()), '/sync/live', (b) => { syncing = b; if (!b) void fetch('/emails/prefetch', { method: 'POST' }).catch(() => undefined); });
+    auto = startAutoSync(() => ({ account: data.query.account, folder: data.query.folder, pipeline: data.query.pipeline, q: syncQuery() }), () => (acting ? undefined : invalidateAll()), '/sync/live', (b) => { syncing = b; if (!b) void fetch('/emails/prefetch', { method: 'POST' }).catch(() => undefined); });
     void auto.run();
     return () => auto?.stop();
   });
-  $effect(() => { void [data.query.account, data.query.folder, data.query.pipeline, data.query.q]; untrack(() => void auto?.run()); });
+  $effect(() => { void [data.query.account, data.query.folder, data.query.pipeline, data.query.q, data.query.view]; untrack(() => void auto?.run()); });
   // While reading, load the next email's body ahead of time (not marked seen), so ↓ opens instantly.
   // Its remote images are warmed into the browser cache too (no referrer, like the viewer frame).
   const warmImages = (html: string) => {
@@ -43,7 +46,7 @@
 
   // Unread, Recent (newest 10), the property tiles (Leads, Scans, Rent — always shown), All mail.
   // Needs attention / People / Bills / Bulk are no longer tabs; their ?view= links still work.
-  const TABS = [['unread', 'Unread', 'Unread: every message the mail provider currently marks unread'], ['recent', 'Recent', 'Recent: the newest 10 messages across the selected account scope'], ['leads', '🏠 Leads', 'Leads: Rentec applications, or rental prospect mail from listing sites when the sender/subject identifies a lead, inquiry, message, tour, showing or application'], ['scans', '🖨 Scanned Docs', 'Scanned Docs: subject says “Scan from”, “Scanned from” or “scan … reception”; or sender is sandip.smtp@itspector.com / contains “itspector”'], ['rentec', '🏦 Rentec', 'Rentec: mail from rentecdirect.com (except applications@) whose subject says failed, returned, rejected, declined, NSF, insufficient funds or reversed. Count = not handled'], ['cashapp', '💵 Cash App', 'Cash App: from cash@square.com or sender name “Cash App”, with subject “sent you $”, “You accepted $” or “paid you $”. Count = not posted'], ['attention', 'Needs attention', ''], ['people', 'People', ''], ['bills', 'Bills & renewals', ''], ['bulk', 'Bulk', ''], ['all', 'All mail', 'All mail: every stored message in the selected account scope']] as const;
+  const TABS = [['unread', 'Unread', 'Unread: every message the mail provider currently marks unread'], ['recent', 'Recent', 'Recent: the newest 10 messages across the selected account scope'], ['leads', '🏠 Leads', 'Leads: Rentec applications, or rental prospect mail from listing sites when the sender/subject identifies a lead, inquiry, message, tour, showing or application'], ['scans', '🖨 Scanned Docs', 'Scanned Docs: subject says “Scan from”, “Scanned from” or “scan … reception”; or sender is sandip.smtp@itspector.com / contains “itspector”'], ['rentec', '🏦 Rentec', 'Rentec: mail from rentecdirect.com (except applications@) whose subject says failed, returned, rejected, declined, NSF, insufficient funds or reversed. Count = not handled'], ['cashapp', '💵 Cash App', 'Cash App: from cash@square.com or sender name “Cash App”, with subject “Payment received”, “sent you $”, “You accepted $” or “paid you $”. Excludes Payment sent and statements. Count = not posted'], ['attention', 'Needs attention', ''], ['people', 'People', ''], ['bills', 'Bills & renewals', ''], ['bulk', 'Bulk', ''], ['all', 'All mail', 'All mail: every stored message in the selected account scope']] as const;
   const tabCount = (v: string) => ({ all: data.counts.all, unread: data.counts.unread, recent: data.counts.recent, leads: data.counts.leads, scans: data.counts.scans, rentec: data.counts.rentec, cashapp: data.counts.cashapp, attention: data.counts.attention, people: data.counts.people, bills: data.counts.bills, bulk: data.counts.bulk } as Record<string, number>)[v] ?? 0;
   const SHOWN = ['unread', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'all'];
   // Cash App: mark payments posted. Rentec: mark ACH failures handled (same local flag).

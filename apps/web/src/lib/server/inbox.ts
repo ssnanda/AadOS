@@ -173,7 +173,7 @@ const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bsca
 const isCashApp = (r: InboxRow) => {
   const sender = addressOf(r.sender);
   const fromCashApp = sender === 'cash@square.com' || (!sender.includes('@') && /^cash\s*app\b/i.test(sender));
-  return fromCashApp && /\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
+  return fromCashApp && /^(payment received)\b|\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
 };
 /** An ACH / payment failure (the only Rentec mail that needs action). */
 const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
@@ -197,7 +197,7 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
     'Open until marked handled (mailbox read/unread does not change this)'
   ],
   cashapp: [
-    'From cash@square.com (or an older sender stored as “Cash App”), subject “… sent you $”, “You accepted $” or “… paid you $” (money received, not sent / requested / statements / codes)'
+    'From cash@square.com (or an older sender stored as “Cash App”), subject “Payment received”, “… sent you $”, “You accepted $” or “… paid you $” (not Payment sent / requests / statements / codes)'
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
