@@ -281,7 +281,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
-    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || inTab('cashapp', r, tabs))
+    && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || (inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted)))
     && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)
@@ -293,8 +293,8 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.kind || r.kinds.some((k) => query.pipeline ? k === `${query.pipeline}:${query.kind}` : k.endsWith(`:${query.kind}`)))
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
-  // Rentec: unhandled ACH failures first (newest first within each group).
-  if (view === 'rentec' && !searching) { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
+  // Payment tabs hide resolved rows unless read=all; then unresolved first (newest first within each group).
+  if ((view === 'rentec' || view === 'cashapp') && !searching) { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
   // Saved coupons: soonest expiry first.
   if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.
