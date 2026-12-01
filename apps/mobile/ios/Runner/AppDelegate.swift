@@ -17,11 +17,19 @@ import UserNotifications
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AadOSAppleCalendar") else { return }
     let channel = FlutterMethodChannel(name: "com.aadnanda.aados/apple_calendar", binaryMessenger: registrar.messenger())
     channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "createEvent", let values = call.arguments as? [String: Any] else {
-        result(FlutterMethodNotImplemented)
-        return
+      switch call.method {
+      case "calendars": self?.listCalendars(result: result)
+      case "createEvent":
+        guard let values = call.arguments as? [String: Any] else { result(FlutterMethodNotImplemented); return }
+        self?.createCalendarEvent(values, result: result)
+      case "open":
+        // Opens Apple Calendar on the event's day (calshow: takes seconds since 2001-01-01).
+        let ms = (call.arguments as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970 * 1000
+        let date = Date(timeIntervalSince1970: ms / 1000)
+        if let url = URL(string: "calshow:\(Int(date.timeIntervalSinceReferenceDate))") { UIApplication.shared.open(url) }
+        result(true)
+      default: result(FlutterMethodNotImplemented)
       }
-      self?.createCalendarEvent(values, result: result)
     }
 
     // Unread-mail count on the home-screen icon. iOS shows a badge only after the user allows badges (no alerts or
@@ -47,11 +55,41 @@ import UserNotifications
     }
   }
 
+  private let eventStore = EKEventStore()
+
+  /// Asks for calendar access once, then runs `work` on the main queue (or reports the denial).
+  private func withCalendarAccess(result: @escaping FlutterResult, _ work: @escaping () -> Void) {
+    let done: (Bool, Error?) -> Void = { granted, error in
+      DispatchQueue.main.async {
+        if granted { work() }
+        else { result(FlutterError(code: "calendar_denied", message: error?.localizedDescription ?? "Apple Calendar access was not granted. Allow it in Settings › AadOS › Calendars.", details: nil)) }
+      }
+    }
+    if #available(iOS 17.0, *) { eventStore.requestFullAccessToEvents(completion: done) }
+    else { eventStore.requestAccess(to: .event, completion: done) }
+  }
+
+  /// Writable calendars, grouped by account (iCloud, Google, Exchange…), the iOS default marked.
+  private func listCalendars(result: @escaping FlutterResult) {
+    withCalendarAccess(result: result) { [self] in
+      let def = eventStore.defaultCalendarForNewEvents?.calendarIdentifier
+      let list = eventStore.calendars(for: .event).filter { $0.allowsContentModifications }.map { c -> [String: Any] in
+        var rgb: [CGFloat] = [0, 0, 0, 1]
+        UIColor(cgColor: c.cgColor).getRed(&rgb[0], green: &rgb[1], blue: &rgb[2], alpha: &rgb[3])
+        let hex = String(format: "#%02X%02X%02X", Int(rgb[0] * 255), Int(rgb[1] * 255), Int(rgb[2] * 255))
+        return ["id": c.calendarIdentifier, "title": c.title, "account": c.source.title, "color": hex, "isDefault": c.calendarIdentifier == def]
+      }
+      result(list)
+    }
+  }
+
   private func createCalendarEvent(_ values: [String: Any], result: @escaping FlutterResult) {
-    let store = EKEventStore()
+    let store = eventStore
     let save: () -> Void = {
-      guard let calendar = store.defaultCalendarForNewEvents else {
-        result(FlutterError(code: "no_calendar", message: "Apple Calendar has no writable default calendar.", details: nil))
+      // The calendar chosen in the app; the iOS default only when none was sent (or it no longer exists).
+      let chosen = (values["calendarId"] as? String).flatMap { store.calendar(withIdentifier: $0) }
+      guard let calendar = chosen ?? store.defaultCalendarForNewEvents, calendar.allowsContentModifications else {
+        result(FlutterError(code: "no_calendar", message: "That calendar cannot be written to. Pick another one.", details: nil))
         return
       }
       guard
@@ -72,23 +110,14 @@ import UserNotifications
       event.notes = values["notes"] as? String
       do {
         try store.save(event, span: .thisEvent, commit: true)
-        result(true)
+        // Tell the app exactly where it went, so it can say so and open Calendar on that day.
+        result(["calendar": calendar.title, "account": calendar.source.title, "start": startMs, "allDay": event.isAllDay])
       } catch {
         result(FlutterError(code: "save_failed", message: error.localizedDescription, details: nil))
       }
     }
 
-    let denied: (Bool, Error?) -> Void = { granted, error in
-      DispatchQueue.main.async {
-        if granted { save() }
-        else { result(FlutterError(code: "calendar_denied", message: error?.localizedDescription ?? "Apple Calendar access was not granted.", details: nil)) }
-      }
-    }
-    if #available(iOS 17.0, *) {
-      store.requestFullAccessToEvents(completion: denied)
-    } else {
-      store.requestAccess(to: .event, completion: denied)
-    }
+    withCalendarAccess(result: result, save)
   }
 }
 

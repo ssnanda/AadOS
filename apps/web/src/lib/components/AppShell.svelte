@@ -45,7 +45,9 @@
     } catch { /* keep the last number */ }
   }
   const tabLabel = $derived(totalUnread || sharedUnread ? `(${totalUnread}${sharedUnread ? ` · ${sharedUnread}` : ''}) ` : '');
-  const applyTitle = () => { const base = document.title.replace(/^\(\d[\d ·]*\)\s*/, ''); if (document.title !== tabLabel + base) document.title = tabLabel + base; };
+  // Browsers trim document.title, so compare the trimmed value: an untrimmed one ("(5) " on a page with no <title>)
+  // never matches what is read back, and the head MutationObserver below would then rewrite it forever (tab hangs).
+  const applyTitle = () => { const base = document.title.replace(/^\(\d[\d ·]*\)\s*/, ''); const next = (tabLabel + base).trim(); if (document.title !== next) document.title = next; };
   onMount(() => {
     void loadShared();
     const timer = setInterval(loadShared, 300_000);

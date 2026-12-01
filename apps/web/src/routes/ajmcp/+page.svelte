@@ -77,6 +77,8 @@
   onMount(() => { const t = setInterval(() => { if (data.connected && tab === 'home' && !busy && document.visibilityState === 'visible') void call('activity'); }, 20_000); return () => clearInterval(t); });
 </script>
 
+<svelte:head><title>AJMCP · AadOS</title></svelte:head>
+
 <AppShell title="AJMCP">
   {#if !data.connected}
     <section class="empty"><h2>Connect AJMCP</h2><p>Add an AJMCP integration token in <a href="/settings/ajmcp">Settings → AJMCP</a>.</p>{#if data.adminUrl}<a href={data.adminUrl} target="_blank" rel="noopener noreferrer">Open AJMCP admin ↗</a>{/if}</section>

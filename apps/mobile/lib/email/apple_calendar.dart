@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 
@@ -123,40 +124,72 @@ class CalendarEventDraft {
   }
 }
 
+/// A writable Apple Calendar calendar (iCloud, Google, Exchange… account).
+class AppleCalendarInfo {
+  const AppleCalendarInfo(this.id, this.title, this.account, this.color, this.isDefault);
+  final String id, title, account;
+  final Color color;
+  final bool isDefault;
+  String get label => account.isEmpty ? title : '$title · $account';
+
+  static AppleCalendarInfo from(Map raw) {
+    final hex = int.tryParse('${raw['color'] ?? ''}'.replaceFirst('#', ''), radix: 16) ?? 0x3157DE;
+    return AppleCalendarInfo('${raw['id']}', '${raw['title']}', '${raw['account'] ?? ''}', Color(0xFF000000 | hex), raw['isDefault'] == true);
+  }
+}
+
 class AppleCalendar {
   static const _channel = MethodChannel('com.aadnanda.aados/apple_calendar');
+  static const _lastKey = 'appleCalendar.last.v1';
 
   static Future<void> create(
     BuildContext context,
     CalendarEventDraft initial,
   ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    // Ask which calendar: list the writable ones first (this is also where iOS asks for access).
+    List<AppleCalendarInfo> calendars;
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('calendars') ?? [];
+      calendars = raw.whereType<Map>().map(AppleCalendarInfo.from).toList()
+        ..sort((a, b) => a.account == b.account ? a.title.compareTo(b.title) : a.account.compareTo(b.account));
+    } on PlatformException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message ?? 'Could not read Apple Calendar.')));
+      return;
+    }
+    if (calendars.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('Apple Calendar has no calendar this app can add to.')));
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final last = prefs.getString(_lastKey);
+    final preselect = calendars.where((c) => c.id == last).firstOrNull ?? calendars.where((c) => c.isDefault).firstOrNull ?? calendars.first;
+    if (!context.mounted) return;
     final draft = await showDialog<_EditableEvent>(
       context: context,
-      builder: (_) => _EventDialog(initial),
+      builder: (_) => _EventDialog(initial, calendars, preselect),
     );
-    if (draft == null || !context.mounted) return;
+    if (draft == null) return;
     try {
-      await _channel.invokeMethod<bool>('createEvent', {
+      final saved = await _channel.invokeMethod<Map<dynamic, dynamic>>('createEvent', {
         'title': draft.title,
         'start': draft.start.millisecondsSinceEpoch,
         'end': draft.end.millisecondsSinceEpoch,
         'allDay': draft.allDay,
         'location': draft.location,
         'notes': draft.notes,
+        'calendarId': draft.calendar.id,
       });
-      if (context.mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Added to Apple Calendar.')),
-        );
+      await prefs.setString(_lastKey, draft.calendar.id);
+      final where = saved == null ? draft.calendar.label : (saved['account'] ?? '').toString().isEmpty ? '${saved['calendar']}' : '${saved['calendar']} · ${saved['account']}';
+      final when = draft.allDay ? DateFormat('EEE, MMM d, y').format(draft.start) : DateFormat('EEE, MMM d, y · h:mm a').format(draft.start);
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('Added to “$where”\n$when'),
+        action: SnackBarAction(label: 'Open', onPressed: () => _channel.invokeMethod('open', draft.start.millisecondsSinceEpoch)),
+      ));
     } on PlatformException catch (e) {
-      if (context.mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              e.message ?? 'Could not add the event to Apple Calendar.',
-            ),
-          ),
-        );
+      messenger.showSnackBar(SnackBar(content: Text(e.message ?? 'Could not add the event to Apple Calendar.')));
     }
   }
 }
@@ -169,15 +202,19 @@ class _EditableEvent {
     this.allDay,
     this.location,
     this.notes,
+    this.calendar,
   );
   final String title, location, notes;
   final DateTime start, end;
   final bool allDay;
+  final AppleCalendarInfo calendar;
 }
 
 class _EventDialog extends StatefulWidget {
-  const _EventDialog(this.initial);
+  const _EventDialog(this.initial, this.calendars, this.preselect);
   final CalendarEventDraft initial;
+  final List<AppleCalendarInfo> calendars;
+  final AppleCalendarInfo preselect;
 
   @override
   State<_EventDialog> createState() => _EventDialogState();
@@ -189,6 +226,7 @@ class _EventDialogState extends State<_EventDialog> {
   late final _notes = TextEditingController(text: widget.initial.notes);
   late DateTime _start = widget.initial.start, _end = widget.initial.end;
   late bool _allDay = widget.initial.allDay;
+  late AppleCalendarInfo _calendar = widget.preselect;
 
   @override
   void dispose() {
@@ -263,6 +301,23 @@ class _EventDialogState extends State<_EventDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            DropdownButtonFormField<String>(
+              initialValue: _calendar.id,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Calendar'),
+              items: [
+                for (final c in widget.calendars)
+                  DropdownMenuItem(
+                    value: c.id,
+                    child: Row(children: [
+                      Icon(Icons.circle, size: 12, color: c.color),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(c.label, overflow: TextOverflow.ellipsis)),
+                    ]),
+                  ),
+              ],
+              onChanged: (id) => setState(() => _calendar = widget.calendars.firstWhere((c) => c.id == id)),
+            ),
             TextField(
               controller: _title,
               decoration: const InputDecoration(labelText: 'Title'),
@@ -324,6 +379,7 @@ class _EventDialogState extends State<_EventDialog> {
                       _allDay,
                       _location.text.trim(),
                       _notes.text.trim(),
+                      _calendar,
                     ),
                   );
                 },
