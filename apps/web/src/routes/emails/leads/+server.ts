@@ -26,7 +26,7 @@ export const POST = async ({ request, locals }) => {
       // emails whose prospect is in AJOps. The page then moves the replied emails to Trash (with Undo).
       if (!locals.user?.owner) return json({ error: 'Only the owner can do this.' }, { status: 403 });
       if (rateLimited('send-bulk', 3)) return json({ error: 'Too many bulk sends in a minute.' }, { status: 429 });
-      const a = await addToAjops(scoped, keys);
+      const a = await addToAjops(scoped, keys, true);
       const inAjops = a.results.filter((r) => r.status === 'created' || r.status === 'exists').map((r) => r.key);
       const replies = inAjops.length ? (await residentialBulk(inAjops, true)).results : [];
       return json({ ajops: a.results, replies, ajopsUrl: a.ajopsUrl });

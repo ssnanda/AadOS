@@ -44,7 +44,7 @@
   };
   $effect(() => { const next = viewing ? rows[viewingIndex + 1] : undefined; if (next) untrack(() => void fetch(`/pipelines/${next.pipelineId}/message/${encodeURIComponent(next.messageId)}?prefetch=1`).then((r) => (r.ok ? r.json() : null)).then((b) => b?.html && warmImages(b.html)).catch(() => undefined)); });
 
-  // Unread, Recent (newest 10), the property tiles (Leads, Scans, Rent — always shown), All mail.
+  // Unread, Recent (newest 10), active property tiles, All mail. Leads stays hidden when empty.
   // Needs attention / People / Bills / Bulk are no longer tabs; their ?view= links still work.
   const TABS = [['unread', 'Unread', 'Unread: every message the mail provider currently marks unread'], ['recent', 'Recent', 'Recent: the newest 10 messages across the selected account scope'], ['leads', '🏠 Leads', 'Leads: Rentec applications, or rental prospect mail from listing sites when the sender/subject identifies a lead, inquiry, message, tour, showing or application'], ['scans', '🖨 Scanned Docs', 'Scanned Docs: subject says “Scan from”, “Scanned from” or “scan … reception”; or sender is sandip.smtp@itspector.com / contains “itspector”'], ['rentec', '🏦 Rentec', 'Rentec: mail from rentecdirect.com (except applications@) whose subject says failed, returned, rejected, declined, NSF, insufficient funds or reversed. Count = not handled'], ['cashapp', '💵 Cash App', 'Cash App: from cash@square.com or sender name “Cash App”, with subject “Payment received”, “sent you $”, “You accepted $” or “paid you $”. Excludes Payment sent and statements. Count = not posted'], ['attention', 'Needs attention', ''], ['people', 'People', ''], ['bills', 'Bills & renewals', ''], ['bulk', 'Bulk', ''], ['all', 'All mail', 'All mail: every stored message in the selected account scope']] as const;
   const tabCount = (v: string) => ({ all: data.counts.all, unread: data.counts.unread, recent: data.counts.recent, leads: data.counts.leads, scans: data.counts.scans, rentec: data.counts.rentec, cashapp: data.counts.cashapp, attention: data.counts.attention, people: data.counts.people, bills: data.counts.bills, bulk: data.counts.bulk } as Record<string, number>)[v] ?? 0;
@@ -53,7 +53,7 @@
   const payTab = $derived(data.query.view === 'cashapp' || data.query.view === 'rentec');
   const postedLabel = $derived(data.query.view === 'rentec' ? 'Handled' : 'Posted');
   const canPost = (r: { achFailure: boolean }) => data.query.view === 'cashapp' || (data.query.view === 'rentec' && r.achFailure);
-  const tabs = $derived(TABS.filter(([v]) => SHOWN.includes(v) || v === data.query.view));
+  const tabs = $derived(TABS.filter(([v]) => (SHOWN.includes(v) || v === data.query.view) && (v !== 'leads' || tabCount(v) > 0)));
   // Keeps every active filter when switching view/page, so "back" always lands on the same list.
   const href = (over: Record<string, string | number>) => {
     const q = new URLSearchParams();
@@ -161,8 +161,8 @@
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
     return body as { templateTitle: string; from: string; results: ResRow[] };
   }
-  // Zillow leads always qualify: without the helper's contact, AJOps gets Zillow's relay address.
-  const hasContact = (key: string) => { const c = leads[key]; return Boolean(c && c !== 'loading' && !c.scam && (c.phone || c.email || c.ajopsId || c.source === 'zillow')); };
+  // All-in-one may reuse a lead already linked to AJOps, but creating a new AJOps lead requires a phone number.
+  const canRunAllInOne = (key: string) => { const c = leads[key]; return Boolean(c && c !== 'loading' && !c.scam && (c.phone || c.ajopsId)); };
   async function previewResidential(keys = [...selected], mode: 'reply' | 'all' = 'reply') {
     if (!keys.length || (resBulk && resBulk.phase === 'sending')) return;
     resBulk = { mode, phase: 'loading', rows: [], from: '', template: '', error: '' };
@@ -170,8 +170,8 @@
     try {
       await loadLeads(keys.filter((k) => !leads[k] || leads[k] === 'loading')); // scam check + contacts are saved before the server reads them
       const r = await residentialCall(keys, false);
-      // All-in-one needs a phone or email for AJOps; without one the email is left alone.
-      const rows = mode === 'all' ? r.results.map((x) => x.status === 'ready' && !hasContact(x.key) ? { ...x, status: 'skipped' as const, error: 'No phone or email found for AJOps.' } : x) : r.results;
+      // All-in-one never creates an email-only AJOps lead; without a phone the email is left alone.
+      const rows = mode === 'all' ? r.results.map((x) => x.status === 'ready' && !canRunAllInOne(x.key) ? { ...x, status: 'skipped' as const, error: 'No phone number found for AJOps.' } : x) : r.results;
       resBulk = { mode, phase: 'preview', rows, from: r.from, template: r.templateTitle, error: '' };
     } catch (e) { resBulk = { mode, phase: 'preview', rows: [], from: '', template: '', error: e instanceof Error ? e.message : 'Failed.' }; }
   }

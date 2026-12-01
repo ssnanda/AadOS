@@ -254,7 +254,7 @@ class _InboxScreenState extends State<InboxScreen> {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
           children: [
-            for (final e in _viewNames.entries)
+            for (final e in _viewNames.entries.where((e) => e.key != 'leads' || c.count('leads') > 0))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(

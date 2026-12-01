@@ -67,7 +67,7 @@ export async function moveAadosLeads(siteUuid: string): Promise<{ moved: number;
 export type AjopsResult = { key: string; status: 'created' | 'exists' | 'skipped' | 'failed'; id: number; name: string; error: string };
 
 /** Adds the selected lead emails' prospects to AJOps (one at a time) and remembers the AJOps lead id on each email. */
-export async function addToAjops(scoped: AadOSState, keys: string[]): Promise<{ results: AjopsResult[]; ajopsUrl: string }> {
+export async function addToAjops(scoped: AadOSState, keys: string[], requirePhoneForCreate = false): Promise<{ results: AjopsResult[]; ajopsUrl: string }> {
   const c = (await readState()).integrations.ajcore;
   const contacts = await leadContacts(scoped, keys);
   const rows = new Map(buildRows({ pipelines: scoped.pipelines, accounts: scoped.accounts, items: scoped.items }).filter((r) => keys.includes(r.key)).map((r) => [r.key, r]));
@@ -90,6 +90,7 @@ export async function addToAjops(scoped: AadOSState, keys: string[]): Promise<{ 
       const email = leadEmail.toLowerCase(), phone = digits10(lead.phone);
       const match = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || 0;
       if (match) { saved.set(row.id, match); results.push({ key, status: 'exists', id: match, name, error: '' }); continue; }
+      if (requirePhoneForCreate && !phone) { results.push({ key, status: 'skipped', id: 0, name, error: 'No phone number found for AJOps.' }); continue; }
       const source = lead.source === 'zillow' ? 'Zillow' : lead.source === 'rent.com' ? 'Rent.com' : 'Email lead';
       const notes = `Added from AadOS (Leads tab).\nEmail: ${row.subject}\nReceived: ${row.receivedAt}${relay && !lead.email ? `\nEmail is Zillow's relay address (forwards to the renter).${lead.url ? `\nPhone: ${lead.url}` : ''}` : ''}`;
       const created = await ajcore<{ lead?: { id: number } }>(c, '/ops/leads', { method: 'POST', body: JSON.stringify({ name: name || 'Unknown prospect', email: leadEmail, phone: lead.phone, source, notes, status: 'new', ...(c.siteUuid ? { site_uuid: c.siteUuid } : {}), ...(c.assigneeId ? { assigned_user_id: c.assigneeId } : {}) }) });

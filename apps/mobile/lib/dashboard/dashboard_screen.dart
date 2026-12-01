@@ -112,7 +112,10 @@ class DashboardScreenState extends State<DashboardScreen> {
                 mainAxisSpacing: 8,
                 crossAxisSpacing: 8,
                 childAspectRatio: 2.4,
-                children: [for (final (icon, label, n, q, color) in metrics) _Metric(icon: icon, label: label, count: n, color: color, onTap: () => widget.onOpen(q))],
+                children: [
+                  for (final (icon, label, n, q, color) in metrics)
+                    if (q.view != 'leads' || n > 0) _Metric(icon: icon, label: label, count: n, color: color, onTap: () => widget.onOpen(q)),
+                ],
               ),
             ),
             if (d != null) ...[
