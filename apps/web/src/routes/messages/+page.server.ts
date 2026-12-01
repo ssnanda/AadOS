@@ -12,11 +12,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   // ?all=1 (Show all): every conversation, reaching far back, so old senders can be found and grouped.
   const showAll = url.searchParams.get('all') === '1';
   const state = await readState();
-  const base = { aiAvailable: state.ai.enabled, asana: can(locals.user, 'asana') && Boolean(state.integrations.asana?.token), owner: Boolean(locals.user?.owner), templates: state.messageTemplates ?? DEFAULT_TEMPLATES, groups: state.messageGroups ?? [], showAll };
+  const base = { aiAvailable: state.ai.enabled, asana: can(locals.user, 'asana') && Boolean(state.integrations.asana?.token), owner: Boolean(locals.user?.owner), templates: state.messageTemplates ?? DEFAULT_TEMPLATES, groups: state.messageGroups ?? [], showAll, purged: Boolean(state.messagesPurged) };
   if (!bb.bbConfigured(state)) return { ...base, connected: false as const };
   const readAt = state.messagesRead || {};
   const contactErrors = state.accounts.filter((a) => a.contacts && (a.lastError || '').startsWith('Contacts:')).map((a) => `${a.email}: ${a.lastError}`);
   const contactsOn = state.accounts.some((a) => a.provider === 'gmail' && a.contacts && !a.contactsOff);
+  if (state.messagesPurged) return { ...base, connected: true as const, spam: [] as string[], spamDone: [] as string[], chats: [], unread: [], categories: {}, people: {}, contacts: [], nameSources: { google: 0 }, contactsOn, contactErrors, loadedAt: new Date().toISOString(), error: '' };
   try {
     const { chats, names, sources } = await bb.chatsWithNames(await bb.bbConnection(), showAll ? 2000 : 1000);
     // Spam: saved list + any 1:1 conversation whose latest message is your spam reply (sent from the phone or before this existed).

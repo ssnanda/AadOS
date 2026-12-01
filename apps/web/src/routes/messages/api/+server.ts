@@ -16,11 +16,16 @@ const transcript = (msgs: Message[], names: Map<string, string>, key: (a: string
 export const POST = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 20), chatGuid = s(b.chatGuid, 300);
-  // Clear only AadOS's locally derived Messages state, then force the next page load to read the current
-  // conversation list from BlueBubbles. The Mac/iPhone Messages database is never changed.
+  // Purge leaves Messages empty until a separate resync. Neither action changes the Mac/iPhone database.
   if (op === 'purge-local') {
     if (!locals.user?.owner) return json({ error: 'Only the owner can purge local Messages data.' }, { status: 403 });
-    await updateState((st) => { st.messagesRead = {}; st.messageSpam = []; st.messageSpamDone = []; });
+    await updateState((st) => { st.messagesPurged = true; st.messagesRead = {}; st.messageSpam = []; st.messageSpamDone = []; });
+    resetContactCache(); bb.forgetChats(); bb.setUnreadBadge(0);
+    return json({ ok: true });
+  }
+  if (op === 'resync') {
+    if (!locals.user?.owner) return json({ error: 'Only the owner can resync Messages.' }, { status: 403 });
+    await updateState((st) => { st.messagesPurged = false; });
     resetContactCache(); bb.forgetChats(); bb.setUnreadBadge(0);
     return json({ ok: true });
   }
