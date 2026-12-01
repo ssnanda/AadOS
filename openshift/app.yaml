@@ -258,6 +258,9 @@ objects:
               env:
                 - name: NODE_ENV
                   value: production
+                # Node otherwise caps its heap at ~half the container limit; keep headroom below the 1Gi limit.
+                - name: NODE_OPTIONS
+                  value: '--max-old-space-size=768'
                 - name: HOST
                   value: '0.0.0.0'
                 - name: PORT
@@ -330,7 +333,7 @@ objects:
                   memory: 128Mi
                 limits:
                   cpu: 500m
-                  memory: 512Mi
+                  memory: 1Gi
               livenessProbe:
                 httpGet:
                   path: /health

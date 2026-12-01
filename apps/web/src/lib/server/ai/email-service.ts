@@ -48,7 +48,11 @@ export async function classify(key: string, state?: AadOSState, signal?: AbortSi
   const s = state || await readState();
   const r = findRow(s, key);
   if (!r) throw new Error('Email not found.');
-  const db = await database();
+  return classifyRow(r, s, signal);
+}
+
+async function classifyRow(r: InboxRow, s: AadOSState, signal?: AbortSignal) {
+  const key = r.key, db = await database();
   const fp = fingerprint(r);
   try {
     const res = await chat(s, [{ role: 'user', content: insightPrompt(input(r), todayIn(tzOf(s))) }], signal);
@@ -122,15 +126,12 @@ export async function triagePass(): Promise<{ processed: number; failed: number;
   if (!aiConfigured(state)) return { processed: 0, failed: 0, note: 'AJMCP gateway not configured.' };
   // Insights live in PostgreSQL (ai_insights); file-storage deployments can't run triage.
   if (!hasDatabase()) return { processed: 0, failed: 0, note: 'Triage needs PostgreSQL storage (AADOS_STORAGE=postgres + AADOS_DATABASE_URL); this server uses file storage.' };
-  const db = await database();
-  const rows = buildRows({ pipelines: state.pipelines, accounts: state.accounts, items: state.items }).map((r) => ({ key: r.key, receivedAt: r.receivedAt, fp: fingerprint(r) }));
-  const done = await getInsights(db, rows.filter((r) => Date.now() - Date.parse(r.receivedAt) <= RECENT_DAYS * 86_400_000).map((r) => r.key));
-  const queue = pickForTriage(rows, done);
+  const queue = await triageQueue(state);
   let processed = 0, failed = 0, stop = '';
   const worker = async () => {
     while (queue.length && !stop) {
       const next = queue.shift()!;
-      try { await classify(next.key, state); processed++; }
+      try { await classifyRow(next, state); processed++; }
       catch (e) { failed++; if (e instanceof AiError && ['auth', 'forbidden', 'rate_limit', 'not_configured', 'disabled'].includes(e.kind)) stop = describeError(e); }
     }
   };
@@ -138,6 +139,16 @@ export async function triagePass(): Promise<{ processed: number; failed: number;
   const note = stop || (queue.length ? 'More messages queued for the next pass.' : 'Up to date.');
   globalThis.__aadosTriage = { last: new Date().toISOString(), processed, failed, note };
   return { processed, failed, note };
+}
+
+/** Rows to classify this pass. Builds the inbox once and returns only the picked rows, so the full row list is
+ *  garbage as soon as this returns (classify() would otherwise rebuild every row per message). */
+async function triageQueue(state: AadOSState): Promise<InboxRow[]> {
+  const cutoff = Date.now() - RECENT_DAYS * 86_400_000;
+  const recent = buildRows({ pipelines: state.pipelines, accounts: state.accounts, items: state.items }).filter((r) => Date.parse(r.receivedAt) >= cutoff);
+  const done = await getInsights(await database(), recent.map((r) => r.key));
+  const byKey = new Map(recent.map((r) => [r.key, r]));
+  return pickForTriage(recent.map((r) => ({ key: r.key, receivedAt: r.receivedAt, fp: fingerprint(r) })), done).map((p) => byKey.get(p.key)!);
 }
 
 export function startTriageWorker() {
