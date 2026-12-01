@@ -286,36 +286,90 @@ async function syncGmailLabel(state: AadOSState, account: MailAccount, pipeline:
   return { scanned, added };
 }
 
+type GmailPart = Record<string, any>;
+type InlinePart = { cid: string; name: string; location: string; mime: string; data?: string; attachmentId?: string };
+const header = (part: GmailPart, name: string) => String((part.headers || []).find((h: { name: string }) => h.name.toLowerCase() === name)?.value || '');
+
+/** Every image part that could be embedded (Content-ID, Content-Location or just a filename, as Outlook sends them). */
+function inlineParts(payload: GmailPart | undefined): InlinePart[] {
+  const out: InlinePart[] = [];
+  const walk = (part: GmailPart | undefined) => {
+    if (!part) return;
+    const type = String(part.mimeType || '').toLowerCase();
+    if (type.startsWith('image/') && (part.body?.data || part.body?.attachmentId)) {
+      out.push({ cid: header(part, 'content-id').trim().replace(/^<|>$/g, ''), name: String(part.filename || ''), location: header(part, 'content-location').trim(), mime: type, data: part.body.data, attachmentId: part.body.attachmentId });
+    }
+    for (const child of part.parts || []) walk(child);
+  };
+  walk(payload);
+  return out;
+}
+
+/** The cid: references in an HTML body (decoded, without the "cid:" prefix). */
+const cidRefs = (html: string) => [...new Set([...html.matchAll(/cid:([^"'\s)>]+)/gi)].map((m) => { try { return decodeURIComponent(m[1]); } catch { return m[1]; } }))];
+
+/** Which image part a cid: reference means: exact Content-ID (any case), else Outlook's "image001.png@01DC…" → filename,
+ *  else Content-Location. */
+function partFor(ref: string, parts: InlinePart[]): InlinePart | undefined {
+  const r = ref.toLowerCase(), base = r.split('@')[0];
+  return parts.find((p) => p.cid && p.cid.toLowerCase() === r)
+    || parts.find((p) => p.cid && p.cid.toLowerCase().split('@')[0] === base && base.includes('.'))
+    || parts.find((p) => p.name && p.name.toLowerCase() === base)
+    || parts.find((p) => p.location && p.location.toLowerCase() === r);
+}
+
+/** Attachment ids of image parts the HTML shows inline (Gmail does not list those as attachments). */
+function embeddedIds(html: string, parts: InlinePart[]): Set<string> {
+  const ids = new Set<string>();
+  for (const ref of cidRefs(html)) { const p = partFor(ref, parts); if (p?.attachmentId) ids.add(String(p.attachmentId)); }
+  return ids;
+}
+
+function findBodies(payload: GmailPart | undefined): Record<string, string> {
+  const found: Record<string, string> = {};
+  const walk = (part: GmailPart | undefined) => {
+    if (!part) return;
+    const type = String(part.mimeType || '');
+    // Skip text parts that are real attachments (a forwarded .html/.txt file), not the message body.
+    const attached = /^attachment/i.test(header(part, 'content-disposition'));
+    if (part.body?.data && (type === 'text/html' || type === 'text/plain') && !found[type] && !attached) found[type] = Buffer.from(String(part.body.data), 'base64url').toString('utf8');
+    for (const child of part.parts || []) walk(child);
+  };
+  walk(payload);
+  return found;
+}
+
 /** Fetch one message body on demand (prefers HTML, falls back to plain text). */
 /** `inlineImages: false` skips embedding cid: images (the search index needs text only). */
 export async function fetchGmailBody(state: AadOSState, account: MailAccount, item: PipelineItem, opts: { inlineImages?: boolean } = {}): Promise<{ html: string; text: string }> {
   const headers = { Authorization: `Bearer ${await token(state, account)}` };
   const message = await json(await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.messageId)}?format=full`, { headers }));
-  const found: Record<string, string> = {};
-  // Embedded images (Content-ID parts) referenced as cid:… in the HTML; inlined below as data: URIs.
-  const inline: { cid: string; mime: string; data?: string; attachmentId?: string }[] = [];
-  const walk = (part: Record<string, any> | undefined) => {
-    if (!part) return;
-    const type = String(part.mimeType || '');
-    if (part.body?.data && (type === 'text/html' || type === 'text/plain') && !found[type]) found[type] = Buffer.from(String(part.body.data), 'base64url').toString('utf8');
-    const cid = (part.headers || []).find((h: { name: string }) => /^content-id$/i.test(h.name))?.value;
-    if (cid && type.startsWith('image/') && (part.body?.data || part.body?.attachmentId)) inline.push({ cid: String(cid).replace(/^<|>$/g, ''), mime: type, data: part.body.data, attachmentId: part.body.attachmentId });
-    for (const child of part.parts || []) walk(child);
-  };
-  walk(message.payload);
+  const found = findBodies(message.payload);
   let html = found['text/html'] || '';
-  const used = opts.inlineImages === false ? [] : inline.filter((p) => html.includes(`cid:${p.cid}`)).slice(0, 20);
-  await Promise.all(used.map(async (p) => {
-    try {
-      let data = p.data;
-      if (!data) {
-        const att = await json(await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.messageId)}/attachments/${encodeURIComponent(p.attachmentId!)}`, { headers }));
-        data = att.data;
-      }
-      const b64 = Buffer.from(String(data || ''), 'base64url').toString('base64');
-      html = html.split(`cid:${p.cid}`).join(`data:${p.mime};base64,${b64}`);
-    } catch { /* leave the cid: reference; the image just won't show */ }
-  }));
+  if (opts.inlineImages !== false && html) {
+    // Embedded images referenced as cid:… in the HTML are inlined as data: URIs (the viewer frame allows data: images).
+    const parts = inlineParts(message.payload);
+    const refs = cidRefs(html).slice(0, 60);
+    const fetched = new Map<InlinePart, Promise<string>>();
+    const dataOf = (p: InlinePart) => {
+      if (!fetched.has(p)) fetched.set(p, (async () => {
+        let data = p.data;
+        if (!data) data = (await json(await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.messageId)}/attachments/${encodeURIComponent(p.attachmentId!)}`, { headers }))).data;
+        return Buffer.from(String(data || ''), 'base64url').toString('base64');
+      })());
+      return fetched.get(p)!;
+    };
+    const missed: string[] = [];
+    await Promise.all(refs.map(async (ref) => {
+      const p = partFor(ref, parts);
+      if (!p) { missed.push(ref); return; }
+      try {
+        const uri = `data:${p.mime};base64,${await dataOf(p)}`;
+        html = html.replace(new RegExp(`cid:${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=["'\\s)>]|$)`, 'gi'), () => uri);
+      } catch { missed.push(ref); }
+    }));
+    if (missed.length) console.warn('[aados] Gmail inline images not resolved:', item.messageId, missed.length, 'of', refs.length, '| parts:', parts.map((p) => p.cid || p.name || p.location).join(',').slice(0, 300));
+  }
   return { html, text: found['text/plain'] || '' };
 }
 
@@ -325,9 +379,11 @@ export async function listGmailAttachments(state: AadOSState, account: MailAccou
   const headers = { Authorization: `Bearer ${await token(state, account)}` };
   const message = await json(await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=full`, { headers }));
   const out: AttachmentInfo[] = [];
+  // Images the HTML shows inline (cid:) are part of the body, as in Gmail, not attachments.
+  const embedded = embeddedIds(findBodies(message.payload)['text/html'] || '', inlineParts(message.payload));
   const walk = (part: Record<string, any> | undefined) => {
     if (!part) return;
-    if (part.filename && part.body?.attachmentId) out.push({ id: String(part.body.attachmentId), name: String(part.filename), size: Number(part.body.size) || 0, mime: String(part.mimeType || '') });
+    if (part.filename && part.body?.attachmentId && !embedded.has(String(part.body.attachmentId))) out.push({ id: String(part.body.attachmentId), name: String(part.filename), size: Number(part.body.size) || 0, mime: String(part.mimeType || '') });
     for (const child of part.parts || []) walk(child);
   };
   walk(message.payload);

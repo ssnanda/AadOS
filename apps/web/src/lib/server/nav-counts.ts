@@ -2,7 +2,9 @@
 // Asana, Finance and Documents need a network/database call, so they are cached for two minutes and streamed to the
 // page (never awaited by the layout).
 import type { AadOSState } from './aados-store';
-import { hasDatabase, database } from './aados-store';
+import { hasDatabase, database, readState, updateStateDetached } from './aados-store';
+import { scopeState } from './scope';
+import { sharedBoxes } from './zoho-shared';
 import { can, type SessionUser } from './auth';
 import { calendarAccounts } from './scope';
 import { agenda } from '../calendar/model';
@@ -37,22 +39,38 @@ export function localCounts(state: AadOSState, user: SessionUser | null | undefi
   return { calendar: remainingToday(state, user), room: room ? remainingToday(state, user, room) : 0 };
 }
 
-type Remote = { asana: number; finance: number; documents: number };
+type Remote = { asana: number; finance: number; documents: number; shared: number; sharedTotal: number };
 declare global { var __aadosNavCounts: Map<string, { at: number; value: Promise<Remote> }> | undefined; }
 const TTL_MS = 120_000;
 
+/** Unread / total across every Zoho shared mailbox this user can open (live counts; a refreshed token is saved). */
+async function sharedCounts(user: SessionUser | null | undefined): Promise<{ unread: number; total: number }> {
+  if (!can(user, 'emails')) return { unread: 0, total: 0 };
+  const ids = scopeState(await readState(), user).accounts.filter((a) => a.provider === 'zoho' && !a.paused).map((a) => a.id);
+  let unread = 0, total = 0;
+  for (const id of ids) {
+    await updateStateDetached(async (st) => {
+      const account = st.accounts.find((a) => a.id === id);
+      if (!account) return;
+      for (const b of await sharedBoxes(st, account, true)) { unread += b.unread; total += b.total; }
+    }).catch(() => { /* this account: no badge contribution */ });
+  }
+  return { unread, total };
+}
+
 async function computeRemote(state: AadOSState, user: SessionUser | null | undefined): Promise<Remote> {
   const tz = zone(state), today = todayIn(tz);
-  const [asanaCount, finance, documents] = await Promise.all([
+  const [asanaCount, finance, documents, shared] = await Promise.all([
     can(user, 'asana') && asana.connectedState(state)
       ? asana.connection().then((c) => asana.myTasks(c)).then((list) => list.filter((t) => { const d = dueDay(t, tz); return Boolean(d && d <= today); }).length).catch(() => 0)
       : 0,
     can(user, 'finance') && hasDatabase() ? financeDb().then((q) => recentAlerts(q, 24)).then((a) => a.length).catch(() => 0) : 0,
     can(user, 'documents') && hasDatabase()
       ? database().then((q) => q.query("SELECT count(*)::int AS n FROM documents WHERE inserted_at > now() - interval '7 days'")).then((r) => Number(r.rows[0]?.n) || 0).catch(() => 0)
-      : 0
+      : 0,
+    sharedCounts(user).catch(() => ({ unread: 0, total: 0 }))
   ]);
-  return { asana: asanaCount, finance, documents };
+  return { asana: asanaCount, finance, documents, shared: shared.unread, sharedTotal: shared.total };
 }
 
 /** Cached per user for two minutes; a failure just shows no badge. */

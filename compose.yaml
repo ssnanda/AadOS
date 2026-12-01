@@ -58,6 +58,7 @@ services:
       # Optional integrations (set with `bin/dev-local.sh config <KEY>`; empty = feature shows "not configured").
       AADOS_AJMCP_URL: ${AADOS_AJMCP_URL:-}
       AADOS_AJMCP_TOKEN: ${AADOS_AJMCP_TOKEN:-}
+      AADOS_AJMCP_ADMIN_TOKEN: ${AADOS_AJMCP_ADMIN_TOKEN:-}
       AADOS_S3_ENDPOINT: ${AADOS_S3_ENDPOINT:-}
       AADOS_S3_BUCKET: ${AADOS_S3_BUCKET:-}
       AADOS_S3_REGION: ${AADOS_S3_REGION:-}
