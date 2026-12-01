@@ -339,7 +339,7 @@
           {#if canPost(r)}{#if r.posted}<button name="op" value="clear-posted">↺ Mark not {postedLabel.toLowerCase()}</button>{:else}<button name="op" value="posted" class="post">Mark {postedLabel.toLowerCase()}</button>{/if}{/if}
           <button type="button" onclick={() => (asanaRow = { key: r.key, subject: r.subject })} title="Create an Asana task from this email">→ Asana</button>
           {#if r.followUp}<button name="op" value="clear-follow-up" title="Older AadOS follow-up">Remove follow-up</button>{/if}
-          {#if !payTab && !['leads', 'scans'].includes(data.query.view)}{#if r.importance !== 'high'}<button name="op" value="importance-high">★ Important</button>{/if}
+          {#if !payTab && data.query.view !== 'leads' && data.query.view !== 'scans'}{#if r.importance !== 'high'}<button name="op" value="importance-high">★ Important</button>{/if}
           {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button name="op" value="save-gift-card">Gift card</button>{/if}{/if}
         </form>
       </div>
