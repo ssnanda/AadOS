@@ -74,9 +74,10 @@ import UserNotifications
     withCalendarAccess(result: result) { [self] in
       let def = eventStore.defaultCalendarForNewEvents?.calendarIdentifier
       let list = eventStore.calendars(for: .event).filter { $0.allowsContentModifications }.map { c -> [String: Any] in
-        var rgb: [CGFloat] = [0, 0, 0, 1]
-        UIColor(cgColor: c.cgColor).getRed(&rgb[0], green: &rgb[1], blue: &rgb[2], alpha: &rgb[3])
-        let hex = String(format: "#%02X%02X%02X", Int(rgb[0] * 255), Int(rgb[1] * 255), Int(rgb[2] * 255))
+        // Separate variables: inout access to elements of one array overlaps (Swift exclusivity error).
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1
+        UIColor(cgColor: c.cgColor).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let hex = String(format: "#%02X%02X%02X", Int(max(0, min(1, red)) * 255), Int(max(0, min(1, green)) * 255), Int(max(0, min(1, blue)) * 255))
         return ["id": c.calendarIdentifier, "title": c.title, "account": c.source.title, "color": hex, "isDefault": c.calendarIdentifier == def]
       }
       result(list)
