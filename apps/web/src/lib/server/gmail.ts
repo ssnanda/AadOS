@@ -393,19 +393,32 @@ export async function deleteGmailFilter(state: AadOSState, account: MailAccount,
   if (!res.ok && res.status !== 404) await json(res);
 }
 
-export type GoogleContactRecord = { resourceName: string; etag: string; name: string; firstName: string; lastName: string; phones: string[]; emails: string[] };
+export type GoogleContactRecord = { resourceName: string; etag: string; name: string; firstName: string; lastName: string; phones: string[]; emails: string[]; groupIds: string[] };
+export type GoogleContactGroup = { resourceName: string; etag: string; name: string; memberCount: number };
+/** Custom Google Contacts labels owned by this account (system groups are not editable labels). */
+export async function googleContactGroups(state: AadOSState, account: MailAccount): Promise<GoogleContactGroup[]> {
+  const headers = { Authorization: `Bearer ${await token(state, account)}` }, out: GoogleContactGroup[] = [];
+  let pageToken = '';
+  for (let n = 0; n < 20; n++) {
+    const q = new URLSearchParams({ pageSize: '1000', groupFields: 'metadata,groupType,name,memberCount', ...(pageToken ? { pageToken } : {}) });
+    const body = await json(await gmailFetch(`https://people.googleapis.com/v1/contactGroups?${q}`, { headers }));
+    for (const group of body.contactGroups || []) if (group.groupType === 'USER_CONTACT_GROUP') out.push({ resourceName: String(group.resourceName || ''), etag: String(group.etag || ''), name: String(group.name || ''), memberCount: Number(group.memberCount || 0) });
+    pageToken = String(body.nextPageToken || ''); if (!pageToken) break;
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
 /** Google Contacts (People API): every connection plus the identity needed for owner-approved writes. */
 export async function googleContacts(state: AadOSState, account: MailAccount): Promise<GoogleContactRecord[]> {
   const headers = { Authorization: `Bearer ${await token(state, account)}` };
   const out: GoogleContactRecord[] = [];
   let pageToken = '';
   for (let n = 0; n < 20; n++) {
-    const q = new URLSearchParams({ personFields: 'names,phoneNumbers,emailAddresses', pageSize: '1000', ...(pageToken ? { pageToken } : {}) });
+    const q = new URLSearchParams({ personFields: 'names,phoneNumbers,emailAddresses,memberships', pageSize: '1000', ...(pageToken ? { pageToken } : {}) });
     const body = await json(await gmailFetch(`https://people.googleapis.com/v1/people/me/connections?${q}`, { headers }));
     for (const p of body.connections || []) {
       const name = String(p.names?.[0]?.displayName || '').trim();
       const n = p.names?.[0] || {};
-      if (name) out.push({ resourceName: String(p.resourceName || ''), etag: String(p.etag || ''), name, firstName: [n.givenName, n.middleName].filter(Boolean).join(' '), lastName: String(n.familyName || ''), phones: (p.phoneNumbers || []).map((x: any) => String(x.canonicalForm || x.value || '')).filter(Boolean), emails: (p.emailAddresses || []).map((x: any) => String(x.value || '')).filter(Boolean) });
+      if (name) out.push({ resourceName: String(p.resourceName || ''), etag: String(p.etag || ''), name, firstName: [n.givenName, n.middleName].filter(Boolean).join(' '), lastName: String(n.familyName || ''), phones: (p.phoneNumbers || []).map((x: any) => String(x.canonicalForm || x.value || '')).filter(Boolean), emails: (p.emailAddresses || []).map((x: any) => String(x.value || '')).filter(Boolean), groupIds: (p.memberships || []).map((x: any) => String(x.contactGroupMembership?.contactGroupResourceName || '')).filter(Boolean) });
     }
     pageToken = String(body.nextPageToken || '');
     if (!pageToken) break;

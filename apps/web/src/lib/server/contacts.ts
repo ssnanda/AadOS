@@ -1,7 +1,7 @@
 // Contact names for phone numbers and email addresses, from Google Contacts on Gmail accounts where the owner ticked
 // Contacts. Read live and cached in memory for an hour; nothing is stored. Used by Messages (and anywhere a name helps).
 import { readState, updateStateDetached } from './aados-store';
-import { gmailAccessToken, googleContacts, type GoogleContactRecord } from './gmail';
+import { gmailAccessToken, googleContactGroups, googleContacts, type GoogleContactRecord } from './gmail';
 import type { AadOSState, MailAccount } from './aados-store';
 import { addressKey } from '$lib/messages-model';
 
@@ -28,11 +28,29 @@ export async function googleContactNames(): Promise<Map<string, string>> {
   return names;
 }
 /** Forget cached names (after Contacts is turned on/off). */
-export const resetContactCache = () => { globalThis.__aadosGContacts = undefined; globalThis.__aadosContactList = undefined; };
+export const resetContactCache = () => { globalThis.__aadosGContacts = undefined; globalThis.__aadosContactList = undefined; globalThis.__aadosContactLabels = undefined; };
 
 export type ContactRecord = GoogleContactRecord & { accountId: string; accountEmail: string };
 export type Person = { name: string; phones: string[]; emails: string[]; sources: string[]; records: ContactRecord[] };
 declare global { var __aadosContactList: { at: number; key: string; people: Person[] } | undefined; }
+export type ContactLabel = { accountId: string; accountEmail: string; resourceName: string; etag: string; name: string; memberCount: number };
+declare global { var __aadosContactLabels: { at: number; key: string; labels: ContactLabel[] } | undefined; }
+
+/** Editable Google Contacts labels for every enabled account. */
+export async function contactLabels(): Promise<ContactLabel[]> {
+  const state = await readState(), accounts = state.accounts.filter((a) => a.provider === 'gmail' && a.contacts && !a.contactsOff);
+  const key = accounts.map((a) => a.id).join(','), cached = globalThis.__aadosContactLabels;
+  if (cached && cached.key === key && Date.now() - cached.at < 3_600_000) return cached.labels;
+  const labels: ContactLabel[] = [];
+  if (accounts.length) await updateStateDetached(async (s) => {
+    for (const account of s.accounts.filter((x) => accounts.some((y) => y.id === x.id))) {
+      try { for (const label of await googleContactGroups(s, account)) labels.push({ ...label, accountId: account.id, accountEmail: account.email }); }
+      catch (e) { account.lastError = `Contacts: ${e instanceof Error ? e.message : 'labels failed'}`; }
+    }
+  }).catch(() => undefined);
+  globalThis.__aadosContactLabels = { at: Date.now(), key, labels };
+  return labels;
+}
 
 /** Full contact list from Google Contacts (Gmail accounts with Contacts ticked), merged across accounts by name + shared
  *  number/email. Read live, cached an hour; nothing is stored. */
@@ -113,6 +131,33 @@ const writable = async (state: AadOSState, account: MailAccount) => {
   if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Emails & Calendar to allow contact cleanup.`);
   return gmailAccessToken(state, account);
 };
+
+const contactGroupName = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, 100);
+const validGroup = (value: string) => /^contactGroups\/[A-Za-z0-9_-]+$/.test(value);
+const validPerson = (value: string) => /^people\/[A-Za-z0-9_-]+$/.test(value);
+
+/** Create or rename an editable Google Contacts label. */
+export async function saveContactLabel(state: AadOSState, account: MailAccount, input: { resourceName?: string; name: string }) {
+  const token = await writable(state, account), name = contactGroupName(input.name);
+  if (!name) throw new Error('Label name is required.');
+  if (input.resourceName && !validGroup(input.resourceName)) throw new Error('Invalid Google Contacts label.');
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const result = input.resourceName
+    ? await googleJson(await fetch(`https://people.googleapis.com/v1/${input.resourceName}?updateGroupFields=name&readGroupFields=metadata,groupType,name,memberCount`, { method: 'PUT', headers, body: JSON.stringify({ contactGroup: { resourceName: input.resourceName, name } }), signal: AbortSignal.timeout(20_000) }))
+    : await googleJson(await fetch('https://people.googleapis.com/v1/contactGroups?readGroupFields=metadata,groupType,name,memberCount', { method: 'POST', headers, body: JSON.stringify({ contactGroup: { name } }), signal: AbortSignal.timeout(20_000) }));
+  resetContactCache();
+  return { resourceName: String(result.resourceName || ''), name: String(result.name || name) };
+}
+
+/** Add or remove as many as 1,000 selected contacts in one Google People API request. */
+export async function modifyContactLabel(state: AadOSState, account: MailAccount, input: { resourceName: string; add?: string[]; remove?: string[] }) {
+  if (!validGroup(input.resourceName)) throw new Error('Invalid Google Contacts label.');
+  const add = [...new Set(input.add ?? [])].filter(validPerson).slice(0, 1000), remove = [...new Set(input.remove ?? [])].filter(validPerson).slice(0, 1000);
+  if (!add.length && !remove.length) throw new Error('Select at least one contact.');
+  const token = await writable(state, account), body = await googleJson(await fetch(`https://people.googleapis.com/v1/${input.resourceName}/members:modify`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(add.length ? { resourceNamesToAdd: add } : {}), ...(remove.length ? { resourceNamesToRemove: remove } : {}) }), signal: AbortSignal.timeout(30_000) }));
+  resetContactCache();
+  return { added: add.length, removed: remove.length, notFound: body.notFoundResourceNames || [], cannotRemove: body.canNotRemoveLastContactGroupResourceNames || [] };
+}
 
 /** Preview or apply US phone formatting. Google writes are batched and labels are preserved. */
 export async function normalizeContactPhones(state: AadOSState, account: MailAccount, apply: boolean) {

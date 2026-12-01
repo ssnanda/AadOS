@@ -5,7 +5,7 @@ import { buildRows } from '$lib/server/inbox';
 import { can } from '$lib/server/auth';
 import { addressKey } from '$lib/messages-model';
 import * as bb from '$lib/server/bluebubbles';
-import { mergeContacts, normalizeContactPhones, resetContactCache, upsertSenderGroupContact } from '$lib/server/contacts';
+import { mergeContacts, modifyContactLabel, normalizeContactPhones, resetContactCache, saveContactLabel, upsertSenderGroupContact } from '$lib/server/contacts';
 
 // Contact detail (recent emails + iMessage conversations for a person's addresses) and sender-group edits.
 const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
@@ -13,7 +13,7 @@ export const POST = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 30);
   if (op === 'refresh') { resetContactCache(); return json({ ok: true }); }
-  if (op === 'normalize.preview' || op === 'normalize.apply' || op === 'merge' || op === 'group.googleContact') {
+  if (op === 'normalize.preview' || op === 'normalize.apply' || op === 'merge' || op === 'group.googleContact' || op === 'label.save' || op === 'label.members') {
     if (!locals.user?.owner) return json({ error: 'Only the owner can change Google Contacts.' }, { status: 403 });
     try {
       let result: unknown;
@@ -21,6 +21,8 @@ export const POST = async ({ request, locals }) => {
         const account = st.accounts.find((a) => a.id === s(b.accountId, 200) && a.provider === 'gmail');
         if (!account) throw new Error('Google account not found.');
         if (op === 'merge') result = await mergeContacts(st, account, { keep: s(b.keep, 200), remove: (Array.isArray(b.remove) ? b.remove : []).map((x: unknown) => s(x, 200)).slice(0, 50), name: s(b.name, 200).trim(), phones: (Array.isArray(b.phones) ? b.phones : []).map((x: unknown) => s(x, 60)).slice(0, 50), emails: (Array.isArray(b.emails) ? b.emails : []).map((x: unknown) => s(x, 200).toLowerCase()).slice(0, 50) });
+        else if (op === 'label.save') result = await saveContactLabel(st, account, { resourceName: b.resourceName ? s(b.resourceName, 200) : undefined, name: s(b.name, 100) });
+        else if (op === 'label.members') result = await modifyContactLabel(st, account, { resourceName: s(b.resourceName, 200), add: (Array.isArray(b.add) ? b.add : []).map((x: unknown) => s(x, 200)), remove: (Array.isArray(b.remove) ? b.remove : []).map((x: unknown) => s(x, 200)) });
         else if (op === 'group.googleContact') result = await upsertSenderGroupContact(st, account, { name: s(b.name, 120).trim(), addresses: (Array.isArray(b.addresses) ? b.addresses : []).map((x: unknown) => s(x, 200)).slice(0, 100) });
         else result = await normalizeContactPhones(st, account, op === 'normalize.apply');
       });
