@@ -9,6 +9,7 @@ import '../core/format.dart';
 import '../core/scope.dart';
 import '../core/theme.dart';
 import 'apple_calendar.dart';
+import 'attachments.dart';
 import 'body_view.dart';
 import 'compose_screen.dart';
 import 'inbox_controller.dart';
@@ -553,6 +554,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             body: _peek(r),
             insight: _data?.insights[r.key],
             find: i == _index ? _term : '',
+            mail: _mail,
             onCreateEvent: (draft) => AppleCalendar.create(context, draft),
           );
         },
@@ -636,12 +638,14 @@ class _EmailPage extends StatelessWidget {
     super.key,
     required this.row,
     required this.body,
+    required this.mail,
     required this.onCreateEvent,
     this.insight,
     this.find = '',
   });
   final EmailRow row;
   final Future<MessageBody> body;
+  final MailApi mail;
   final Insight? insight;
   final String find;
   final ValueChanged<CalendarEventDraft> onCreateEvent;
@@ -801,6 +805,7 @@ class _EmailPage extends StatelessWidget {
                   Expanded(
                     child: EmailBodyView(body: s.data!, find: find),
                   ),
+                  AttachmentStrip(mail: mail, emailKey: row.key),
                 ],
               );
             },

@@ -244,8 +244,10 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, P2P) and All mail, with counts.
-  static const _viewNames = {'unread': 'Unread', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
+  static const _viewNames = {'unread': 'Unread', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
+  // Same rule as the web: these tabs show only when they have something (or are the one open).
+  static const _hideWhenEmpty = {'leads', 'rentec', 'cashapp'};
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(
@@ -254,12 +256,12 @@ class _InboxScreenState extends State<InboxScreen> {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
           children: [
-            for (final e in _viewNames.entries.where((e) => e.key != 'leads' || c.count('leads') > 0))
+            for (final e in _viewNames.entries.where((e) => !_hideWhenEmpty.contains(e.key) || c.count(e.key) > 0 || c.query.view == e.key))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
                   avatar: Icon(_viewIcons[e.key], size: 16),
-                  label: Text(e.key == 'all' ? e.value : '${e.value} ${c.count(e.key)}'),
+                  label: Text(e.key == 'all' || e.key == 'recent' ? e.value : '${e.value} ${c.count(e.key)}'),
                   selected: c.query.view == e.key,
                   onSelected: (_) => _open(InboxQuery(view: e.key, account: c.query.account, folder: e.key == 'unread' || e.key == 'all' ? c.query.folder : '')),
                 ),

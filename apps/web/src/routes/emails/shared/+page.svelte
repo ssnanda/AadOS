@@ -46,19 +46,62 @@
     const term = q.trim();
     // Zoho has no shared-mailbox search API: the server scans the newest messages of this view and filters them.
     if (term.length > 1 && !more) {
-      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = r.messages; next = null; searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
+      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = r.messages; next = null; void prefetch(r.messages.slice(0, 6)); searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
       catch (e) { notice = (e as Error).message; } finally { loading = false; }
       return;
     }
     searchInfo = '';
-    try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = more ? [...msgs, ...r.messages] : r.messages; next = r.next; }
+    try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = more ? [...msgs, ...r.messages] : r.messages; next = r.next; if (!more) void prefetch(r.messages.slice(0, 6)); }
     catch (e) { notice = (e as Error).message; } finally { loading = false; }
   }
-  async function show(m: Msg) {
-    open = m; body = null;
-    if (m.unread) void markPreviewRead(m);
-    try { body = await api('body', { accountId: sel!.accountId, address: sel!.address, id: m.id }); } catch (e) { body = { html: '', text: m.summary, note: (e as Error).message }; }
+  // Bodies are fetched ahead (first messages of the list, then the next few after the one opened) so opening one is
+  // instant. Fetching a body never marks it read. Kept per mailbox, newest 100.
+  type Body = { html: string; text: string; note: string };
+  const bodyKey = (m: Msg) => `${sel?.accountId}|${sel?.address}|${m.id}`;
+  const ready = new Map<string, Body>(), pending = new Map<string, Promise<Body>>();
+  function fetchBody(m: Msg): Promise<Body> {
+    const k = bodyKey(m), hit = ready.get(k);
+    if (hit) return Promise.resolve(hit);
+    let p = pending.get(k);
+    if (!p) {
+      p = api('body', { accountId: sel!.accountId, address: sel!.address, id: m.id }).then((b: Body) => {
+        ready.set(k, b); pending.delete(k);
+        while (ready.size > 100) ready.delete(ready.keys().next().value!);
+        return b;
+      }, (e) => { pending.delete(k); throw e; });
+      pending.set(k, p);
+    }
+    return p;
   }
+  // Two at a time, in order; quietly skips failures (they load normally when opened).
+  async function prefetch(list: Msg[]) {
+    const todo = list.filter((m) => !ready.has(bodyKey(m)) && !pending.has(bodyKey(m)));
+    for (let i = 0; i < todo.length; i += 2) await Promise.allSettled(todo.slice(i, i + 2).map(fetchBody));
+  }
+  async function show(m: Msg) {
+    open = m;
+    const cached = ready.get(bodyKey(m));
+    body = cached ?? null;
+    if (m.unread) void markPreviewRead(m);
+    const i = visibleMsgs.findIndex((x) => x.id === m.id);
+    void prefetch(visibleMsgs.slice(i + 1, i + 4));
+    if (cached) return;
+    try { const b = await fetchBody(m); if (open?.id === m.id) body = b; }
+    catch (e) { if (open?.id === m.id) body = { html: '', text: m.summary, note: (e as Error).message }; }
+  }
+  // Unread view: a message read here leaves the list 5 s after you move off it (the open one stays while open).
+  const readAt = new Map<string, number>();
+  onMount(() => {
+    const t = setInterval(() => {
+      if (!unreadOnly || !readAt.size) return;
+      const now = Date.now(), gone = new Set<string>();
+      for (const [id, at] of readAt) if (now - at > 5000 && id !== open?.id) gone.add(id);
+      if (!gone.size) return;
+      for (const id of gone) readAt.delete(id);
+      msgs = msgs.filter((x) => !gone.has(x.id) || x.unread);
+    }, 1000);
+    return () => clearInterval(t);
+  });
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   async function move(offset: number) { const m = visibleMsgs[openIndex + offset]; if (m) await show(m); }
   function relatedChanged(op: 'read' | 'trash', ids: string[], read = true) {
@@ -69,9 +112,9 @@
   }
   const counts = (delta: number) => { for (const a of accounts) for (const b of a.boxes) if (a.accountId === sel?.accountId && b.address === sel?.address) b.unread = Math.max(0, b.unread + delta); };
   async function markPreviewRead(m: Msg) {
-    m.unread = false; counts(-1);
+    m.unread = false; counts(-1); readAt.set(m.id, Date.now());
     try { await api('read', { accountId: sel!.accountId, address: sel!.address, id: m.id, read: true }); }
-    catch (e) { m.unread = true; counts(1); notice = (e as Error).message; }
+    catch (e) { m.unread = true; counts(1); readAt.delete(m.id); notice = (e as Error).message; }
   }
   async function setRead(m: Msg, read: boolean) {
     const was = m.unread, changed = was !== !read; m.unread = !read; if (changed) counts(read ? -1 : 1);

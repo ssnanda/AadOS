@@ -120,6 +120,52 @@ class _SharedListScreenState extends State<SharedListScreen> {
   int? _next = 0;
   String _error = '';
   final _scroll = ScrollController();
+  // Search (server scans the newest messages of this view; Zoho has no shared-mailbox search API).
+  final _search = TextEditingController();
+  bool _searching = false;
+  String _searchInfo = '';
+
+  // Bodies fetched ahead so opening a message is instant. Fetching never marks it read. Newest 100 kept.
+  final Map<String, Future<Map<String, dynamic>>> _bodies = {};
+  Future<Map<String, dynamic>> bodyFor(SharedMsg m) {
+    final hit = _bodies[m.id];
+    if (hit != null) return hit;
+    final f = widget.api.op('body', {..._where, 'id': m.id});
+    _bodies[m.id] = f;
+    f.catchError((_) { _bodies.remove(m.id); return <String, dynamic>{}; });
+    while (_bodies.length > 100) { _bodies.remove(_bodies.keys.first); }
+    return f;
+  }
+
+  /// Two at a time, in order; failures are skipped (they load normally when opened).
+  Future<void> prefetch(Iterable<SharedMsg> list) async {
+    final todo = list.where((m) => !_bodies.containsKey(m.id)).toList();
+    for (var i = 0; i < todo.length; i += 2) {
+      await Future.wait(todo.skip(i).take(2).map((m) => bodyFor(m).then((_) => null, onError: (_) => null)));
+    }
+  }
+
+  Future<void> _runSearch() async {
+    final q = _search.text.trim();
+    if (q.length < 2) { _load(); return; }
+    setState(() { _searching = true; _error = ''; });
+    try {
+      final r = await widget.api.op('search', {..._where, 'unreadOnly': _unreadOnly, 'q': q}, timeout: const Duration(seconds: 90));
+      if (!mounted) return;
+      final found = maps(r['messages']).map(SharedMsg.new).toList();
+      setState(() {
+        _msgs..clear()..addAll(found);
+        _next = null;
+        final n = found.length, scanned = numOf(r['scanned']).toInt();
+        _searchInfo = '$n match${n == 1 ? '' : 'es'} in ${r['complete'] == true ? 'all' : 'the newest'} $scanned';
+      });
+      prefetch(found.take(6));
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
 
   Map<String, dynamic> get _where => {'accountId': widget.box.accountId, 'address': widget.box.address};
 
@@ -135,6 +181,7 @@ class _SharedListScreenState extends State<SharedListScreen> {
   @override
   void dispose() {
     _scroll.dispose();
+    _search.dispose();
     super.dispose();
   }
 
@@ -150,7 +197,9 @@ class _SharedListScreenState extends State<SharedListScreen> {
         _msgs.addAll(maps(r['messages']).map(SharedMsg.new).where((m) => !seen.contains(m.id)));
         _next = r['next'] == null ? null : numOf(r['next']).toInt();
         _error = '';
+        if (!more) _searchInfo = '';
       });
+      if (!more) prefetch(_msgs.take(6));
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -188,7 +237,8 @@ class _SharedListScreenState extends State<SharedListScreen> {
 
   Future<void> _open(int index) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _SharedReader(list: this, start: index)));
-    if (mounted) setState(() {});
+    // Unread view: what was read in the reader leaves the list now that you are back (like the web).
+    if (mounted) setState(() { if (_unreadOnly) _msgs.removeWhere((m) => !m.unread); });
   }
 
   @override
@@ -207,20 +257,37 @@ class _SharedListScreenState extends State<SharedListScreen> {
               selected: {_unreadOnly},
               onSelectionChanged: (s) {
                 setState(() => _unreadOnly = s.first);
-                _load();
+                _search.text.trim().length > 1 ? _runSearch() : _load();
               },
             ),
           ),
         ],
       ),
       body: Column(children: [
-        if (_loading) const LinearProgressIndicator(minHeight: 2),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: TextField(
+            controller: _search,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _runSearch(),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: 'Search subject, sender, preview…',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              suffixIcon: _search.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () { _search.clear(); _load(); }),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
+        if (_searchInfo.isNotEmpty) Padding(padding: const EdgeInsets.only(left: 16, bottom: 4), child: Align(alignment: Alignment.centerLeft, child: Text(_searchInfo, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)))),
+        if (_loading || _searching) const LinearProgressIndicator(minHeight: 2),
         if (_error.isNotEmpty) MaterialBanner(content: Text(_error), actions: [TextButton(onPressed: _load, child: const Text('Retry'))]),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _load,
-            child: _msgs.isEmpty && !_loading
-                ? ListView(children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_unreadOnly ? 'No unread mail.' : 'No mail.')))])
+            onRefresh: () => _search.text.trim().length > 1 ? _runSearch() : _load(),
+            child: _msgs.isEmpty && !_loading && !_searching
+                ? ListView(children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_searchInfo.isNotEmpty ? 'No matches.' : _unreadOnly ? 'No unread mail.' : 'No mail.')))])
                 : ListView.separated(
                     controller: _scroll,
                     itemCount: _msgs.length,
@@ -298,7 +365,9 @@ class _SharedReaderState extends State<_SharedReader> {
       _note = '';
     });
     try {
-      final r = await widget.list.widget.api.op('body', {...widget.list._where, 'id': m.id});
+      // The next few are fetched while this one is read.
+      widget.list.prefetch(_msgs.skip(i + 1).take(3));
+      final r = await widget.list.bodyFor(m);
       if (!mounted || _m != m) return;
       setState(() {
         _body = MessageBody(str(r['html']), str(r['text']));

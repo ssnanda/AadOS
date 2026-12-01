@@ -50,6 +50,23 @@ class MailApi {
     return MessageBody((r['html'] ?? '').toString(), (r['text'] ?? '').toString());
   }
 
+  /// Real attachments (images shown inside the body are not listed, as in Gmail). Same endpoint as the web viewer.
+  Future<List<Map<String, dynamic>>> attachments(String key) async {
+    final r = await api.get('/emails/attachment', query: {'key': key}, timeout: const Duration(seconds: 45));
+    return r is Map && r['attachments'] is List ? (r['attachments'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList() : [];
+  }
+
+  /// The attachment itself, streamed through AadOS (PDF/PNG/JPEG are served inline for preview).
+  Uri attachmentUri(String key, String id, String name) => api.uri('/emails/attachment', {'key': key, 'id': id, 'name': name});
+  Map<String, String> get authHeaders => {if (api.token != null) 'authorization': 'Bearer ${api.token}'};
+
+  /// Copies the attachment into AadOS Documents on the server. Returns the message to show.
+  Future<String> saveAttachment(String key, String id, String name) async {
+    final r = await api.post('/emails/ai', {'key': key, 'op': 'saveAttachment', 'attachmentId': id, 'filename': name}, timeout: const Duration(seconds: 90));
+    if (r is Map && r['error'] != null) return '${r['error']}';
+    return r is Map && r['duplicate'] == true ? 'Already in Documents.' : 'Saved to Documents.';
+  }
+
   Future<Map<String, dynamic>> _tool(String op, String key, [Map<String, dynamic> extra = const {}, Duration timeout = const Duration(seconds: 45)]) async =>
       await api.post('/emails/tools', {'op': op, 'key': key, ...extra}, timeout: timeout) as Map<String, dynamic>;
 
