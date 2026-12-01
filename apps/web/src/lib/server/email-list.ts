@@ -5,7 +5,8 @@ import { applyToMailbox } from './mail-actions';
 import { keyAllowed, scopeState } from './scope';
 import { database, ensureInboxPipelines, hasDatabase, missingInboxPipelines, readState, updateState, visiblePipelines, type AadOSState } from './aados-store';
 import { getInsights } from './ai/db';
-import { bodyMatches } from './body-index';
+import { bodyMatches, bodyTexts } from './body-index';
+import { parseRentecFailure, type RentecFailure } from '../rentec-failure';
 import { recordUndo } from './mail-undo';
 import { buildRows, folderSummary, queryInbox, type InboxQuery, type InboxRow, type InboxView } from './inbox';
 import { CATEGORIES } from './categories';
@@ -70,9 +71,15 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   // Cached AI insights for the visible rows only (never computed here).
   const insights: Record<string, { summary: string; category: string; confidence: number; needsReply: boolean; paymentDue: string | null }> = {};
   if (hasDatabase()) for (const [k, v] of await getInsights(await database(), result.rows.map((r) => r.key)).catch(() => new Map())) if (v.status === 'done' && v.insight) insights[k] = { summary: v.insight.summary, category: v.insight.category, confidence: v.insight.confidence, needsReply: v.insight.needsReply, paymentDue: v.insight.paymentDue };
+  // Rentec: ACH return vs card failure from each visible email's "Message:" line (index first; new mail read once, read-only).
+  const failures: Record<string, RentecFailure> = {};
+  if (query.view === 'rentec' && !query.q) {
+    const texts = await bodyTexts(state, result.rows.filter((r) => r.achFailure), { fetch: true }).catch(() => new Map<string, string>());
+    for (const [k, t] of texts) { const f = parseRentecFailure(t); if (f) failures[k] = f; }
+  }
   const folderName = query.folder ? (folderSummary(state)[query.account || '']?.find((f) => f.id === query.folder)?.name || query.folder) : '';
   return {
-    folderName, insights, aiAvailable: hasDatabase(),
+    folderName, insights, failures, aiAvailable: hasDatabase(),
     // Why AI replies are unavailable ('' = ready); the Reply menu shows this instead of hiding the options.
     aiBlocked: !aiConfigured(state) ? 'Connect the AJMCP gateway in Settings → AI' : !state.ai.enabled ? 'Turn on AI in Settings → AI' : !state.ai.share.email ? 'Allow Email in Settings → AI' : !hasDatabase() ? 'AI drafts need PostgreSQL storage' : '',
     query, ...result, saved, shop,
