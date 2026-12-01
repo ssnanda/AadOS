@@ -34,6 +34,7 @@ class _Entry {
 /// The order is the starting order; after that, entries move up the more often they are opened on this phone.
 final _entries = <_Entry>[
   _Entry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true),
+  _Entry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
   _Entry('shared', Icons.move_to_inbox_outlined, 'Shared mailboxes', '', (s) => SharedBoxesScreen(api: s.api), permission: 'emails'),
   _Entry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
   _Entry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
@@ -43,6 +44,7 @@ final _entries = <_Entry>[
   _Entry('family', Icons.family_restroom, 'Family', '', (_) => const FamilySettingsScreen(), owner: true),
   _Entry('messages-settings', Icons.settings_outlined, 'Messages settings', 'BlueBubbles server', (_) => const MessagesSettingsScreen(), owner: true),
   _Entry('ai', Icons.auto_awesome_outlined, 'AI', 'AJMCP gateway, triage', (_) => const AiSettingsScreen(), owner: true),
+  _Entry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true),
   _Entry('storage', Icons.inventory_2_outlined, 'Storage', 'Documents bucket', (_) => const StorageSettingsScreen(), owner: true),
 ];
 
