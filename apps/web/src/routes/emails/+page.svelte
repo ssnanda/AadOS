@@ -53,7 +53,7 @@
   const payTab = $derived(data.query.view === 'cashapp' || data.query.view === 'rentec');
   const postedLabel = $derived(data.query.view === 'rentec' ? 'Handled' : 'Posted');
   const canPost = (r: { achFailure: boolean }) => data.query.view === 'cashapp' || (data.query.view === 'rentec' && r.achFailure);
-  const tabs = $derived(TABS.filter(([v]) => (SHOWN.includes(v) || v === data.query.view) && (v !== 'leads' || tabCount(v) > 0) && (v !== 'cashapp' || tabCount(v) > 0 || v === data.query.view)));
+  const tabs = $derived(TABS.filter(([v]) => (SHOWN.includes(v) || v === data.query.view) && (v !== 'leads' || tabCount(v) > 0) && (v !== 'rentec' || tabCount(v) > 0 || v === data.query.view) && (v !== 'cashapp' || tabCount(v) > 0 || v === data.query.view)));
   // Keeps every active filter when switching view/page, so "back" always lands on the same list.
   // Live search: navigate 1 s after typing stops; Escape clears and reloads. The box keeps its own text so a
   // finishing navigation never overwrites what is still being typed.

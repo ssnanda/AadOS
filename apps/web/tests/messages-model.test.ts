@@ -23,6 +23,9 @@ test('messages, unread and previews', () => {
   assert.equal(m.sender, '+19803068308'); assert.equal(m.attachments[0].name, 'IMG.jpg');
   const chat = { guid: 'g2', title: 't', participants: [], group: false, last: m, sms: false, filtered: false };
   assert.equal(isUnread(chat, {}), true); assert.equal(isUnread(chat, { g2: 3000 }), false);
+  // The conversation flag is authoritative when BlueBubbles supplies it; the last message's dateRead is only a fallback.
+  assert.equal(isUnread(toChat({ guid: 'g2', hasUnreadMessage: false, participants: [], lastMessage: { guid: 'm2', text: 'x', dateCreated: 2000, handle: { address: 'a' } } }, new Map()), {}), false);
+  assert.equal(isUnread(toChat({ guid: 'g2', hasUnreadMessage: true, participants: [], lastMessage: { guid: 'm2', text: 'x', dateCreated: 2000, dateRead: 2500, handle: { address: 'a' } } }, new Map()), {}), true);
   // Already read on the phone/Mac (dateRead) → not unread here either.
   assert.equal(isUnread({ ...chat, last: toMessage({ guid: 'm2', text: 'x', dateCreated: 2000, dateRead: 2500, handle: { address: 'a' } }, 'g2') }, {}), false);
   assert.equal(toChat({ guid: 'SMS;-;+17325551234', participants: [{ address: '+17325551234' }] }, new Map()).sms, true);
