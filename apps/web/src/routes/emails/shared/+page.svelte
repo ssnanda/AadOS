@@ -3,6 +3,7 @@
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import AppShell from '$lib/components/AppShell.svelte';
+  import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import type { PageData } from './$types';
@@ -16,6 +17,7 @@
   let open = $state<Msg | null>(null), body = $state<{ html: string; text: string; note: string } | null>(null);
   let asanaFor = $state<{ name: string; notes: string; day: string } | null>(null);
   let compose = $state<{ to: string; subject: string; text: string } | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
+  let q = $state(''), searchInfo = $state('');
   let visibleMsgs = $derived(msgs);
   let openIndex = $derived(open ? visibleMsgs.findIndex((m) => m.id === open?.id) : -1);
 
@@ -34,20 +36,28 @@
     if (!sel) { const want = accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => (!data.box || x.address === data.box) && (!data.account || x.accountId === data.account)); if (want) choose(want.accountId, want); }
   }
   async function choose(accountId: string, box: Box) {
-    sel = { accountId, address: box.address, name: box.name }; open = null; body = null; moreOpen = false;
+    sel = { accountId, address: box.address, name: box.name }; q = ''; searchInfo = ''; open = null; body = null; moreOpen = false;
     const u = new URL(page.url); u.searchParams.set('account', accountId); u.searchParams.set('box', box.address); replaceState(u, {});
     await loadList();
   }
   async function loadList(more = false) {
     if (!sel) return;
     loading = true; notice = '';
+    const term = q.trim();
+    // Zoho has no shared-mailbox search API: the server scans the newest messages of this view and filters them.
+    if (term.length > 1 && !more) {
+      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = r.messages; next = null; searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
+      catch (e) { notice = (e as Error).message; } finally { loading = false; }
+      return;
+    }
+    searchInfo = '';
     try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = more ? [...msgs, ...r.messages] : r.messages; next = r.next; }
     catch (e) { notice = (e as Error).message; } finally { loading = false; }
   }
   async function show(m: Msg) {
     open = m; body = null;
     if (m.unread) void markPreviewRead(m);
-    try { body = await api('body', { accountId: sel!.accountId, id: m.id }); } catch (e) { body = { html: '', text: m.summary, note: (e as Error).message }; }
+    try { body = await api('body', { accountId: sel!.accountId, address: sel!.address, id: m.id }); } catch (e) { body = { html: '', text: m.summary, note: (e as Error).message }; }
   }
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   async function move(offset: number) { const m = visibleMsgs[openIndex + offset]; if (m) await show(m); }
@@ -107,11 +117,12 @@
     <section class="list">
       {#if sel}<header><strong>{sel.name}</strong><small>{sel.address}</small><span class="sp"></span>
         <div class="seg"><button class:on={unreadOnly} onclick={() => { unreadOnly = true; loadList(); }}>Unread</button><button class:on={!unreadOnly} onclick={() => { unreadOnly = false; loadList(); }}>All</button></div></header>
+        <form class="search" onsubmit={(e) => { e.preventDefault(); open = null; body = null; loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search this shared mailbox" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? "Searching…" : "Search"}</button>{#if searchInfo}<small>{searchInfo}</small>{/if}</form>
         {#if loading && !msgs.length}<p class="muted pad">Loading…</p>{/if}
         <ul>{#each visibleMsgs as m (m.id)}<li class:unread={m.unread} class:on={open?.id === m.id}>
-          <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => setRead(m, m.unread)}>{m.unread ? '✉' : '📭'}</button><button class="ic" title="Move to Trash" onclick={() => trash(m)}>🗑</button>
+          <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => setRead(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
           <button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b><time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
-        </li>{:else}{#if !loading}<li class="muted pad">{unreadOnly ? 'No unread mail.' : 'No messages.'}</li>{/if}{/each}</ul>
+        </li>{:else}{#if !loading}<li class="muted pad">{searchInfo ? 'No matches.' : unreadOnly ? 'No unread mail.' : 'No messages.'}</li>{/if}{/each}</ul>
         {#if next !== null}<button class="more" onclick={() => loadList(true)} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
       {:else}<p class="muted pad">Pick a shared mailbox.</p>{/if}
     </section>
@@ -137,11 +148,11 @@
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:10px;gap:8px}.boxes h2{margin:0;font-size:14px}.acct{display:grid;gap:3px}.acct small{color:#8a95a8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:7px 9px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
-  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}
+  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.search{display:flex;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}.search small{color:#8a95a8;white-space:nowrap}
   .seg{display:flex}.seg button{border-radius:0;padding:5px 10px}.seg button:first-child{border-radius:7px 0 0 7px}.seg button:last-child{border-radius:0 7px 7px 0;border-left:0}.seg .on{background:#3157de;border-color:#3157de;color:#fff}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
-  ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:30px 30px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
-  .ic{border:0;background:none;font-size:18px;padding:2px;opacity:.85}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
+  ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
+  .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0;color:#53607a;opacity:.85}.ic:hover{opacity:1;background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .r1{display:flex;justify-content:space-between;gap:6px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .more{margin:10px auto}.pad{padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}

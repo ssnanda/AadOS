@@ -1,10 +1,10 @@
 import { json } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
-import { setSharedRead, sharedBody, sharedBoxes, sharedMessages, trashShared } from '$lib/server/zoho-shared';
+import { searchShared, setSharedRead, sharedBody, sharedBoxes, sharedMessages, trashShared } from '$lib/server/zoho-shared';
 import { sendZoho } from '$lib/server/zoho';
 
-// Zoho shared mailboxes: list boxes, list messages, read a body, mark read/unread, move to Trash. Live from Zoho.
+// Zoho shared mailboxes: list boxes, list/search messages, read a body, mark read/unread, move to Trash. Live from Zoho.
 const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
 
 export const POST = async ({ request, locals }) => {
@@ -29,6 +29,7 @@ export const POST = async ({ request, locals }) => {
         return json({ accounts: out });
       }
       case 'list': return json(await withAccount(accountId, (st, a) => sharedMessages(st, a, address, b.unreadOnly === true, Number(b.start) || 0, Math.min(200, Math.max(1, Number(b.limit) || 50)))));
+      case 'search': { const q = s(b.q, 200).trim(); if (q.length < 2) throw new Error('Type at least 2 characters.'); return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, q, b.unreadOnly === true))); }
       case 'body': return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id)));
       case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); return json({ ok: true });
       case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); return json({ ok: true });

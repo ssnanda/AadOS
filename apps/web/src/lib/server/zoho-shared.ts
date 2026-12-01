@@ -71,6 +71,23 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
   return { messages, next: items.length === limit ? start + limit : null };
 }
 
+/** Zoho has no search API for shared mailboxes (v1 /messages/search covers only the login's own mailbox, and
+ *  /v2/sharedmailbox/{box}/messages/{view} takes no query). So: page through the view 200 at a time, newest first,
+ *  and keep messages whose subject, sender, recipients or summary contain every word. Capped at `scan` messages. */
+export async function searchShared(state: AadOSState, account: MailAccount, address: string, query: string, unreadOnly: boolean, scan = 2000): Promise<{ messages: SharedMessage[]; scanned: number; complete: boolean }> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits: SharedMessage[] = [];
+  let start = 0, scanned = 0, complete = false;
+  while (scanned < scan) {
+    const page = await sharedMessages(state, account, address, unreadOnly, start, 200);
+    scanned += page.messages.length;
+    for (const m of page.messages) { const hay = `${m.subject} ${m.from} ${m.to} ${m.summary}`.toLowerCase(); if (words.every((w) => hay.includes(w))) hits.push(m); }
+    if (page.next === null) { complete = true; break; }
+    start = page.next;
+  }
+  return { messages: hits, scanned, complete };
+}
+
 const isHtml = (s: string) => /<[a-z][\s\S]*>/i.test(s);
 const asBody = (raw: string) => (isHtml(raw) ? { html: raw, text: '', note: '' } : { html: '', text: raw, note: '' });
 const normSubject = (s: string) => entities(s).toLowerCase().replace(/^\s*((re|fwd?|aw|wg)\s*:\s*)+/i, '').replace(/\s+/g, ' ').trim();
@@ -124,6 +141,8 @@ async function bodyFromOwnCopy(state: AadOSState, account: MailAccount, m: Share
 
 /** Full body for a shared-mailbox message: v2 detail first, then the member's own delivered copy, else the summary. */
 export async function sharedBody(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ html: string; text: string; note: string }> {
+  // An empty address builds /v2/sharedmailbox//messages/{id}, which Zoho answers with a bare 404.
+  if (!address) return { html: '', text: '', note: 'Shared mailbox address missing; reopen the mailbox.' };
   const m = msgCache().get(`${account.id}|${id}`);
   if (!m) return { html: '', text: '', note: 'Reload the list and open the message again.' };
   const reasons: string[] = [];

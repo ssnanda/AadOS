@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import { enhance } from '$app/forms';
   import { goto, invalidateAll } from '$app/navigation';
   import RuleBuilder from '$lib/components/RuleBuilder.svelte';
@@ -323,7 +324,7 @@
   <ul class="list">{#each rows as r (r.key)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <li class:unread={r.unread} class:selected={selected.includes(r.key)} class:active={viewing?.key === r.key} onclick={(e) => { if (!(e.target as HTMLElement).closest('input,button,a,select,label,form')) openViewing(r); }}>
-      <div class="email-line"><button type="button" class="ic" title={r.unread ? 'Mark read' : 'Mark unread'} aria-label={r.unread ? 'Mark read' : 'Mark unread'} onclick={() => act(r.unread ? 'mark-read' : 'mark-unread', [r.key])}>{r.unread ? '✉' : '📭'}</button><button type="button" class="ic" title="Move to Trash" aria-label="Delete" onclick={() => act('delete', [r.key])}>🗑</button><input class="pick" type="checkbox" checked={selected.includes(r.key)} aria-label={`Select ${r.subject || 'email'}`} onchange={(e) => toggle(r.key, e.currentTarget.checked)}>
+      <div class="email-line"><button type="button" class="ic" title={r.unread ? 'Mark read' : 'Mark unread'} aria-label={r.unread ? 'Mark read' : 'Mark unread'} onclick={() => act(r.unread ? 'mark-read' : 'mark-unread', [r.key])}><MailRowIcon kind={r.unread ? 'unread' : 'read'} /></button><button type="button" class="ic" title="Move to Trash" aria-label="Delete" onclick={() => act('delete', [r.key])}><MailRowIcon kind="trash" /></button><input class="pick" type="checkbox" checked={selected.includes(r.key)} aria-label={`Select ${r.subject || 'email'}`} onchange={(e) => toggle(r.key, e.currentTarget.checked)}>
       <button type="button" class="row" onclick={() => openViewing(r)}>
         <span class="from">{#if r.importance === 'high'}<b class="star" title="Important">★</b>{/if}{name(r.sender)}</span>
         <span class="subj"><strong>{r.subject || '(no subject)'}</strong><em>{r.summary}</em></span>
@@ -393,7 +394,7 @@
   .resbulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer;justify-self:start}
   .resbulk ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:240px;overflow:auto}.resbulk li{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr) minmax(0,.6fr) minmax(0,1.4fr);gap:8px;padding:3px 0;border:0}.resbulk li span,.resbulk li em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resbulk li em{color:#8a95a8}.resbulk li.hd{color:#8a95a8;font-weight:700;font-size:11px;text-transform:uppercase}.resbulk li.hd em{font-style:normal}.resbulk li .cc{color:#53607a}
   .resbulk li.ready b{color:#3157de}.resbulk li.sent b{color:#0f7f74}.resbulk li.skipped b{color:#8a95a8}.resbulk li.failed b,.resbulk .err{color:#a5414d}.resbulk .err,.resbulk .muted{margin:0}.resbulk .muted{color:#8a95a8}
-  li{padding:10px 14px;border-top:1px solid #eef0f5}li:first-child{border-top:0}li.unread{background:#fbfcff}li.selected{background:#f3f6ff}.email-line{display:grid;grid-template-columns:32px 32px 24px minmax(0,1fr);gap:6px;align-items:center}.ic{border:0;background:none;padding:3px;border-radius:6px;cursor:pointer;font-size:21px;line-height:1;color:#53607a;opacity:.85}.ic:hover{opacity:1;background:#eef1f8}.pick{width:20px;height:20px;margin:0;accent-color:#3157de;cursor:pointer}
+  li{padding:10px 14px;border-top:1px solid #eef0f5}li:first-child{border-top:0}li.unread{background:#fbfcff}li.selected{background:#f3f6ff}.email-line{display:grid;grid-template-columns:44px 44px 24px minmax(0,1fr);gap:6px;align-items:center}.ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0;color:#53607a;opacity:.85}.ic:hover{opacity:1;background:#eef1f8}.pick{width:20px;height:20px;margin:0;accent-color:#3157de;cursor:pointer}
   .row{display:grid;grid-template-columns:200px minmax(0,1fr) 70px;gap:14px;align-items:baseline;width:100%;border:0;background:none;text-align:left;padding:0;cursor:pointer;font:inherit;color:#29344c}
   .from{font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}li.unread .from,li.unread .subj strong{font-weight:800}.star{color:#e0a21b;margin-right:4px}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;line-height:1.35}.subj strong{font-weight:650}.subj em{font-style:normal;color:#7d899f;margin-left:8px;font-size:14px}time{font-size:13px;color:#7d899f;text-align:right}
