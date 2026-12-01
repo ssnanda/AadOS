@@ -104,6 +104,9 @@ test('payment tabs use local handled/posted state and recognize legacy Cash App 
   assert.equal(cash.counts.cashapp, 3);
   assert.deepEqual(cash.rows.map((r) => r.messageId), ['cash-open', 'cash-received', 'zelle-in']);
   assert.deepEqual(queryInbox(rows, { view: 'cashapp', read: 'all' }).rows.map((r) => r.messageId), ['cash-open', 'cash-received', 'zelle-in', 'zelle-posted']);
+  // Searching on P2P stays in P2P: unposted by default, posted added with read=all, everything else excluded.
+  assert.deepEqual(queryInbox(rows, { view: 'cashapp', q: 'zelle' }).rows.map((r) => r.messageId), ['zelle-in']);
+  assert.deepEqual(queryInbox(rows, { view: 'cashapp', q: 'zelle', read: 'all' }).rows.map((r) => r.messageId), ['zelle-in', 'zelle-posted']);
 });
 
 import { extractDue } from '../src/lib/server/dates.ts';

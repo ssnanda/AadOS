@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import RuleBuilder from '$lib/components/RuleBuilder.svelte';
   import { onMount, untrack } from 'svelte';
   import AppShell from '$lib/components/AppShell.svelte';
@@ -55,6 +55,19 @@
   const canPost = (r: { achFailure: boolean }) => data.query.view === 'cashapp' || (data.query.view === 'rentec' && r.achFailure);
   const tabs = $derived(TABS.filter(([v]) => (SHOWN.includes(v) || v === data.query.view) && (v !== 'leads' || tabCount(v) > 0)));
   // Keeps every active filter when switching view/page, so "back" always lands on the same list.
+  // Live search: navigate 1 s after typing stops; Escape clears and reloads. The box keeps its own text so a
+  // finishing navigation never overwrites what is still being typed.
+  let qText = $state('');
+  let qInput: HTMLInputElement | undefined = $state();
+  let qTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => { const q = data.query.q || ''; if (untrack(() => document.activeElement !== qInput || !qTimer)) qText = q; });
+  const runSearch = async (q: string) => { clearTimeout(qTimer); qTimer = undefined; if (q.trim() === (data.query.q || '')) return; await goto(href({ q: q.trim() }), { keepFocus: true, noScroll: true, replaceState: true }); };
+  const onSearchInput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => runSearch(qText), 1000); };
+  const onSearchKey = async (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); clearTimeout(qTimer); qTimer = undefined; qText = '';
+    if (data.query.q) await goto(href({ q: '' }), { keepFocus: true, noScroll: true, replaceState: true }); else await invalidateAll();
+  };
   const href = (over: Record<string, string | number>) => {
     const q = new URLSearchParams();
     const merged: Record<string, string | number | undefined> = { ...data.query, page: 1, ...over };
@@ -62,7 +75,8 @@
     const s = q.toString();
     return s ? `?${s}` : '?';
   };
-  const viewHref = (view: string) => href(view === 'all' ? { view } : { view, sender: '', from: '', to: '', read: '', category: '', thread: '', ...(['leads', 'scans', 'rentec', 'cashapp'].includes(view) ? { folder: '' } : {}) });
+  // Switching tabs starts a fresh, unsearched list (the P2P "All mail" link keeps the search on purpose).
+  const viewHref = (view: string) => href(view === 'all' ? { view, q: '' } : { view, q: '', sender: '', from: '', to: '', read: '', category: '', thread: '', ...(['leads', 'scans', 'rentec', 'cashapp'].includes(view) ? { folder: '' } : {}) });
   const unreadHref = (over: Record<string, string>) => href({ view: 'unread', sender: '', from: '', to: '', read: '', category: '', thread: '', ...over });
   const hasFilters = $derived(Boolean(data.query.account || data.query.provider || data.query.sender || data.query.from || data.query.to || data.query.read || data.query.category || data.query.pipeline || data.query.thread || data.query.q));
   const ago = (iso: string) => { const d = new Date(iso); return Date.now() - d.getTime() < 86_400_000 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
@@ -267,7 +281,7 @@
   {#if form && 'error' in form && form.error}<div class="alert">{form.error}</div>{/if}
   {#if notice}<div class="alert">{notice}{#if /read-only access/.test(notice)} <a href="/settings/emails">Open Settings</a>{/if} <button class="link" onclick={() => notice = ''}>Dismiss</button></div>{/if}
 
-  <form class="find" method="GET"><span>⌕</span><input type="search" name="q" value={data.query.q} placeholder="Search all accounts…" aria-label="Search all accounts">
+  <form class="find" method="GET" onsubmit={(e) => { e.preventDefault(); runSearch(qText); }}><span>⌕</span><input type="search" name="q" bind:this={qInput} bind:value={qText} oninput={onSearchInput} onkeydown={onSearchKey} placeholder="Search all accounts…" aria-label="Search all accounts">
     {#each Object.entries({ view: data.query.view === 'unread' ? '' : data.query.view, account: data.query.account, category: data.query.category, read: data.query.read, sender: data.query.sender, from: data.query.from, to: data.query.to, pipeline: data.query.pipeline, thread: data.query.thread, folder: data.query.folder }) as [k, v] (k)}{#if v}<input type="hidden" name={k} value={v}>{/if}{/each}
     {#if data.query.view === 'all'}<button type="button" class="link" onclick={() => showFilters = !showFilters}>Filters{hasFilters ? ' •' : ''}</button>{/if}</form>
   {#if data.query.view === 'all' && showFilters}
@@ -284,14 +298,14 @@
 
   {#if data.query.account}{@const acc = data.accounts.find((a) => a.id === data.query.account)}<div class="scopebar"><span class="provider {acc?.provider}">{acc?.provider === 'gmail' ? 'G' : 'Z'}</span><strong>{acc?.email || data.query.account}</strong>{#if data.query.folder}<span class="fold">› {data.folderName}</span><a href={href({ folder: '' })}>✕ Folder</a>{/if}<a href={href({ account: '', folder: '' })} aria-label="Show all inboxes">✕ All inboxes</a></div>{/if}
 
-  <nav class="tabs" aria-label="Message status">{#each tabs as [v, label, hint] (v)}<a class:on={data.query.view === v} class:secondary={v === 'all'} title={hint} href={viewHref(v)}>{label}{#if v !== 'recent'}<i>{tabCount(v)}</i>{/if}</a>{/each}</nav>
+  <nav class="tabs" aria-label="Message status">{#each tabs as [v, label, hint] (v)}<a class:on={data.query.view === v} class:secondary={v === 'all'} title={hint} href={viewHref(v)} onclick={() => { clearTimeout(qTimer); qTimer = undefined; qText = ''; }}>{label}{#if v !== 'recent'}<i>{tabCount(v)}</i>{/if}</a>{/each}</nav>
   {#if data.query.view === 'all'}<details class="categories" open={Boolean(data.query.category)}><summary>Categories{data.query.category ? ` · ${data.query.category}` : ''}</summary><div class="chips">{#each data.categories.filter((c) => data.counts.categories[c]) as c (c)}<a class="chip" class:on={data.query.category === c} href={href({ category: data.query.category === c ? '' : c })}>{c}<i>{data.counts.categories[c]}</i></a>{/each}</div></details>{/if}
 
   <div class="split">
   <section class="listcol">
   {#if data.query.view === 'rentec' && !data.query.q}<nav class="seg" aria-label="Failed payments shown"><a class:on={data.query.read !== 'all'} href={href({ read: '' })}>Not handled</a><a class:on={data.query.read === 'all'} href={href({ read: 'all' })}>All failed payments</a></nav>{/if}
-  {#if data.query.view === 'cashapp' && !data.query.q}<nav class="seg" aria-label="Payments shown"><a class:on={data.query.read !== 'all'} href={href({ read: '' })}>Not posted</a><a class:on={data.query.read === 'all'} href={href({ read: 'all' })}>All payments</a></nav>{/if}
-  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong><div class="bulk-actions"><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if payTab}<button disabled={acting} onclick={() => act('posted')}>Mark {postedLabel.toLowerCase()}</button>{:else}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button>{#if data.query.view === 'leads'}<button class="primary" disabled={acting || !!resBulk} onclick={() => previewResidential()}>🏠 Reply with Residential</button>{#if ajops.configured}<button class="primary" disabled={acting || !!resBulk} onclick={() => previewResidential([...selected], 'all')} title="Add to AJOps, send the residential reply, then move the email to Trash">⚡ AJOps + Reply + Delete</button>{/if}{#if ajops.configured}<button disabled={acting || addingAjops} onclick={() => addAjops([...selected])}>{addingAjops ? 'Adding…' : '→ Add to AJOps'}</button>{:else}<a class="setup" href="/settings/ajops">Connect AJOps</a>{/if}{/if}</div>{/if}</div>{/if}
+  {#if data.query.view === 'cashapp'}<nav class="seg" aria-label="Payments shown"><a class:on={data.query.read !== 'all'} href={href({ read: '' })}>Not posted</a><a class:on={data.query.read === 'all'} href={href({ read: 'all' })}>All payments</a>{#if data.query.q}<a href={href({ view: 'all', read: '' })}>All mail</a>{/if}</nav>{/if}
+  {#if rows.length}<div class="bulk"><label><input type="checkbox" checked={allShown} onchange={(e) => toggleAll(e.currentTarget.checked)}> Select all shown</label>{#if selected.length}<strong>{selected.length} selected</strong>{#if payTab}<button class="post-main" disabled={acting} onclick={() => act('posted')}>✓ Mark {postedLabel.toLowerCase()}</button>{/if}<div class="bulk-actions" class:end={payTab}><button class="danger" disabled={acting} onclick={() => act('delete')}>Delete</button><button disabled={acting} onclick={() => act('mark-read')}>Mark read</button><button disabled={acting} onclick={() => act('mark-unread')}>Mark unread</button>{#if !payTab}<button disabled={acting} onclick={() => act('importance-high')}>★ Important</button>{/if}<button disabled={acting} onclick={() => (ruleKeys = [...selected])} title="A rule from what the selected emails have in common, with a dry run">☰ Create rule</button>{#if data.query.view === 'leads'}<button class="primary" disabled={acting || !!resBulk} onclick={() => previewResidential()}>🏠 Reply with Residential</button>{#if ajops.configured}<button class="primary" disabled={acting || !!resBulk} onclick={() => previewResidential([...selected], 'all')} title="Add to AJOps, send the residential reply, then move the email to Trash">⚡ AJOps + Reply + Delete</button>{/if}{#if ajops.configured}<button disabled={acting || addingAjops} onclick={() => addAjops([...selected])}>{addingAjops ? 'Adding…' : '→ Add to AJOps'}</button>{:else}<a class="setup" href="/settings/ajops">Connect AJOps</a>{/if}{/if}</div>{/if}</div>{/if}
   {#if resBulk}<div class="resbulk">
     <div class="rb-head"><strong>{resBulk.mode === 'all' ? '⚡ AJOps + Reply + Delete' : 'Reply with Residential'}</strong>{#if resBulk.template}<small>{resBulk.template} · from {resBulk.from}</small>{/if}<span class="sp"></span>{#if resBulk.phase !== 'sending'}<button onclick={() => (resBulk = null)}>{resBulk.phase === 'done' ? 'Close' : 'Cancel'}</button>{/if}</div>
     {#if resBulk.phase === 'loading'}<p class="muted">Checking…</p>{/if}
@@ -365,7 +379,7 @@
   .tabs i,.chip i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:1px 7px}.tabs a.on i,.chip.on i{background:#ffffff33;color:#fff}
   .categories{margin-bottom:14px}.categories summary{cursor:pointer;color:#53607a;font-size:12px;font-weight:700}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.chip{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e4e9f2;border-radius:99px;padding:4px 10px;font-size:12px;font-weight:700;color:#43516c;text-decoration:none}.chip.on{background:#3157de;border-color:#3157de;color:#fff}
   .seg{display:inline-flex;margin-bottom:7px;border:1px solid #d9dfeb;border-radius:8px;overflow:hidden;font-size:12px;font-weight:700}.seg a{padding:5px 11px;color:#43516c;text-decoration:none;background:#fff}.seg a+a{border-left:1px solid #d9dfeb}.seg a.on{background:#3157de;color:#fff}
-  .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:7px;font-weight:700}.bulk strong{color:#3157de}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}
+  .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:7px;font-weight:700}.bulk strong{color:#3157de}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}.bulk-actions.end{margin-left:auto}.bulk button.post-main{margin-left:8px;padding:8px 18px;font-size:13px;background:#1f7a3a;border-color:#1f7a3a;color:#fff}.bulk button.post-main:hover{background:#17612d;color:#fff}
   .list{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
   .bulk+.list{border-top:0;border-radius:0 0 12px 12px}
   .lead{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:3px 0 0 96px;font-size:12px;color:#43516c}.lead a{color:#3157de;font-weight:700;text-decoration:none}.lead a:hover{text-decoration:underline}.lead .muted{color:#8a95a8}.lead .scam{background:#fff0f1;color:#a5414d;border:1px solid #f1c4ca;border-radius:6px;padding:1px 7px;font-weight:700;font-size:11px}.lead .link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-size:12px}.lead .ajops{border:1px solid #d9dfeb;background:#fff;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer;text-decoration:none}.lead .ajops.in{border-color:#bfe3cf;background:#e9f7ef;color:#1e7a47;cursor:default}.lead a.ajops.in{cursor:pointer}.bulk .setup{font-size:11px;font-weight:700;color:#3157de;text-decoration:none;align-self:center}

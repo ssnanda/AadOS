@@ -277,7 +277,9 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   const searching = terms.length > 0;
   const textMatch = (r: InboxRow) => matchesText(r, terms) || Boolean(bodyHits?.has(`${r.accountId}\u0000${r.messageId}`));
   const pool = searching || PROPERTY_VIEWS.includes(view) ? accountRows : scoped;
-  let filtered = pool.filter((r) => searching ? textMatch(r) : (
+  // Exception: a search on the P2P tab stays inside P2P (unposted first; read=all adds posted). "All mail" widens it.
+  const p2pSearch = searching && view === 'cashapp';
+  let filtered = pool.filter((r) => p2pSearch ? textMatch(r) && inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted) : searching ? textMatch(r) : (
     (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
@@ -294,7 +296,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
   // Payment tabs hide resolved rows unless read=all; then unresolved first (newest first within each group).
-  if ((view === 'rentec' || view === 'cashapp') && !searching) { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
+  if ((view === 'rentec' && !searching) || view === 'cashapp') { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
   // Saved coupons: soonest expiry first.
   if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.
