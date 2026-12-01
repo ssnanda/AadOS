@@ -21,17 +21,24 @@
   $effect(() => { const d = data; untrack(() => { templates = d.templates; groups = d.groups; if (d.connected) { chats = d.chats; unread = d.unread; spamSet = new Set((d as { spam?: string[] }).spam ?? []); doneSet = new Set((d as { spamDone?: string[] }).spamDone ?? []); } }); });
 
   // Rows: a sender group ("Notifications Atrium") collapses its conversations into one row; others are one row each.
-  type Row = Chat & { members: string[]; groupId?: string };
+  type Row = Chat & { members: string[]; groupId?: string; contactMerged?: boolean };
   const groupByAddr = $derived(new Map(groups.flatMap((g) => g.addresses.map((a) => [a, g] as const))));
   const groupFor = (c: Chat) => (!c.group && c.participants.length === 1 ? groupByAddr.get(addressKey(c.participants[0])) : undefined);
   const rows = $derived.by(() => {
     const out: Row[] = [], byGroup = new Map<string, Row>();
     for (const c of chats) {
       const g = groupFor(c);
-      if (!g) { out.push({ ...c, members: [c.guid] }); continue; }
-      const r = byGroup.get(g.id);
-      if (r) { r.members.push(c.guid); r.participants = [...r.participants, ...c.participants]; if ((c.last?.at || 0) > (r.last?.at || 0)) r.last = c.last; }
-      else { const nr: Row = { ...c, guid: `group:${g.id}`, title: g.name, participants: [...c.participants], members: [c.guid], groupId: g.id }; byGroup.set(g.id, nr); out.push(nr); }
+      const contact = !g && !c.group && c.participants.length === 1 ? data.people[addressKey(c.participants[0])] || '' : '';
+      const bucket = g ? `group:${g.id}` : contact ? `contact:${contact.toLocaleLowerCase()}` : '';
+      if (!bucket) { out.push({ ...c, members: [c.guid] }); continue; }
+      const r = byGroup.get(bucket);
+      if (r) {
+        r.members.push(c.guid); r.participants = [...new Set([...r.participants, ...c.participants])];
+        if ((c.last?.at || 0) > (r.last?.at || 0)) { r.last = c.last; r.sms = c.sms; }
+      } else {
+        const nr: Row = { ...c, guid: bucket, title: g?.name || contact, participants: [...c.participants], members: [c.guid], ...(g ? { groupId: g.id } : { contactMerged: true }) };
+        byGroup.set(bucket, nr); out.push(nr);
+      }
     }
     return out.sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
   });
@@ -105,8 +112,9 @@
   let smsPick = $state<Record<string, boolean>>({});
   let retrying = $state('');
   const lastMine = $derived([...messages].reverse().find((m) => m.fromMe));
-  const oneToOne = $derived(Boolean(open && !open.group && open.participants.length === 1));
-  const asSms = $derived(oneToOne && open ? (smsPick[open.guid] ?? (open.sms || Boolean(lastMine?.error) || /^(SMS|RCS)$/i.test(lastMine?.service || ''))) : false);
+  const primaryChat = $derived(chats.find((c) => c.guid === primary(open)));
+  const oneToOne = $derived(Boolean(primaryChat && !primaryChat.group && primaryChat.participants.length === 1));
+  const asSms = $derived(oneToOne && open ? (smsPick[open.guid] ?? (primaryChat?.sms || Boolean(lastMine?.error) || /^(SMS|RCS)$/i.test(lastMine?.service || ''))) : false);
   /** For an ungrouped open conversation: the group it probably belongs to (same brand), or a new one to create. */
   const openHint = $derived.by(() => { if (!open || open.groupId || open.group) return null; const b = brandOf(open.last?.text || ''); if (!b) return null; const g = groups.find((x) => brandKey(x.name) === brandKey(b)); return { name: g?.name || `Notifications ${b}`, id: g?.id || '' }; });
   const shown = $derived(rows.filter((c) => rowFolder(c) === (cat || 'messages') && (!unreadOnly || rowUnread(c)) && (!filter || c.title.toLowerCase().includes(filter.toLowerCase()) || preview(c.last).toLowerCase().includes(filter.toLowerCase()))));
@@ -134,7 +142,7 @@
     const temp: Message = { guid: `temp-${Date.now()}`, chatGuid: target, text, fromMe: true, sender: '', at: Date.now(), attachments: [], error: false, read: true };
     messages = [...messages, temp]; draft = ''; await toBottom();
     // SMS threads (one person) are sent explicitly as SMS.
-    const smsTo = asSms && open ? open.participants[0] : '';
+    const smsTo = asSms ? primaryChat?.participants[0] || '' : '';
     // For a spam reply that reports to 7726, the server forwards their latest text there too.
     const reportText = [...messages].reverse().find((m) => !m.fromMe && m.text.trim())?.text || '';
     try { const r = await api('send', { chatGuid: target, text, sms: Boolean(smsTo), address: smsTo, addresses: open?.group ? [] : open?.participants || [], reportText });
@@ -144,7 +152,7 @@
   }
   /** Resend a failed message as SMS (e.g. iMessage could not deliver to a non-iPhone number). */
   async function retrySms(m: Message) {
-    const to = oneToOne && open ? open.participants[0] : '';
+    const to = oneToOne ? primaryChat?.participants[0] || '' : '';
     if (!to || !open) { notice = 'Retry as SMS works for one-to-one conversations.'; return; }
     if (retrying) return;
     retrying = m.guid; notice = 'Sending as SMS…';
@@ -214,7 +222,7 @@
     {#each FOLDERS as f (f.id)}{@const n = folderStats[f.id]}<button class="tilebtn" class:spam={f.id === 'spam' || f.id === 'reports'} class:on={(cat || 'messages') === f.id} class:zero={!n.total} onclick={() => { cat = f.id; openGuid = ''; }} title={f.title}><span>{f.icon}</span><b>{f.id === 'messages' || f.id === 'unknown' ? n.unread : n.total}</b><small>{f.label}{f.id === 'messages' || f.id === 'unknown' ? ` · unread of ${n.total}` : n.unread ? ` · ${n.unread} unread` : ''}</small></button>{/each}
 
   </div>
-  <div class="showall"><label><input type="checkbox" bind:checked={unreadOnly}> Unread only</label><label><input type="checkbox" checked={data.showAll} onchange={(e) => goto(e.currentTarget.checked ? '?all=1' : '?', { keepFocus: true, noScroll: true })}> Older history <small>(loads up to 2000 conversations)</small></label>
+  <div class="showall"><label><input type="checkbox" bind:checked={unreadOnly}> Unread only</label><label><input type="checkbox" checked={data.showAll} onchange={(e) => goto(e.currentTarget.checked ? '?all=1' : '?', { keepFocus: true, noScroll: true })}> Older history <small>(loads up to 10,000 conversations)</small></label>
     <button class="link" onclick={() => (similarOpen = !similarOpen)}>🔎 Find similar senders{similar.length ? ` (${similar.length})` : ''}</button></div>
   {#if similarOpen}<div class="similar">{#each similar as sg (sg.name)}<div class="srow"><b>{sg.name}</b><small>{sg.guids.length} conversation{sg.guids.length === 1 ? '' : 's'}: {sg.guids.map((g) => chats.find((c) => c.guid === g)?.title).join(', ')}</small><span class="sp"></span><button class="primary small" onclick={() => addToGroup(sg.name, sg.addresses, sg.groupId || '')}>{sg.groupId ? `Add to ${sg.name}` : 'Create contact'}</button></div>{:else}<p class="muted">No similar senders found{data.showAll ? '' : ' — tick Show all to search older conversations'}.</p>{/each}</div>{/if}
   <div class="statusbar">{#if data.purged}<span>Local data purged</span>{:else}<span class:on={live}>{live ? '● Live' : '○ Reconnecting…'}</span><span>Updated {new Date(data.loadedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span><button class="link" onclick={refreshNow} disabled={refreshing || purging || resyncing}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>{/if}{#if data.owner}<button class="link danger" onclick={purgeLocal} disabled={purging || refreshing || resyncing || data.purged}>{purging ? 'Purging…' : '⌫ Purge local'}</button><button class="link" onclick={resync} disabled={resyncing || purging || refreshing}>{resyncing ? 'Resyncing…' : '↻ Resync'}</button>{/if}

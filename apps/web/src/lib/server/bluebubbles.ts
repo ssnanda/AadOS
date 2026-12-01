@@ -46,17 +46,28 @@ export async function contactNames(_c?: BBConn): Promise<Map<string, string>> { 
 // (spam and unknown senders fill it). Load enough conversations to sort locally; cached briefly so the dashboard and the
 // Messages page share one fetch.
 declare global { var __aadosBBChats: { at: number; key: string; value: { chats: Chat[]; names: Map<string, string>; sources: { google: number } } } | undefined; }
-export async function chatsWithNames(c: BBConn, limit = 1000): Promise<{ chats: Chat[]; names: Map<string, string>; sources: { google: number } }> {
+export async function chatsWithNames(c: BBConn, limit = 5000): Promise<{ chats: Chat[]; names: Map<string, string>; sources: { google: number } }> {
   const key = `${c.url}:${limit}`, hit = globalThis.__aadosBBChats;
-  if (hit && hit.key === key && Date.now() - hit.at < 15_000) return hit.value;
+  if (hit && hit.key === key && Date.now() - hit.at < 45_000) return hit.value;
   const value = await loadChats(c, limit);
   globalThis.__aadosBBChats = { at: Date.now(), key, value };
   return value;
 }
 export const forgetChats = () => { globalThis.__aadosBBChats = undefined; };
 async function loadChats(c: BBConn, limit: number): Promise<{ chats: Chat[]; names: Map<string, string>; sources: { google: number } }> {
-  const [raw, names] = await Promise.all([call(c, 'POST', '/chat/query', { body: { limit, offset: 0, with: ['lastMessage', 'participants'], sort: 'lastmessage' } }), contactNames()]);
-  const list = (Array.isArray(raw) ? raw : []).map((x) => toChat(x, names)).filter((x) => x.guid).sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
+  // BlueBubbles sorts only inside an API page on affected server versions, so active chats can be outside page one.
+  // Read consecutive pages, deduplicate them, then apply the requested newest-first order across the complete set.
+  const namesPromise = contactNames(), raw: any[] = [], pageSize = 1000;
+  for (let offset = 0; offset < limit; offset += pageSize) {
+    const page = await call(c, 'POST', '/chat/query', { body: { limit: Math.min(pageSize, limit - offset), offset, with: ['lastMessage', 'participants'], sort: 'lastmessage' } });
+    const rows = Array.isArray(page) ? page : [];
+    raw.push(...rows);
+    if (rows.length < Math.min(pageSize, limit - offset)) break;
+  }
+  const names = await namesPromise;
+  const unique = new Map<string, Chat>();
+  for (const row of raw) { const chat = toChat(row, names); if (chat.guid) unique.set(chat.guid, chat); }
+  const list = [...unique.values()].sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
   return { chats: list, names, sources: { google: names.size } };
 }
 export async function chats(c: BBConn, limit = 100): Promise<Chat[]> {
