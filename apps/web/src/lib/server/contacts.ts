@@ -75,6 +75,34 @@ export const usPhoneDisplay = (raw: string) => {
   return ten.length === 10 ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : '';
 };
 
+/** Create one Google Contact for a Messages sender group, or add missing addresses to its single existing contact. */
+export async function upsertSenderGroupContact(state: AadOSState, account: MailAccount, group: { name: string; addresses: string[] }) {
+  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Emails & Calendar to allow Google Contact creation.`);
+  const addresses = [...new Map(group.addresses.map((value) => [addressKey(value), value.trim()])).entries()].filter(([key]) => key);
+  if (!addresses.length) throw new Error('This sender group has no usable addresses.');
+  const contacts = await googleContacts(state, account);
+  const keysOf = (contact: GoogleContactRecord) => new Set([...contact.phones, ...contact.emails].map(addressKey).filter(Boolean));
+  const wanted = new Set(addresses.map(([key]) => key));
+  const matches = contacts.filter((contact) => [...keysOf(contact)].some((key) => wanted.has(key)));
+  const covered = new Set(matches.flatMap((contact) => [...keysOf(contact)]));
+  const missing = addresses.filter(([key]) => !covered.has(key));
+  if (!missing.length) return { status: 'exists' as const, name: matches[0]?.name || group.name, added: 0 };
+  if (matches.length > 1) throw new Error(`These addresses already belong to multiple Google Contacts (${matches.map((c) => c.name).join(', ')}). Merge them first.`);
+
+  const company = group.name.replace(/^notifications?\s+/i, '').trim() || group.name.trim();
+  const name = `Notifications ${company}`.trim();
+  const names = [{ givenName: 'Notifications', familyName: company }];
+  const token = await gmailAccessToken(state, account), headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const phones = [...new Map([...(matches[0]?.phones ?? []), ...addresses.filter(([, value]) => !value.includes('@')).map(([, value]) => value)].map((value) => [addressKey(value), value])).values()].map((value) => ({ value }));
+  const emails = [...new Map([...(matches[0]?.emails ?? []), ...addresses.filter(([, value]) => value.includes('@')).map(([, value]) => value)].map((value) => [value.toLowerCase(), value])).values()].map((value) => ({ value }));
+  if (matches[0]) {
+    await googleJson(await fetch(`https://people.googleapis.com/v1/${matches[0].resourceName}:updateContact?updatePersonFields=names,phoneNumbers,emailAddresses`, { method: 'PATCH', headers, body: JSON.stringify({ etag: matches[0].etag, names, phoneNumbers: phones, emailAddresses: emails }), signal: AbortSignal.timeout(20_000) }));
+    resetContactCache(); return { status: 'updated' as const, name, added: missing.length };
+  }
+  await googleJson(await fetch('https://people.googleapis.com/v1/people:createContact', { method: 'POST', headers, body: JSON.stringify({ names, phoneNumbers: phones, emailAddresses: emails }), signal: AbortSignal.timeout(20_000) }));
+  resetContactCache(); return { status: 'created' as const, name, added: addresses.length };
+}
+
 async function googleJson(response: Response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(String(body.error?.message || body.error || `Google HTTP ${response.status}`));

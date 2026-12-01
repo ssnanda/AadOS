@@ -2,14 +2,14 @@
   import { invalidateAll } from '$app/navigation';
   import { onMount } from 'svelte';
   import AppShell from '$lib/components/AppShell.svelte';
-  import { prettyAddress, type MsgGroup } from '$lib/messages-model';
+  import { addressKey, prettyAddress, type MsgGroup } from '$lib/messages-model';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
   type Person = (typeof data.people)[number];
   type ContactRecord = (typeof data.records)[number];
   type DuplicateGroup = { key: string; accountId: string; accountEmail: string; records: ContactRecord[]; reasons: string[] };
   let q = $state(''), sel = $state<Person | null>(null), detail = $state<{ mails: any[]; chats: any[] } | null>(null), loading = $state(false), notice = $state('');
-  let groups = $state<MsgGroup[]>([]), letter = $state(''), view = $state<'all' | 'duplicates'>('all'), normalizing = $state(false), merging = $state(''), dismissed = $state<string[]>([]);
+  let groups = $state<MsgGroup[]>([]), letter = $state(''), view = $state<'all' | 'duplicates'>('all'), normalizing = $state(false), merging = $state(''), creating = $state(''), dismissed = $state<string[]>([]);
   $effect(() => { groups = data.groups; });
   onMount(() => { try { dismissed = JSON.parse(localStorage.getItem('aados.contacts.notDuplicates') || '[]'); } catch { dismissed = []; } });
   const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9@.+]/g, '');
@@ -35,6 +35,10 @@
     return out.sort((a, b) => a.records[0].name.localeCompare(b.records[0].name));
   }
   const duplicates = $derived(duplicateGroups(data.records).filter((g) => !dismissed.includes(g.key)));
+  const googleKeys = $derived(new Set(data.records.flatMap((r) => [...r.phones, ...r.emails]).map(addressKey).filter(Boolean)));
+  const groupExists = (group: MsgGroup) => group.addresses.length > 0 && group.addresses.every((address) => googleKeys.has(addressKey(address)));
+  const missingGroups = $derived(groups.filter((group) => !groupExists(group)));
+  const writableAccount = $derived(data.contactAccounts.find((account) => account.writable));
   async function api(op: string, payload: Record<string, unknown> = {}) {
     const res = await fetch('/contacts/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) });
     const b = await res.json().catch(() => ({})); if (!res.ok || b.error) throw new Error(b.error || `HTTP ${res.status}`); return b;
@@ -70,6 +74,25 @@
       notice = `Merged ${group.records.length} contacts into ${name}.`; await invalidateAll();
     } catch (e) { notice = (e as Error).message; } finally { merging = ''; }
   }
+  async function createGroupContact(group: MsgGroup, quiet = false) {
+    if (groupExists(group)) { if (!quiet) notice = `${group.name} already exists in Google Contacts.`; return false; }
+    if (!writableAccount) { notice = 'Reconnect Google Contacts with write access first.'; return false; }
+    creating = group.id; notice = '';
+    try {
+      const result = await api('group.googleContact', { accountId: writableAccount.id, name: group.name, addresses: group.addresses });
+      if (!quiet) notice = result.status === 'created' ? `Created ${result.name} in Google Contacts.` : result.status === 'updated' ? `Added ${result.added} missing address${result.added === 1 ? '' : 'es'} to ${result.name}.` : `${result.name} already exists in Google Contacts.`;
+      return result.status !== 'exists';
+    } catch (e) { notice = (e as Error).message; return false; }
+    finally { creating = ''; }
+  }
+  async function createMissingGroupContacts() {
+    if (!writableAccount || !missingGroups.length) return;
+    if (!confirm(`Check and create or update ${missingGroups.length} sender-group contact${missingGroups.length === 1 ? '' : 's'} in ${writableAccount.email}? Existing addresses will not be duplicated.`)) return;
+    let changed = 0;
+    for (const group of missingGroups) if (await createGroupContact(group, true)) changed++;
+    notice = `Checked ${missingGroups.length} sender groups; ${changed} Google Contact${changed === 1 ? '' : 's'} created or updated.`;
+    if (changed) await invalidateAll();
+  }
   function dismissDuplicate(key: string) { dismissed = [...dismissed, key]; localStorage.setItem('aados.contacts.notDuplicates', JSON.stringify(dismissed)); }
 </script>
 
@@ -103,8 +126,8 @@
           <h3>Recent emails</h3>{#each detail.mails as m (m.key)}<a class="act" href={`/emails?view=all&q=${encodeURIComponent(m.subject)}`}><b>{m.subject || '(no subject)'}</b><small>{when(m.at)} · {m.account}</small></a>{:else}<p class="muted">No emails from this contact in AadOS.</p>{/each}
         {/if}
       {:else}<p class="muted pad">Pick a contact.</p>{/if}
-      <h3 class="gh">Sender groups <small class="muted">(several numbers shown as one contact in Messages)</small></h3>
-      {#each groups as g (g.id)}<div class="grp"><div class="line"><b>🏷 {g.name}</b><span class="sp"></span><button class="link" onclick={async () => { const n = prompt('Rename group', g.name); if (n) groups = (await api('group.rename', { id: g.id, name: n })).groups; }}>Rename</button><button class="link danger" onclick={async () => { if (confirm(`Delete “${g.name}”? The conversations go back to separate rows.`)) groups = (await api('group.delete', { id: g.id })).groups; }}>Delete</button></div>
+      <div class="ghrow"><h3 class="gh">Sender groups <small class="muted">(several numbers shown as one contact in Messages)</small></h3>{#if data.owner}<button disabled={!writableAccount || !missingGroups.length || Boolean(creating)} title={writableAccount ? 'Create only contacts or addresses that do not already exist' : 'Reconnect Google Contacts with write access first'} onclick={createMissingGroupContacts}>{missingGroups.length ? `Create missing in Google (${missingGroups.length})` : 'All in Google Contacts'}</button>{/if}</div>
+      {#each groups as g (g.id)}<div class="grp"><div class="line"><b>🏷 {g.name}</b><span class="sp"></span>{#if groupExists(g)}<small class="ok">✓ Google Contact</small>{:else}<button class="link" disabled={!writableAccount || Boolean(creating)} title={writableAccount ? 'Check existing addresses, then create or update the Google Contact' : 'Reconnect Google Contacts with write access first'} onclick={() => createGroupContact(g)}>{creating === g.id ? 'Checking…' : 'Create Google Contact'}</button>{/if}<button class="link" onclick={async () => { const n = prompt('Rename group', g.name); if (n) groups = (await api('group.rename', { id: g.id, name: n })).groups; }}>Rename</button><button class="link danger" onclick={async () => { if (confirm(`Delete “${g.name}”? The conversations go back to separate rows.`)) groups = (await api('group.delete', { id: g.id })).groups; }}>Delete</button></div>
         <div class="chips">{#each g.addresses as a (a)}<span class="chip">{prettyAddress(a)}<button class="x" title="Remove from group" onclick={async () => (groups = (await api('group.removeAddress', { id: g.id, address: a })).groups)}>✕</button></span>{/each}</div></div>{:else}<p class="muted">None yet — create them from Messages (🏷 Name sender, ☑ select, or Find similar).</p>{/each}
     </section>
   </div>
@@ -124,7 +147,7 @@
   .av{width:34px;height:34px;border-radius:50%;background:#e7ecf6;color:#53607a;display:grid;place-items:center;font-weight:800;flex:none;font-size:12px}.av.big{width:48px;height:48px;font-size:16px}.meta{display:grid;min-width:0}.meta b{color:#1f2a44;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.meta small{color:#8a95a8}
   .pane header{display:flex;gap:12px;align-items:center;margin-bottom:8px}.back{display:none}.kv{display:grid;gap:6px}.line{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.line span{min-width:220px}
   .act{display:grid;gap:2px;padding:7px 9px;border-radius:8px;text-decoration:none;color:#29344c}.act:hover{background:#f4f6fb}.act small{color:#8a95a8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .gh{border-top:1px solid #eef0f5;padding-top:12px;margin-top:18px}.grp{border-bottom:1px solid #f1f3f7;padding:6px 0}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.chip{display:inline-flex;gap:4px;align-items:center;background:#f0f2f7;border-radius:999px;padding:2px 4px 2px 9px;font-size:12px}.x{border:0;background:none;padding:0 4px;font-size:11px;color:#8a95a8}
+  .ghrow{border-top:1px solid #eef0f5;padding-top:12px;margin-top:18px;display:flex;align-items:center;gap:10px}.ghrow .gh{border:0;padding:0;margin:0}.ghrow button{margin-left:auto}.grp{border-bottom:1px solid #f1f3f7;padding:6px 0}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.chip{display:inline-flex;gap:4px;align-items:center;background:#f0f2f7;border-radius:999px;padding:2px 4px 2px 9px;font-size:12px}.x{border:0;background:none;padding:0 4px;font-size:11px;color:#8a95a8}.ok{color:#218653;font-weight:700}
   .dups{display:grid;gap:8px}.duphead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.dup{background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:10px}.dup>.line>b{color:#a56b12;text-transform:capitalize}.member{display:flex;gap:12px;align-items:baseline;padding:6px 4px;border-top:1px solid #f1f3f7}.member:first-of-type{margin-top:6px}.member b{min-width:180px}.member span{color:#6b7690}.ghost{background:#fff;color:#6b7690}
   @media(max-width:800px){.wrap{grid-template-columns:1fr;height:auto}.wrap.reading .list{display:none}.wrap:not(.reading) .pane > header{display:none}.back{display:block}}
 </style>
