@@ -115,8 +115,10 @@ export type MailAccount = {
   calendarWrite?: boolean;
   /** Owner turned this account's calendars off (grant kept; nothing synced or shown). */
   calendarOff?: boolean;
-  /** Google Contacts read access was granted (contacts.readonly). */
+  /** Google Contacts read access was granted. */
   contacts?: boolean;
+  /** Google Contacts write access was granted (required for normalization and duplicate merges). */
+  contactsWrite?: boolean;
   /** Owner turned this account's contacts off (grant kept). */
   contactsOff?: boolean;
   /** Family member who linked this account (only they see its mail and calendars); absent = the owner's. */
@@ -455,7 +457,7 @@ export function publicState(state: AadOSState) {
     dataCenter: state.zoho.dataCenter,
     gmailConfigured: Boolean(state.gmail.clientId && state.gmail.clientSecret),
     // Tokens never leave the server.
-    accounts: state.accounts.map((account) => ({ id: account.id, provider: account.provider, email: account.email, folders: account.folders, lastSync: account.lastSync || '', lastError: account.lastError || '', paused: Boolean(account.paused), canModify: Boolean(account.canModify), canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), calendar: Boolean(account.calendar), calendarWrite: Boolean(account.calendarWrite), calendarOff: Boolean(account.calendarOff), contacts: Boolean(account.contacts), contactsOff: Boolean(account.contactsOff), ownerId: account.ownerId || '', calendarLastSync: account.calendarLastSync || '', calendarError: account.calendarError || '', messages: state.items.filter((item) => (item.accountId || state.pipelines.find((p) => p.id === item.pipelineId)?.accountId) === account.id).length })),
+    accounts: state.accounts.map((account) => ({ id: account.id, provider: account.provider, email: account.email, folders: account.folders, lastSync: account.lastSync || '', lastError: account.lastError || '', paused: Boolean(account.paused), canModify: Boolean(account.canModify), canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), calendar: Boolean(account.calendar), calendarWrite: Boolean(account.calendarWrite), calendarOff: Boolean(account.calendarOff), contacts: Boolean(account.contacts), contactsWrite: Boolean(account.contactsWrite), contactsOff: Boolean(account.contactsOff), ownerId: account.ownerId || '', calendarLastSync: account.calendarLastSync || '', calendarError: account.calendarError || '', messages: state.items.filter((item) => (item.accountId || state.pipelines.find((p) => p.id === item.pipelineId)?.accountId) === account.id).length })),
     pipelines: visiblePipelines(state),
     itemCounts: Object.fromEntries(visiblePipelines(state).map((pipeline) => [pipeline.id, state.items.filter((item) => item.pipelineId === pipeline.id).length]))
   };

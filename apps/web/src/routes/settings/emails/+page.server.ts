@@ -97,7 +97,7 @@ export const actions: Actions = {
   },
   // Sync every view/inbox feed that reads this account (only this account's folders).
   // Re-consent with the read-only calendar scope for an existing account (Google: incremental auth, same login).
-  // Google Contacts (read-only): one-time Google approval, keeping the calendar grant the account already has.
+  // Google Contacts: one-time approval for personal contact display and owner-confirmed cleanup.
   enableContacts: async ({ request, url }) => {
     const id = String((await request.formData()).get('id') || '');
     let target = '';

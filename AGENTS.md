@@ -37,6 +37,37 @@ Every implementation response must end with a clearly labeled **What you should 
 
 Tailor the commands to the surfaces changed. Do not prescribe irrelevant builds.
 
+### Mandatory rebuild decision
+
+Before listing commands, every implementation handoff must include this exact decision block with `YES` or `NO` and a one-sentence reason for each answer:
+
+```text
+Required rebuilds
+- Local/browser rebuild: YES|NO — reason
+- OpenShift web/API deployment: YES|NO — reason
+- Mobile app/IPA rebuild: YES|NO — reason
+- Other artifact: YES|NO — name and reason, or “None”
+```
+
+Never make the user infer whether “the app” means the web app, OpenShift services, the Flutter app, or an IPA. Say explicitly what changed and what must be rebuilt.
+
+Use these rules:
+
+| Changed surface | Local verification | OpenShift deployment after verification | Mobile/IPA rebuild |
+| --- | --- | --- | --- |
+| `apps/web/**` only | Rebuild/test the web stack | **Yes** | **No**, unless the changed feature is compiled into Flutter rather than loaded as a web page |
+| `apps/api/**`, database migrations, server environment, `openshift/**`, or `charts/**` | Rebuild/test the affected server stack | **Yes** | **No**, unless the mobile client contract or compiled mobile code also changed |
+| `apps/mobile/**` only | Run/analyze/test Flutter | **No** | **Yes** |
+| Both server/web and `apps/mobile/**` | Test both surfaces | **Yes** | **Yes** |
+| Documentation/instruction files only | Review the diff | **No** | **No** |
+| `apps/zillow-helper/**` only | Reload/test the browser extension | **No** | **No**; name the extension as the other artifact |
+
+Contacts, Documents, Assistant, and other sections that the mobile app opens as signed-in web pages normally require only the OpenShift web deployment when their web implementation changes. They do **not** require a new IPA unless code under `apps/mobile/**` changed.
+
+When both OpenShift and mobile changed, state the required order. Default order: verify locally, deploy the backward-compatible server/API first, verify it live, then build/install the local IPA, verify it, and only then publish the IPA. If compatibility requires another order, explain why.
+
+Commands must be grouped under clear labels such as **Test web locally**, **Deploy OpenShift after you confirm**, **Test Flutter locally**, and **Publish IPA after installed-app verification**. Do not mix gated release commands into the initial test step.
+
 ## Web verification and deployment workflow
 
 For web/API changes, first give lightweight checks when relevant:
@@ -97,8 +128,10 @@ The publishing command can bump/commit/push, update `altstore.json`, move the ro
 ## Communication style
 
 - Lead with the outcome and use plain language.
+- When Sandip asks a yes/no question, answer **Yes** or **No** first. Add at most one short sentence of essential context unless he asks for details. Do not give a lecture, background explanation, checklist, or unrelated next steps.
 - Be concise, but never omit the concrete next action.
 - Distinguish clearly between what the agent changed, what the agent checked, and what the user must verify.
 - If both web and mobile changed, present separate web and mobile rebuild/test sections in order.
+- Explicitly say “OpenShift only,” “mobile app only,” “both,” or “neither” near the start of the final handoff.
 - When verification succeeds, state the next gated action and ask for authorization rather than assuming it.
 

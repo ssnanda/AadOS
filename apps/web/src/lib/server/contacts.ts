@@ -1,7 +1,8 @@
 // Contact names for phone numbers and email addresses, from Google Contacts on Gmail accounts where the owner ticked
 // Contacts. Read live and cached in memory for an hour; nothing is stored. Used by Messages (and anywhere a name helps).
 import { readState, updateStateDetached } from './aados-store';
-import { googleContacts } from './gmail';
+import { gmailAccessToken, googleContacts, type GoogleContactRecord } from './gmail';
+import type { AadOSState, MailAccount } from './aados-store';
 import { addressKey } from '$lib/messages-model';
 
 declare global { var __aadosGContacts: { at: number; key: string; names: Map<string, string> } | undefined; }
@@ -27,7 +28,8 @@ export async function googleContactNames(): Promise<Map<string, string>> {
 /** Forget cached names (after Contacts is turned on/off). */
 export const resetContactCache = () => { globalThis.__aadosGContacts = undefined; globalThis.__aadosContactList = undefined; };
 
-export type Person = { name: string; phones: string[]; emails: string[]; sources: string[] };
+export type ContactRecord = GoogleContactRecord & { accountId: string; accountEmail: string };
+export type Person = { name: string; phones: string[]; emails: string[]; sources: string[]; records: ContactRecord[] };
 declare global { var __aadosContactList: { at: number; key: string; people: Person[] } | undefined; }
 
 /** Full contact list from Google Contacts (Gmail accounts with Contacts ticked), merged across accounts by name + shared
@@ -41,7 +43,7 @@ export async function contactList(): Promise<Person[]> {
   const all: Person[] = [];
   if (accounts.length) await updateStateDetached(async (s) => {
     for (const a of s.accounts.filter((x) => accounts.some((y) => y.id === x.id))) {
-      try { for (const c of await googleContacts(s, a)) all.push({ ...c, sources: [`Google · ${a.email}`] }); } catch { /* shown via account error */ }
+      try { for (const c of await googleContacts(s, a)) all.push({ name: c.name, phones: c.phones, emails: c.emails, sources: [`Google · ${a.email}`], records: [{ ...c, accountId: a.id, accountEmail: a.email }] }); } catch { /* shown via account error */ }
     }
   }).catch(() => undefined);
   // Merge: same name and at least one shared phone/email (or same name with no contact details) is one person.
@@ -50,14 +52,72 @@ export async function contactList(): Promise<Person[]> {
   for (const c of all) {
     const keys = [...c.phones, ...c.emails].map(addressKey).filter(Boolean);
     const hit = keys.map((k) => index.get(`${c.name.toLowerCase()}|${k}`)).find(Boolean) || (!keys.length ? people.find((p) => p.name.toLowerCase() === c.name.toLowerCase()) : undefined);
-    const target = hit || { name: c.name, phones: [], emails: [], sources: [] };
+    const target = hit || { name: c.name, phones: [], emails: [], sources: [], records: [] };
     if (!hit) people.push(target);
     for (const ph of c.phones) if (!target.phones.some((x) => addressKey(x) === addressKey(ph))) target.phones.push(ph);
     for (const em of c.emails) if (!target.emails.some((x) => x.toLowerCase() === em.toLowerCase())) target.emails.push(em);
     for (const s of c.sources) if (!target.sources.includes(s)) target.sources.push(s);
+    target.records.push(...c.records);
     for (const k of keys) index.set(`${c.name.toLowerCase()}|${k}`, target);
   }
   people.sort((a, b) => a.name.localeCompare(b.name));
   globalThis.__aadosContactList = { at: Date.now(), key, people };
   return people;
+}
+
+export const usPhoneDisplay = (raw: string) => {
+  if (/[a-z]/i.test(raw)) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (raw.trim().startsWith('+') && !raw.trim().startsWith('+1')) return '';
+  const ten = digits.length === 11 && digits[0] === '1' ? digits.slice(1) : digits;
+  return ten.length === 10 ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : '';
+};
+
+async function googleJson(response: Response) {
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(String(body.error?.message || body.error || `Google HTTP ${response.status}`));
+  return body;
+}
+
+const writable = async (state: AadOSState, account: MailAccount) => {
+  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Emails & Calendar to allow contact cleanup.`);
+  return gmailAccessToken(state, account);
+};
+
+/** Preview or apply US phone formatting. Google writes are batched and labels are preserved. */
+export async function normalizeContactPhones(state: AadOSState, account: MailAccount, apply: boolean) {
+  const token = await writable(state, account), fixes: { resourceName: string; etag: string; name: string; phoneNumbers: { value: string; type?: string }[]; from: string[]; to: string[] }[] = [];
+  let pageToken = '';
+  for (let page = 0; page < 20; page++) {
+    const q = new URLSearchParams({ personFields: 'names,phoneNumbers', pageSize: '1000', ...(pageToken ? { pageToken } : {}) });
+    const body = await googleJson(await fetch(`https://people.googleapis.com/v1/people/me/connections?${q}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) }));
+    for (const p of body.connections || []) {
+      const phones: { value?: string; type?: string }[] = p.phoneNumbers || [];
+      const next = phones.map((x) => ({ value: usPhoneDisplay(String(x.value || '')) || String(x.value || ''), ...(x.type ? { type: x.type } : {}) }));
+      if (next.some((x, i) => x.value !== String(phones[i].value || ''))) fixes.push({ resourceName: String(p.resourceName), etag: String(p.etag || ''), name: String(p.names?.[0]?.displayName || ''), phoneNumbers: next, from: phones.map((x) => String(x.value || '')), to: next.map((x) => x.value) });
+    }
+    pageToken = String(body.nextPageToken || ''); if (!pageToken) break;
+  }
+  const examples = fixes.slice(0, 5).map((x) => ({ name: x.name, from: x.from.join(', '), to: x.to.join(', ') }));
+  if (!apply) return { count: fixes.length, examples, updated: 0 };
+  let updated = 0;
+  for (let i = 0; i < fixes.length; i += 200) {
+    const contacts: Record<string, unknown> = {};
+    for (const fix of fixes.slice(i, i + 200)) contacts[fix.resourceName] = { etag: fix.etag, phoneNumbers: fix.phoneNumbers };
+    await googleJson(await fetch('https://people.googleapis.com/v1/people:batchUpdateContacts', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ contacts, updateMask: 'phoneNumbers', readMask: 'phoneNumbers' }), signal: AbortSignal.timeout(60_000) }));
+    updated += Object.keys(contacts).length;
+  }
+  resetContactCache(); return { count: fixes.length, examples, updated };
+}
+
+/** Keep one Google contact, combine its selected details, and move the others to Google Contacts Trash. */
+export async function mergeContacts(state: AadOSState, account: MailAccount, input: { keep: string; remove: string[]; name: string; phones: string[]; emails: string[] }) {
+  const valid = (v: string) => /^people\/[A-Za-z0-9_-]+$/.test(v);
+  if (!valid(input.keep) || !input.remove.length || input.remove.some((x) => !valid(x) || x === input.keep)) throw new Error('Invalid contacts to merge.');
+  const token = await writable(state, account), headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const current = await googleJson(await fetch(`https://people.googleapis.com/v1/${input.keep}?personFields=phoneNumbers`, { headers, signal: AbortSignal.timeout(20_000) }));
+  const parts = input.name.trim().split(/\s+/), firstName = parts.shift() || input.name.trim(), lastName = parts.join(' ');
+  await googleJson(await fetch(`https://people.googleapis.com/v1/${input.keep}:updateContact?updatePersonFields=names,phoneNumbers,emailAddresses`, { method: 'PATCH', headers, body: JSON.stringify({ etag: current.etag, names: [{ givenName: firstName, ...(lastName ? { familyName: lastName } : {}) }], phoneNumbers: input.phones.map((phone) => ({ value: usPhoneDisplay(phone) || phone })), emailAddresses: input.emails.map((email) => ({ value: email })) }), signal: AbortSignal.timeout(20_000) }));
+  for (const resource of input.remove) await googleJson(await fetch(`https://people.googleapis.com/v1/${resource}:deleteContact`, { method: 'DELETE', headers, signal: AbortSignal.timeout(20_000) }));
+  resetContactCache(); return { removed: input.remove.length };
 }

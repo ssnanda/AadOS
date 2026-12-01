@@ -23,8 +23,9 @@ export const GMAIL_SCOPE = `${GMAIL_READ_SCOPE} ${GMAIL_MODIFY_SCOPE} ${GMAIL_SE
 export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
 /** Create/edit/delete events (requested with the read scope; calendarList itself needs the read scope). */
 export const CALENDAR_WRITE_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
-/** Google Contacts, read-only (People API) — names for phone numbers and addresses. */
-export const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly';
+export const CONTACTS_READ_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly';
+/** Google Contacts read/write access — normalization and duplicate merge are always owner-confirmed. */
+export const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts';
 
 export function beginGmailOAuth(state: AadOSState, redirectUri: string, opts: { calendar?: boolean; contacts?: boolean; loginHint?: string; owner?: string } = {}) {
   // One entry per connect attempt, so parallel flows cannot overwrite each other. PKCE (S256): the verifier stays server-side.
@@ -48,8 +49,9 @@ export async function finishGmailOAuth(state: AadOSState, code: string, returned
   // Calendar access exists only if Google actually granted the scope.
   account.calendar = String(tokens.scope || '').split(' ').includes(CALENDAR_SCOPE);
   account.calendarWrite = String(tokens.scope || '').split(' ').includes(CALENDAR_WRITE_SCOPE);
-  account.contacts = String(tokens.scope || '').split(' ').includes(CONTACTS_SCOPE);
   const granted = String(tokens.scope || '').split(' ');
+  account.contacts = granted.includes(CONTACTS_SCOPE) || granted.includes(CONTACTS_READ_SCOPE);
+  account.contactsWrite = granted.includes(CONTACTS_SCOPE);
   account.canModify = granted.includes(GMAIL_MODIFY_SCOPE);
   account.canSend = granted.includes(GMAIL_MODIFY_SCOPE) || granted.includes('https://www.googleapis.com/auth/gmail.send');
   account.canFilter = granted.includes(GMAIL_SETTINGS_SCOPE);
@@ -391,17 +393,19 @@ export async function deleteGmailFilter(state: AadOSState, account: MailAccount,
   if (!res.ok && res.status !== 404) await json(res);
 }
 
-/** Google Contacts (People API, read-only): every connection's name with its phone numbers and emails. */
-export async function googleContacts(state: AadOSState, account: MailAccount): Promise<{ name: string; phones: string[]; emails: string[] }[]> {
+export type GoogleContactRecord = { resourceName: string; etag: string; name: string; firstName: string; lastName: string; phones: string[]; emails: string[] };
+/** Google Contacts (People API): every connection plus the identity needed for owner-approved writes. */
+export async function googleContacts(state: AadOSState, account: MailAccount): Promise<GoogleContactRecord[]> {
   const headers = { Authorization: `Bearer ${await token(state, account)}` };
-  const out: { name: string; phones: string[]; emails: string[] }[] = [];
+  const out: GoogleContactRecord[] = [];
   let pageToken = '';
   for (let n = 0; n < 20; n++) {
     const q = new URLSearchParams({ personFields: 'names,phoneNumbers,emailAddresses', pageSize: '1000', ...(pageToken ? { pageToken } : {}) });
     const body = await json(await gmailFetch(`https://people.googleapis.com/v1/people/me/connections?${q}`, { headers }));
     for (const p of body.connections || []) {
       const name = String(p.names?.[0]?.displayName || '').trim();
-      if (name) out.push({ name, phones: (p.phoneNumbers || []).map((x: any) => String(x.canonicalForm || x.value || '')).filter(Boolean), emails: (p.emailAddresses || []).map((x: any) => String(x.value || '')).filter(Boolean) });
+      const n = p.names?.[0] || {};
+      if (name) out.push({ resourceName: String(p.resourceName || ''), etag: String(p.etag || ''), name, firstName: [n.givenName, n.middleName].filter(Boolean).join(' '), lastName: String(n.familyName || ''), phones: (p.phoneNumbers || []).map((x: any) => String(x.canonicalForm || x.value || '')).filter(Boolean), emails: (p.emailAddresses || []).map((x: any) => String(x.value || '')).filter(Boolean) });
     }
     pageToken = String(body.nextPageToken || '');
     if (!pageToken) break;
