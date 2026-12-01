@@ -155,3 +155,12 @@ test('folders: per-account folder counts and folder filter', async () => {
   assert.equal(queryInbox(rows, { view: 'all', account: 'z1', folder: 'f-news' }).total, 1);
   assert.equal(queryInbox(rows, { view: 'unread', account: 'z1', folder: 'f-in' }).total, 1);
 });
+
+test('Rentec application notices are not leads', () => {
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-zoho-a', 'rentec-app', { sender: 'applications@rentecdirect.com', subject: 'Application Received - Nevin - 5675 Seths Dr. [Davis, Jonie]' })
+  ] });
+  const leads = queryInbox(rows, { view: 'leads' });
+  assert.equal(leads.counts.leads, 0);
+  assert.deepEqual(leads.rows, []);
+});

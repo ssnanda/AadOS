@@ -161,7 +161,8 @@ const LEAD_SUBJECT = /\b(request(ing|ed|s)?|inquir(y|ies)|lead|interested|applic
 /** Leads: a prospect via a listing site (not the site's own marketing), or an application received in Rentec Direct. */
 const isLead = (r: InboxRow) => {
   const a = addressOf(r.sender);
-  if (/^applications@rentecdirect\.com$/.test(a)) return true;
+  // Rentec "Application Received" notices (applications@rentecdirect.com) are automated, not prospect leads.
+  if (/^applications@rentecdirect\.com$/.test(a)) return false;
   if (!fromDomain(r, LEAD_SITES)) return false;
   if (fromDomain(r, ['facebookmail.com'])) return /\b(marketplace|listing|rental|interested)\b/i.test(r.subject) && LEAD_SUBJECT.test(r.subject);
   return /^(lead|leads|inquiries|inquiry)@/.test(a) || /@convo\./.test(a) || LEAD_SUBJECT.test(r.subject);
@@ -192,9 +193,9 @@ export const TABS: { id: TabId; label: string; view: InboxView }[] = [{ id: 'lea
 /** Built-in detection in words (keep in step with isLead / isScan / isRentec / isCashApp above). */
 export const TAB_BUILTIN: Record<TabId, string[]> = {
   leads: [
-    'From applications@rentecdirect.com (Rentec applications), or',
     `From a listing site (${LEAD_SITES.join(', ')}) and: a lead/inquiry mailbox, a reply relay (@convo.…), or a subject like request, inquiry, lead, interested, application, tour, showing, question, contacted, message from, wants to`,
-    'Facebook mail only when the subject mentions marketplace/listing/rental/interested and a lead word'
+    'Facebook mail only when the subject mentions marketplace/listing/rental/interested and a lead word',
+    'Never Rentec “Application Received” notices (applications@rentecdirect.com)'
   ],
   scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com, or a sender containing “itspector”'],
   rentec: [
