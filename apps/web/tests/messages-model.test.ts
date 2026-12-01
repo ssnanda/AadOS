@@ -16,6 +16,7 @@ test('chats take the group name, else contact names, else pretty numbers', () =>
   const dm = toChat({ guid: 'g2', participants: [{ address: '+19803068308' }] }, names);
   assert.equal(dm.title, 'Anad Nanda'); assert.equal(dm.group, false);
   assert.equal(toChat({ guid: 'g3', participants: [{ address: '+17045551234' }] }, new Map()).title, '(704) 555-1234');
+  assert.equal(toChat({ guid: 'g4', isArchived: true, participants: [{ address: '+17045551234' }] }, new Map()).archived, true);
 });
 
 test('messages, unread and previews', () => {

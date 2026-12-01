@@ -66,7 +66,7 @@ async function loadChats(c: BBConn, limit: number): Promise<{ chats: Chat[]; nam
   }
   const names = await namesPromise;
   const unique = new Map<string, Chat>();
-  for (const row of raw) { const chat = toChat(row, names); if (chat.guid) unique.set(chat.guid, chat); }
+  for (const row of raw) { const chat = toChat(row, names); if (chat.guid && !chat.archived) unique.set(chat.guid, chat); }
   const list = [...unique.values()].sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
   return { chats: list, names, sources: { google: names.size } };
 }

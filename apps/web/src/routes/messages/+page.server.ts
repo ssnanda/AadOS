@@ -48,7 +48,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     const unreadPeople = new Set(chats.filter((c) => unread.includes(c.guid) && !c.filtered && !isSpam(c) && !c.participants.some((p) => addressKey(p) === '7726')).map((c) => {
       if (c.group || c.participants.length !== 1) return `chat:${c.guid}`;
       const address = addressKey(c.participants[0]), saved = grouped.get(address), contact = names.get(address);
-      return saved ? `group:${saved}` : contact ? `contact:${contact.toLocaleLowerCase()}` : `chat:${c.guid}`;
+      return saved ? `group:${saved}` : contact ? `contact:${contact.toLocaleLowerCase()}` : `address:${address || c.guid}`;
     }));
     bb.setUnreadBadge(unreadPeople.size);
     // Names for every participant on screen (group senders, headers) and a contact list for composing.

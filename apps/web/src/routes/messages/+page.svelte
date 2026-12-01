@@ -28,15 +28,16 @@
     const out: Row[] = [], byGroup = new Map<string, Row>();
     for (const c of chats) {
       const g = groupFor(c);
-      const contact = !g && !c.group && c.participants.length === 1 ? data.people[addressKey(c.participants[0])] || '' : '';
-      const bucket = g ? `group:${g.id}` : contact ? `contact:${contact.toLocaleLowerCase()}` : '';
+      const address = !g && !c.group && c.participants.length === 1 ? addressKey(c.participants[0]) : '';
+      const contact = address ? data.people[address] || '' : '';
+      const bucket = g ? `group:${g.id}` : contact ? `contact:${contact.toLocaleLowerCase()}` : address ? `address:${address}` : '';
       if (!bucket) { out.push({ ...c, members: [c.guid] }); continue; }
       const r = byGroup.get(bucket);
       if (r) {
         r.members.push(c.guid); r.participants = [...new Set([...r.participants, ...c.participants])];
         if ((c.last?.at || 0) > (r.last?.at || 0)) { r.last = c.last; r.sms = c.sms; }
       } else {
-        const nr: Row = { ...c, guid: bucket, title: g?.name || contact, participants: [...c.participants], members: [c.guid], ...(g ? { groupId: g.id } : { contactMerged: true }) };
+        const nr: Row = { ...c, guid: bucket, title: g?.name || contact || c.title, participants: [...c.participants], members: [c.guid], ...(g ? { groupId: g.id } : { contactMerged: true }) };
         byGroup.set(bucket, nr); out.push(nr);
       }
     }
