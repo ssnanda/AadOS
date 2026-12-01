@@ -13,7 +13,7 @@
   let asanaFor = $state<{ guid: string; name: string; notes: string; day: string; busy: boolean; note: string } | null>(null);
   let scroller: HTMLDivElement | undefined = $state();
   let cat = $state(''), suggesting = $state(false), suggestion = $state<{ category: string; why: string; template: string | null } | null>(null);
-  let templates = $state<Template[]>([]), managing = $state(false), editTpl = $state<Template | null>(null), refreshing = $state(false);
+  let templates = $state<Template[]>([]), managing = $state(false), editTpl = $state<Template | null>(null), refreshing = $state(false), purging = $state(false);
   let spamSet = $state(new Set<string>());
   let doneSet = $state(new Set<string>()); // spam senders whose stop reply was delivered → Spam reports
   let ctx = $state<{ x: number; y: number; row: Row } | null>(null); // right-click menu on a conversation
@@ -80,6 +80,13 @@
   let unreadOnly = $state(false);
   const folderStats = $derived(Object.fromEntries(FOLDERS.map((f) => { const list = rows.filter((r) => rowFolder(r) === f.id); return [f.id, { total: list.length, unread: list.filter(rowUnread).length }]; })) as Record<Folder, { total: number; unread: number }>);
   async function refreshNow() { refreshing = true; await invalidateAll(); refreshing = false; }
+  async function purgeLocal() {
+    if (!confirm('Purge and resync Messages?\n\nThis clears AadOS’s cached conversation list, local read markers, and Spam / Spam reports classifications, then reloads the current conversations from BlueBubbles.\n\nMessages on your Mac and phone are NOT deleted. Templates and sender groups are preserved.')) return;
+    purging = true; notice = '';
+    try { await api('purge-local'); openGuid = ''; messages = []; cat = ''; await invalidateAll(); notice = 'Local Messages data was purged and resynced from BlueBubbles.'; }
+    catch (e) { notice = (e as Error).message; }
+    finally { purging = false; }
+  }
   async function suggest() {
     suggesting = true; suggestion = null;
     try { const r = await api('suggest', { chatGuid: primary(open) }); draft = r.reply; suggestion = { category: r.category, why: r.why, template: r.template }; } catch (e) { notice = (e as Error).message; } finally { suggesting = false; }
@@ -204,7 +211,7 @@
   <div class="showall"><label><input type="checkbox" bind:checked={unreadOnly}> Unread only</label><label><input type="checkbox" checked={data.showAll} onchange={(e) => goto(e.currentTarget.checked ? '?all=1' : '?', { keepFocus: true, noScroll: true })}> Older history <small>(loads up to 2000 conversations)</small></label>
     <button class="link" onclick={() => (similarOpen = !similarOpen)}>🔎 Find similar senders{similar.length ? ` (${similar.length})` : ''}</button></div>
   {#if similarOpen}<div class="similar">{#each similar as sg (sg.name)}<div class="srow"><b>{sg.name}</b><small>{sg.guids.length} conversation{sg.guids.length === 1 ? '' : 's'}: {sg.guids.map((g) => chats.find((c) => c.guid === g)?.title).join(', ')}</small><span class="sp"></span><button class="primary small" onclick={() => addToGroup(sg.name, sg.addresses, sg.groupId || '')}>{sg.groupId ? `Add to ${sg.name}` : 'Create contact'}</button></div>{:else}<p class="muted">No similar senders found{data.showAll ? '' : ' — tick Show all to search older conversations'}.</p>{/each}</div>{/if}
-  <div class="statusbar"><span class:on={live}>{live ? '● Live' : '○ Reconnecting…'}</span><span>Updated {new Date(data.loadedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span><button class="link" onclick={refreshNow} disabled={refreshing}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>
+  <div class="statusbar"><span class:on={live}>{live ? '● Live' : '○ Reconnecting…'}</span><span>Updated {new Date(data.loadedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span><button class="link" onclick={refreshNow} disabled={refreshing || purging}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>{#if data.owner}<button class="link danger" onclick={purgeLocal} disabled={purging || refreshing}>{purging ? 'Purging…' : '⌫ Purge & resync'}</button>{/if}
     <span class="sp"></span><span class="muted" title="Names for phone numbers come from Google Contacts">Names: {data.nameSources.google} from Google Contacts</span>{#if !data.contactsOn && data.owner}<a href="/settings/emails">Turn on Google Contacts</a>{/if}{#each data.contactErrors as e (e)}<span class="err">{e}</span>{/each}</div>
   <div class="wrap" class:reading={Boolean(openGuid)}>
     <aside class="list">

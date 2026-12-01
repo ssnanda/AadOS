@@ -12,9 +12,17 @@ const s = (v: unknown, max = 5000) => String(v ?? '').slice(0, max);
 const transcript = (msgs: Message[], names: Map<string, string>, key: (a: string) => string) =>
   msgs.map((m) => `${new Date(m.at).toISOString().slice(0, 16).replace('T', ' ')} ${m.fromMe ? 'Me' : names.get(key(m.sender)) || prettyAddress(m.sender)}: ${m.text || (m.attachments.length ? '[attachment]' : '')}`).join('\n');
 
-export const POST = async ({ request }) => {
+export const POST = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 20), chatGuid = s(b.chatGuid, 300);
+  // Clear only AadOS's locally derived Messages state, then force the next page load to read the current
+  // conversation list from BlueBubbles. The Mac/iPhone Messages database is never changed.
+  if (op === 'purge-local') {
+    if (!locals.user?.owner) return json({ error: 'Only the owner can purge local Messages data.' }, { status: 403 });
+    await updateState((st) => { st.messagesRead = {}; st.messageSpam = []; st.messageSpamDone = []; });
+    bb.forgetChats(); bb.setUnreadBadge(0);
+    return json({ ok: true });
+  }
   // Sender groups: add numbers (address keys) to a named group — merging into an existing group with that name; an address
   // belongs to one group only. Remove a group or a single number.
   if (op === 'groups.add' || op === 'groups.delete' || op === 'groups.removeAddress') {
