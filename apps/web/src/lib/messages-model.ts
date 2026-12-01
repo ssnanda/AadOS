@@ -109,7 +109,7 @@ export const DEFAULT_TEMPLATES: Template[] = [{
   text: 'Please stop calling or texting me. I am expressly requesting that you cease all telephone and text solicitations.\n\nUnder N.C.G.S. § 75-102, a telephone solicitor may not continue solicitations after a consumer has stated they do not wish to receive them, and the statute includes text messages.\n\nPlease place my number on your do-not-contact list immediately.\n\nFor help, reply HELP. To opt out, reply STOP.'
 }];
 
-// ---------- sender groups ("Atrium notifications" = several short codes as one contact) ----------
+// ---------- sender groups ("Notifications Atrium" = several short codes as one contact) ----------
 export type MsgGroup = { id: string; name: string; addresses: string[] };
 const NOT_BRAND = /^(hi|hello|hey|dear|reminder|alert|alerts|your|you|we|our|this|the|note|important|update|thanks|thank you|re|fwd|ok|yes|no|me|i)$/i;
 /** The organization a notification comes from, read from the text: "Atrium Health: …", "Hi, it's AT&T.", "… from CVS Pharmacy". */
@@ -121,8 +121,8 @@ export function brandOf(text: string): string | null {
   if (!brand || brand.split(' ').length > 4 || NOT_BRAND.test(brand) || /^\d+$/.test(brand)) return null;
   return brand;
 }
-/** Groups compare on the brand's first word ("Atrium Health" ~ "Atrium notifications"). */
-export const brandKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9& ]/g, '').trim().split(' ')[0] || '';
+/** Groups compare on the brand's first word, accepting both old "Atrium notifications" and new "Notifications Atrium" names. */
+export const brandKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9& ]/g, '').trim().replace(/^notifications?\s+|\s+notifications?$/g, '').split(' ')[0] || '';
 
 export type GroupSuggestion = { name: string; groupId: string | null; guids: string[]; addresses: string[] };
 /**
@@ -147,7 +147,7 @@ export function suggestGroups(chats: Chat[], groups: MsgGroup[], names: Map<stri
   for (const [k, e] of byKey) {
     const g = groups.find((x) => brandKey(x.name) === k);
     if (g) out.push({ name: g.name, groupId: g.id, guids: e.guids, addresses: e.addresses });
-    else if (e.guids.length >= 2) out.push({ name: `${e.brand} notifications`, groupId: null, guids: e.guids, addresses: e.addresses });
+    else if (e.guids.length >= 2) out.push({ name: `Notifications ${e.brand}`, groupId: null, guids: e.guids, addresses: e.addresses });
   }
   return out.sort((a, b) => b.guids.length - a.guids.length);
 }

@@ -20,7 +20,7 @@
   let groups = $state<MsgGroup[]>([]), picked = $state<string[]>([]), selecting = $state(false), similarOpen = $state(false);
   $effect(() => { const d = data; untrack(() => { templates = d.templates; groups = d.groups; if (d.connected) { chats = d.chats; unread = d.unread; spamSet = new Set((d as { spam?: string[] }).spam ?? []); doneSet = new Set((d as { spamDone?: string[] }).spamDone ?? []); } }); });
 
-  // Rows: a sender group ("Atrium notifications") collapses its conversations into one row; others are one row each.
+  // Rows: a sender group ("Notifications Atrium") collapses its conversations into one row; others are one row each.
   type Row = Chat & { members: string[]; groupId?: string };
   const groupByAddr = $derived(new Map(groups.flatMap((g) => g.addresses.map((a) => [a, g] as const))));
   const groupFor = (c: Chat) => (!c.group && c.participants.length === 1 ? groupByAddr.get(addressKey(c.participants[0])) : undefined);
@@ -58,7 +58,7 @@
   }
   const addrsOf = (guids: string[]) => [...new Set(guids.flatMap((g) => chats.find((c) => c.guid === g)?.participants || []).map(addressKey))];
   async function groupPicked() {
-    const name = prompt(`Group ${picked.length} conversation(s) as one contact. Name:`, groups[0]?.name || (brandOf(chats.find((c) => c.guid === picked[0])?.last?.text || '') ? `${brandOf(chats.find((c) => c.guid === picked[0])?.last?.text || '')} notifications` : ''));
+    const name = prompt(`Group ${picked.length} conversation(s) as one contact. Name:`, groups[0]?.name || (brandOf(chats.find((c) => c.guid === picked[0])?.last?.text || '') ? `Notifications ${brandOf(chats.find((c) => c.guid === picked[0])?.last?.text || '')}` : ''));
     if (name) await addToGroup(name, addrsOf(picked), groups.find((g) => g.name.toLowerCase() === name.toLowerCase())?.id || '');
   }
   async function ungroup(id: string) { if (!confirm('Split this group back into separate conversations?')) return; try { groups = (await api('groups.delete', { id })).groups; openGuid = ''; } catch (e) { notice = (e as Error).message; } }
@@ -102,7 +102,7 @@
   const oneToOne = $derived(Boolean(open && !open.group && open.participants.length === 1));
   const asSms = $derived(oneToOne && open ? (smsPick[open.guid] ?? (open.sms || Boolean(lastMine?.error) || /^(SMS|RCS)$/i.test(lastMine?.service || ''))) : false);
   /** For an ungrouped open conversation: the group it probably belongs to (same brand), or a new one to create. */
-  const openHint = $derived.by(() => { if (!open || open.groupId || open.group) return null; const b = brandOf(open.last?.text || ''); if (!b) return null; const g = groups.find((x) => brandKey(x.name) === brandKey(b)); return { name: g?.name || `${b} notifications`, id: g?.id || '' }; });
+  const openHint = $derived.by(() => { if (!open || open.groupId || open.group) return null; const b = brandOf(open.last?.text || ''); if (!b) return null; const g = groups.find((x) => brandKey(x.name) === brandKey(b)); return { name: g?.name || `Notifications ${b}`, id: g?.id || '' }; });
   const shown = $derived(rows.filter((c) => rowFolder(c) === (cat || 'messages') && (!unreadOnly || rowUnread(c)) && (!filter || c.title.toLowerCase().includes(filter.toLowerCase()) || preview(c.last).toLowerCase().includes(filter.toLowerCase()))));
   const today = new Date().toISOString().slice(0, 10);
   const when = (ms: number) => { if (!ms) return ''; const d = new Date(ms); return Date.now() - ms < 86_400_000 && d.getDate() === new Date().getDate() ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }); };

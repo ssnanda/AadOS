@@ -119,7 +119,7 @@ export const actions: Actions = {
       await updateState((s) => {
         const a = s.accounts.find((item) => item.id === id);
         if (!a) throw new Error('Account not found.');
-        if (a.provider === 'gmail') { if (!s.gmail.clientId || !s.gmail.clientSecret) throw new Error('Save Gmail credentials first.'); target = beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: true, loginHint: a.email }); }
+        if (a.provider === 'gmail') { if (!s.gmail.clientId || !s.gmail.clientSecret) throw new Error('Save Gmail credentials first.'); target = beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: true, contacts: Boolean(a.contacts), loginHint: a.email }); }
         else { if (!s.zoho.clientId || !s.zoho.clientSecret) throw new Error('Save Zoho credentials first.'); target = beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: true }); }
       });
     } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start calendar authorization.' }); }
@@ -133,7 +133,7 @@ export const actions: Actions = {
       await updateState((s) => {
         const a = s.accounts.find((item) => item.id === id);
         if (!a) throw new Error('Account not found.');
-        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
+        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), contacts: Boolean(a.contacts), loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
       });
     } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start authorization.' }); }
     throw redirect(303, target);

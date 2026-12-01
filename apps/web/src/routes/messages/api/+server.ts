@@ -6,6 +6,7 @@ import { describeError } from '$lib/server/ai/ajmcp';
 import { extractJson } from '$lib/server/ai/email-ai';
 import { addressKey, matchSpamTemplate, prettyAddress, reportsSpam, DEFAULT_TEMPLATES, SPAM_REPORT_NUMBER, type Message } from '$lib/messages-model';
 import { randomBytes } from 'node:crypto';
+import { resetContactCache } from '$lib/server/contacts';
 
 // Messages actions: open a thread, mark read, send, start a chat, AI summary, AI draft of an Asana task from a message.
 const s = (v: unknown, max = 5000) => String(v ?? '').slice(0, max);
@@ -20,7 +21,7 @@ export const POST = async ({ request, locals }) => {
   if (op === 'purge-local') {
     if (!locals.user?.owner) return json({ error: 'Only the owner can purge local Messages data.' }, { status: 403 });
     await updateState((st) => { st.messagesRead = {}; st.messageSpam = []; st.messageSpamDone = []; });
-    bb.forgetChats(); bb.setUnreadBadge(0);
+    resetContactCache(); bb.forgetChats(); bb.setUnreadBadge(0);
     return json({ ok: true });
   }
   // Sender groups: add numbers (address keys) to a named group — merging into an existing group with that name; an address
