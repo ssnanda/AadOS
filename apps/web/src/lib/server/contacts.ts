@@ -3,6 +3,7 @@
 import { readState, updateStateDetached } from './aados-store';
 import { gmailAccessToken, googleContactGroups, googleContacts, type GoogleContactRecord } from './gmail';
 import type { AadOSState, MailAccount } from './aados-store';
+import { duplicateGroups, type DuplicateGroup } from './contact-search';
 import { addressKey } from '$lib/messages-model';
 
 declare global { var __aadosGContacts: { at: number; key: string; names: Map<string, string> } | undefined; }
@@ -28,7 +29,7 @@ export async function googleContactNames(): Promise<Map<string, string>> {
   return names;
 }
 /** Forget cached names (after Contacts is turned on/off). */
-export const resetContactCache = () => { globalThis.__aadosGContacts = undefined; globalThis.__aadosContactList = undefined; globalThis.__aadosContactLabels = undefined; };
+export const resetContactCache = () => { globalThis.__aadosGContacts = undefined; globalThis.__aadosContactList = undefined; globalThis.__aadosContactLabels = undefined; globalThis.__aadosContactDuplicates = undefined; };
 
 export type ContactRecord = GoogleContactRecord & { accountId: string; accountEmail: string };
 export type Person = { name: string; phones: string[]; emails: string[]; sources: string[]; records: ContactRecord[] };
@@ -59,7 +60,25 @@ export async function contactList(): Promise<Person[]> {
   const accounts = state.accounts.filter((a) => a.provider === 'gmail' && a.contacts && !a.contactsOff);
   const key = accounts.map((a) => a.id).join(',');
   const cached = globalThis.__aadosContactList;
-  if (cached && cached.key === key && Date.now() - cached.at < 3_600_000) return cached.people;
+  if (cached && cached.key === key) {
+    // Stale after an hour: keep serving it while one background fetch replaces it (thousands of contacts take a while).
+    if (Date.now() - cached.at >= 3_600_000) void fetchContactList(accounts, key).catch(() => undefined);
+    return cached.people;
+  }
+  return fetchContactList(accounts, key);
+}
+
+declare global { var __aadosContactListFetch: { key: string; promise: Promise<Person[]> } | undefined; }
+/** One Google fetch at a time per account set; concurrent callers share it. */
+function fetchContactList(accounts: MailAccount[], key: string): Promise<Person[]> {
+  const running = globalThis.__aadosContactListFetch;
+  if (running && running.key === key) return running.promise;
+  const promise = readContactList(accounts, key).finally(() => { if (globalThis.__aadosContactListFetch?.promise === promise) globalThis.__aadosContactListFetch = undefined; });
+  globalThis.__aadosContactListFetch = { key, promise };
+  return promise;
+}
+
+async function readContactList(accounts: MailAccount[], key: string): Promise<Person[]> {
   const all: Person[] = [];
   if (accounts.length) await updateStateDetached(async (s) => {
     for (const a of s.accounts.filter((x) => accounts.some((y) => y.id === x.id))) {
@@ -68,12 +87,12 @@ export async function contactList(): Promise<Person[]> {
   }).catch(() => undefined);
   // Merge: same name and at least one shared phone/email (or same name with no contact details) is one person.
   const people: Person[] = [];
-  const index = new Map<string, Person>();
+  const index = new Map<string, Person>(), byName = new Map<string, Person>();
   for (const c of all) {
     const keys = [...c.phones, ...c.emails].map(addressKey).filter(Boolean);
-    const hit = keys.map((k) => index.get(`${c.name.toLowerCase()}|${k}`)).find(Boolean) || (!keys.length ? people.find((p) => p.name.toLowerCase() === c.name.toLowerCase()) : undefined);
+    const hit = keys.map((k) => index.get(`${c.name.toLowerCase()}|${k}`)).find(Boolean) || (!keys.length ? byName.get(c.name.toLowerCase()) : undefined);
     const target = hit || { name: c.name, phones: [], emails: [], sources: [], records: [] };
-    if (!hit) people.push(target);
+    if (!hit) { people.push(target); if (!byName.has(c.name.toLowerCase())) byName.set(c.name.toLowerCase(), target); }
     for (const ph of c.phones) if (!target.phones.some((x) => addressKey(x) === addressKey(ph))) target.phones.push(ph);
     for (const em of c.emails) if (!target.emails.some((x) => x.toLowerCase() === em.toLowerCase())) target.emails.push(em);
     for (const s of c.sources) if (!target.sources.includes(s)) target.sources.push(s);
@@ -83,6 +102,25 @@ export async function contactList(): Promise<Person[]> {
   people.sort((a, b) => a.name.localeCompare(b.name));
   globalThis.__aadosContactList = { at: Date.now(), key, people };
   return people;
+}
+
+declare global { var __aadosContactDuplicates: { at: string; groups: DuplicateGroup[] } | undefined; }
+/** Last duplicate check. The scan runs only when the owner asks (`run`); otherwise the previous result is returned. */
+export async function contactDuplicates(accounts: { id: string; email: string }[], run: boolean): Promise<{ at: string; groups: DuplicateGroup[] } | null> {
+  if (!run) return globalThis.__aadosContactDuplicates ?? null;
+  const people = await contactList();
+  globalThis.__aadosContactDuplicates = { at: new Date().toISOString(), groups: duplicateGroups(people.flatMap((p) => p.records), accounts) };
+  return globalThis.__aadosContactDuplicates;
+}
+
+/** Reflect a label membership change in the cached list and label counts without refetching every contact. */
+function patchMembership(group: string, add: string[], remove: string[]) {
+  const adds = new Set(add), removes = new Set(remove);
+  for (const p of globalThis.__aadosContactList?.people ?? []) for (const r of p.records) {
+    if (adds.has(r.resourceName) && !r.groupIds.includes(group)) r.groupIds = [...r.groupIds, group];
+    if (removes.has(r.resourceName)) r.groupIds = r.groupIds.filter((g) => g !== group);
+  }
+  globalThis.__aadosContactLabels = undefined;
 }
 
 export const usPhoneDisplay = (raw: string) => {
@@ -145,7 +183,7 @@ export async function saveContactLabel(state: AadOSState, account: MailAccount, 
   const result = input.resourceName
     ? await googleJson(await fetch(`https://people.googleapis.com/v1/${input.resourceName}?updateGroupFields=name&readGroupFields=metadata,groupType,name,memberCount`, { method: 'PUT', headers, body: JSON.stringify({ contactGroup: { resourceName: input.resourceName, name } }), signal: AbortSignal.timeout(20_000) }))
     : await googleJson(await fetch('https://people.googleapis.com/v1/contactGroups?readGroupFields=metadata,groupType,name,memberCount', { method: 'POST', headers, body: JSON.stringify({ contactGroup: { name } }), signal: AbortSignal.timeout(20_000) }));
-  resetContactCache();
+  globalThis.__aadosContactLabels = undefined; // contacts themselves are unchanged
   return { resourceName: String(result.resourceName || ''), name: String(result.name || name) };
 }
 
@@ -155,7 +193,8 @@ export async function modifyContactLabel(state: AadOSState, account: MailAccount
   const add = [...new Set(input.add ?? [])].filter(validPerson).slice(0, 1000), remove = [...new Set(input.remove ?? [])].filter(validPerson).slice(0, 1000);
   if (!add.length && !remove.length) throw new Error('Select at least one contact.');
   const token = await writable(state, account), body = await googleJson(await fetch(`https://people.googleapis.com/v1/${input.resourceName}/members:modify`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(add.length ? { resourceNamesToAdd: add } : {}), ...(remove.length ? { resourceNamesToRemove: remove } : {}) }), signal: AbortSignal.timeout(30_000) }));
-  resetContactCache();
+  const missing = new Set<string>([...(body.notFoundResourceNames || []), ...(body.canNotRemoveLastContactGroupResourceNames || [])]);
+  patchMembership(input.resourceName, add.filter((x) => !missing.has(x)), remove.filter((x) => !missing.has(x)));
   return { added: add.length, removed: remove.length, notFound: body.notFoundResourceNames || [], cannotRemove: body.canNotRemoveLastContactGroupResourceNames || [] };
 }
 
@@ -194,5 +233,25 @@ export async function mergeContacts(state: AadOSState, account: MailAccount, inp
   const parts = input.name.trim().split(/\s+/), firstName = parts.shift() || input.name.trim(), lastName = parts.join(' ');
   await googleJson(await fetch(`https://people.googleapis.com/v1/${input.keep}:updateContact?updatePersonFields=names,phoneNumbers,emailAddresses`, { method: 'PATCH', headers, body: JSON.stringify({ etag: current.etag, names: [{ givenName: firstName, ...(lastName ? { familyName: lastName } : {}) }], phoneNumbers: input.phones.map((phone) => ({ value: usPhoneDisplay(phone) || phone })), emailAddresses: input.emails.map((email) => ({ value: email })) }), signal: AbortSignal.timeout(20_000) }));
   for (const resource of input.remove) await googleJson(await fetch(`https://people.googleapis.com/v1/${resource}:deleteContact`, { method: 'DELETE', headers, signal: AbortSignal.timeout(20_000) }));
-  resetContactCache(); return { removed: input.remove.length };
+  patchMerge(input);
+  return { removed: input.remove.length };
+}
+
+/** Reflect a merge in the cached list (one merge at a time through ~200 duplicate groups must not refetch thousands). */
+function patchMerge(input: { keep: string; remove: string[]; name: string; phones: string[]; emails: string[] }) {
+  globalThis.__aadosGContacts = undefined;
+  const dups = globalThis.__aadosContactDuplicates;
+  if (dups) dups.groups = dups.groups.filter((g) => !g.records.some((r) => r.resourceName === input.keep || input.remove.includes(r.resourceName)));
+  const cached = globalThis.__aadosContactList; if (!cached) return;
+  const gone = new Set(input.remove), people: Person[] = [];
+  for (const p of cached.people) {
+    const records = p.records.filter((r) => !gone.has(r.resourceName)).map((r) => r.resourceName === input.keep ? { ...r, name: input.name, phones: input.phones, emails: input.emails } : r);
+    if (!records.length) continue;
+    if (records.length === p.records.length && !records.some((r) => r.resourceName === input.keep)) { people.push(p); continue; }
+    people.push({ ...p, name: records.length === 1 ? records[0].name : p.name, records,
+      phones: [...new Map(records.flatMap((r) => r.phones).map((x) => [addressKey(x), x])).values()],
+      emails: [...new Map(records.flatMap((r) => r.emails).map((x) => [x.toLowerCase(), x])).values()] });
+  }
+  people.sort((a, b) => a.name.localeCompare(b.name));
+  globalThis.__aadosContactList = { ...cached, people };
 }

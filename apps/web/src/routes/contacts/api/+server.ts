@@ -5,7 +5,8 @@ import { buildRows } from '$lib/server/inbox';
 import { can } from '$lib/server/auth';
 import { addressKey } from '$lib/messages-model';
 import * as bb from '$lib/server/bluebubbles';
-import { mergeContacts, modifyContactLabel, normalizeContactPhones, resetContactCache, saveContactLabel, upsertSenderGroupContact } from '$lib/server/contacts';
+import { contactDuplicates, contactLabels, contactList, mergeContacts, modifyContactLabel, normalizeContactPhones, resetContactCache, saveContactLabel, upsertSenderGroupContact } from '$lib/server/contacts';
+import { PAGE_SIZE, searchPeople } from '$lib/server/contact-search';
 
 // Contact detail (recent emails + iMessage conversations for a person's addresses) and sender-group edits.
 const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
@@ -13,6 +14,14 @@ export const POST = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 30);
   if (op === 'refresh') { resetContactCache(); return json({ ok: true }); }
+  // Paged search / label tile, and on-demand duplicates. The full list stays on the server.
+  if (op === 'list' || op === 'duplicates') {
+    const google = (await readState()).accounts.filter((a) => a.provider === 'gmail' && a.contacts && !a.contactsOff);
+    if (!google.length) return json({ people: [], total: 0, groups: [] });
+    if (op === 'duplicates') return json({ result: await contactDuplicates(google.map((a) => ({ id: a.id, email: a.email })), b.run === true) });
+    const [people, labels] = await Promise.all([contactList(), contactLabels().catch(() => [])]);
+    return json(searchPeople(people, labels, { q: s(b.q, 100), letter: s(b.letter, 1), label: b.label === undefined ? undefined : s(b.label, 200), offset: Number(b.offset) || 0, limit: Number(b.limit) || PAGE_SIZE }));
+  }
   if (op === 'normalize.preview' || op === 'normalize.apply' || op === 'merge' || op === 'group.googleContact' || op === 'label.save' || op === 'label.members') {
     if (!locals.user?.owner) return json({ error: 'Only the owner can change Google Contacts.' }, { status: 403 });
     try {
