@@ -29,7 +29,7 @@
     for (const c of chats) {
       const g = groupFor(c);
       const address = !g && !c.group && c.participants.length === 1 ? addressKey(c.participants[0]) : '';
-      const contact = address ? data.people[address] || '' : '';
+      const contact = address ? (data.people ?? {})[address] || '' : '';
       const bucket = g ? `group:${g.id}` : contact ? `contact:${contact.toLocaleLowerCase()}` : address ? `address:${address}` : '';
       if (!bucket) { out.push({ ...c, members: [c.guid] }); continue; }
       const r = byGroup.get(bucket);
