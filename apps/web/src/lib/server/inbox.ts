@@ -168,12 +168,17 @@ const isLead = (r: InboxRow) => {
 };
 /** Scans: the office printer's "Scan from …" mail (sent through the itspector relay). */
 const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || addressOf(r.sender) === 'sandip.smtp@itspector.com' || /itspector/i.test(r.sender);
-/** Cash App tab: money received through Cash App only — mail from cash@square.com saying someone paid you.
- *  Older Zoho rows may contain only the sender name "Cash App", without the address. */
+/** Mailbox that receives the business's Zelle alerts (Truist "Money was sent to you with Zelle"). */
+export const ZELLE_TO = 'mansasinghllc@gmail.com';
+/** P2P tab (id `cashapp`): money received person-to-person that is posted by hand.
+ *  Cash App: mail from cash@square.com saying someone paid you (older Zoho rows may hold only the sender name "Cash App").
+ *  Zelle: "Money was sent to you with Zelle" sent to ZELLE_TO. */
 const isCashApp = (r: InboxRow) => {
   const sender = addressOf(r.sender);
+  const subject = r.subject.trim();
   const fromCashApp = sender === 'cash@square.com' || (!sender.includes('@') && /^cash\s*app\b/i.test(sender));
-  return fromCashApp && /^(payment received)\b|\bsent you \$|^you accepted \$|\bpaid you \$/i.test(r.subject.trim());
+  if (fromCashApp && /^(payment received)\b|\bsent you \$|^you accepted \$|\bpaid you \$/i.test(subject)) return true;
+  return /^money was sent to you with zelle\b/i.test(subject) && (r.to.includes(ZELLE_TO) || r.accountEmail.toLowerCase() === ZELLE_TO);
 };
 /** An ACH / payment failure (the only Rentec mail that needs action). */
 const ACH_FAILURE = /\bfail(ed|ure|s)?\b|\breturn(ed)?\b|\breject(ed|ion)?\b|\bdeclined\b|\bnsf\b|insufficient funds|\breversed\b/i;
@@ -183,7 +188,7 @@ const isRentec = (r: InboxRow) => fromDomain(r, ['rentecdirect.com']) && !/^appl
 
 // ---- Inbox tab rules: built-in detection above, plus the owner's include/exclude conditions (Settings → Rules). ----
 export type TabRules = Partial<Record<TabId | LegacyTabId, TabRule>>;
-export const TABS: { id: TabId; label: string; view: InboxView }[] = [{ id: 'leads', label: '🏠 Leads', view: 'leads' }, { id: 'scans', label: '🖨 Scanned Docs', view: 'scans' }, { id: 'rentec', label: '🏦 Rentec', view: 'rentec' }, { id: 'cashapp', label: '💵 Cash App', view: 'cashapp' }];
+export const TABS: { id: TabId; label: string; view: InboxView }[] = [{ id: 'leads', label: '🏠 Leads', view: 'leads' }, { id: 'scans', label: '🖨 Scanned Docs', view: 'scans' }, { id: 'rentec', label: '🏦 Rentec', view: 'rentec' }, { id: 'cashapp', label: '💸 P2P', view: 'cashapp' }];
 /** Built-in detection in words (keep in step with isLead / isScan / isRentec / isCashApp above). */
 export const TAB_BUILTIN: Record<TabId, string[]> = {
   leads: [
@@ -197,11 +202,12 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
     'Open until marked handled (mailbox read/unread does not change this)'
   ],
   cashapp: [
-    'From cash@square.com (or an older sender stored as “Cash App”), subject “Payment received”, “… sent you $”, “You accepted $” or “… paid you $” (not Payment sent / requests / statements / codes)'
+    'Cash App: from cash@square.com (or an older sender stored as “Cash App”), subject “Payment received”, “… sent you $”, “You accepted $” or “… paid you $” (not Payment sent / requests / statements / codes)',
+    `Zelle: subject “Money was sent to you with Zelle”, sent to ${ZELLE_TO}`
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };
-/** A tab's saved rule; Cash App falls back to the former Rent Payments rule until it is saved itself. */
+/** A tab's saved rule; P2P (cashapp) falls back to the former Rent Payments rule until it is saved itself. */
 export const tabRule = (rules: TabRules | undefined, tab: TabId) => rules?.[tab] ?? (tab === 'cashapp' ? rules?.rent : undefined);
 const tabCondHit = (c: TabRuleCondition, r: InboxRow) => {
   const hay = c.field === 'from' ? r.sender : c.field === 'subject' ? r.subject : r.to.join(' ');

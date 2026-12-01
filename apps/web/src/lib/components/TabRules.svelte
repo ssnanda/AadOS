@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Inbox tab rules (Settings → Rules): Leads, Scanned Docs, Rentec, Cash App. Built-in detection (read-only text, on/off)
+  // Inbox tab rules (Settings → Rules): Leads, Scanned Docs, Rentec, P2P. Built-in detection (read-only text, on/off)
   // + include / exclude conditions, edit, dry run. Server: $lib/server/tab-rules.ts via /emails/rules.
   type C = { field: string; op: string; text: string };
   type Tab = { id: string; label: string; view: string; builtInText: string[]; rule: { builtIn: boolean; include: C[]; exclude: C[] } };

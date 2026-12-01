@@ -74,7 +74,11 @@ export async function syncLive(state: AadOSState, scope: LiveScope, allowed?: Se
     for (const account of state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id))) {
       const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
       if (!inbox) continue;
-      try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, q) : await searchZoho(state, account, inbox, q)).added; } catch { failed++; }
+      // "a OR b" runs one provider search per term (each search keys on a single sender address), e.g. the P2P tab's
+      // Cash App + Zelle senders.
+      for (const term of q.split(/\s+OR\s+/).map((t) => t.trim()).filter((t) => t.length >= 2)) {
+        try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, term) : await searchZoho(state, account, inbox, term)).added; } catch { failed++; }
+      }
     }
   }
   // Unread views (all inboxes, or one account) also pick up unread mail in every folder/label, not only Inbox.
