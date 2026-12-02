@@ -156,7 +156,7 @@
   .viewer{overflow-y:auto}
   /* In a scrolling column nothing may shrink (the AI tools bar and the header were squashed to a sliver). */
   .viewer > :global(*){flex-shrink:0}
-  .viewer.embedded{position:sticky;top:12px;inset:auto;z-index:1;height:calc(100vh - 110px);border:1px solid #e4e9f2;border-radius:12px}
+  .viewer.embedded{position:sticky;top:12px;inset:auto;z-index:1;height:calc(100vh - 84px);border:1px solid #e4e9f2;border-radius:12px}
   @media(max-width:900px){.viewer.embedded{position:fixed;inset:0;top:0;height:auto;border:0;border-radius:0;z-index:41}}
   header{display:flex;gap:10px;align-items:flex-start;padding:14px 18px;border-bottom:1px solid #e4e9f2}.bar{display:flex;gap:5px;flex-wrap:wrap;margin-left:auto}
   .ttl{flex:1;min-width:180px}h3{margin:0;font-size:16px}.ttl p{margin:3px 0 0;font-size:12px;color:#8792a6}

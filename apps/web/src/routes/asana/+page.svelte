@@ -191,10 +191,9 @@
   {:else}
   <!-- The list stays mounted (hidden) while a task is open, so filters, selection and scroll come back on Back/Esc. -->
   <div class="listpage" hidden={Boolean(detail)}>
-  <div class="topline"><label class="chk"><input type="checkbox" bind:checked={dueOnly} onchange={() => asanaApi('prefs', { dashboardDueOnly: dueOnly }).catch(fail)}> Dashboard due tasks only</label><label class="chk" title="New and recurring tasks move from Incoming to To do automatically"><input type="checkbox" bind:checked={autoAck} onchange={() => asanaApi('prefs', { autoAck }).then(() => { if (autoAck) void invalidateAll(); }).catch(fail)}> Auto-acknowledge</label><span class="sp"></span><small class="muted">{data.workspace}{data.user ? ` · ${data.user}` : ''}</small><button class="ghost" onclick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button><button class="ghost" onclick={disconnect}>Disconnect</button></div>
   <header class="head">
-    <h1>Asana — {VIEWS.find(([v]) => v === view)?.[1]}</h1>
-    <nav class="tabs">{#each VIEWS as [v, label, icon] (v)}<button class="tab {v}" class:on={view === v} onclick={() => setView(v)}><span>{icon}</span> {label}</button>{/each}<button class="newtask" onclick={() => (creating = true)}>⊕ New Task</button></nav>
+    <nav class="tabs">{#each VIEWS as [v, label, icon] (v)}<button class="tab t-{v}" class:on={view === v} onclick={() => setView(v)}><span>{icon}</span> {label}</button>{/each}<button class="newtask" onclick={() => (creating = true)}>⊕ New Task</button></nav>
+    <div class="topline"><label class="chk"><input type="checkbox" bind:checked={dueOnly} onchange={() => asanaApi('prefs', { dashboardDueOnly: dueOnly }).catch(fail)}> Dashboard due tasks only</label><label class="chk" title="New and recurring tasks move from Incoming to To do automatically"><input type="checkbox" bind:checked={autoAck} onchange={() => asanaApi('prefs', { autoAck }).then(() => { if (autoAck) void invalidateAll(); }).catch(fail)}> Auto-acknowledge</label><span class="sp"></span><small class="muted">{data.workspace}{data.user ? ` · ${data.user}` : ''}</small><button class="ghost" onclick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button><button class="ghost" onclick={disconnect}>Disconnect</button></div>
   </header>
   <div class="actions">
     <button class="act help" disabled={!data.aiAvailable || (!selected[0] && !detailGid) || Boolean(aiBusy)} onclick={() => runAi('help', 'Help me do this')} title={data.aiAvailable ? 'Select one task' : 'Turn on AI in Settings → AI'}>✦ {aiBusy === 'help' ? 'Thinking…' : 'Help me do this'}</button>
@@ -297,15 +296,15 @@
   input{border:1px solid #d9dfeb;border-radius:7px;padding:6px 8px;font:inherit}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:700;color:#43516c;cursor:pointer}button:disabled{opacity:.5;cursor:default}
   .primary{background:#3157de;border-color:#3157de;color:#fff}.ghost{background:#f2f3f6;border-color:#e4e7ee;color:#6b7690;font-weight:600}.link{border:0;background:none;color:#3157de;padding:0}.danger{color:#b53c50}
-  .topline{display:flex;gap:8px;align-items:center;margin-bottom:6px}.chk{display:flex;gap:6px;align-items:center}.sp{flex:1}.muted{color:#8a95a8}.err{color:#a5414d}
-  .head{display:flex;gap:12px 16px;align-items:center;flex-wrap:wrap}.head h1{margin:0;font-size:24px;letter-spacing:-.5px;white-space:nowrap}
+  .topline{display:flex;gap:8px;align-items:center;flex:1;flex-wrap:wrap;min-width:0}.chk{display:flex;gap:6px;align-items:center}.sp{flex:1}.muted{color:#8a95a8}.err{color:#a5414d}
+  .head{display:flex;gap:12px 16px;align-items:center;flex-wrap:wrap}
   .tabs{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .tab,.newtask{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;height:40px;box-sizing:border-box;padding:0 15px;font-size:14px;line-height:1;border-radius:11px;border-width:2px;flex:none}
+  .tab,.newtask{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;height:34px;box-sizing:border-box;padding:0 12px;font-size:13px;line-height:1;border-radius:11px;border-width:2px;flex:none}
   .tab span{font-size:14px;line-height:1;width:16px;text-align:center}
-  .tab.my{border-color:#d9d2ff;color:#6a4fe0;background:#f6f3ff}.tab.board{border-color:#cfe0ff;color:#2f6fe4;background:#f2f7ff}.tab.calendar{border-color:#cfe6d6;color:#2a8a55;background:#f2faf5}.tab.people{border-color:#cdeef0;color:#239aa5;background:#f1fbfc}.tab.recurring{border-color:#ddd8ff;color:#5b52e0;background:#f5f4ff}
-  .tab.on.my{background:#6a4fe0;border-color:#6a4fe0;color:#fff}.tab.on.board{background:#2f7cf6;border-color:#2f7cf6;color:#fff}.tab.on.calendar{background:#2a9d5c;border-color:#2a9d5c;color:#fff}.tab.on.people{background:#239aa5;border-color:#239aa5;color:#fff}.tab.on.recurring{background:#5b52e0;border-color:#5b52e0;color:#fff}
+  .tab.t-my{border-color:#d9d2ff;color:#6a4fe0;background:#f6f3ff}.tab.t-board{border-color:#cfe0ff;color:#2f6fe4;background:#f2f7ff}.tab.t-calendar{border-color:#cfe6d6;color:#2a8a55;background:#f2faf5}.tab.t-people{border-color:#cdeef0;color:#239aa5;background:#f1fbfc}.tab.t-recurring{border-color:#ddd8ff;color:#5b52e0;background:#f5f4ff}
+  .tab.on.t-my{background:#6a4fe0;border-color:#6a4fe0;color:#fff}.tab.on.t-board{background:#2f7cf6;border-color:#2f7cf6;color:#fff}.tab.on.t-calendar{background:#2a9d5c;border-color:#2a9d5c;color:#fff}.tab.on.t-people{background:#239aa5;border-color:#239aa5;color:#fff}.tab.on.t-recurring{background:#5b52e0;border-color:#5b52e0;color:#fff}
   .newtask{background:#e95f63;border-color:#e95f63;color:#fff;box-shadow:0 4px 14px #e95f6355}
-  .actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}.act{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;height:36px;box-sizing:border-box;border-radius:999px;padding:0 15px;font-size:13px;border-width:2px;line-height:1}
+  .actions{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}.act{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;height:30px;box-sizing:border-box;border-radius:999px;padding:0 12px;font-size:13px;border-width:2px;line-height:1}
   .act:disabled{opacity:.45}
   .act.help{background:#f2f3f6;border-color:#f2f3f6;color:#8a95a8}.act.help:not(:disabled){color:#6a3fd6;background:#f3edff;border-color:#e3d6ff}.act.plan{background:#f2994a;border-color:#f2994a;color:#fff}.act.sum{background:#2f7cf6;border-color:#2f7cf6;color:#fff}
   .act.all{background:#f6ecfa;border-color:#e6cdf2;color:#a03fc9}.act.all.on{background:#a03fc9;color:#fff}.act.time{background:#eef8f0;border-color:#cfe6d6;color:#2a8a55}.act.ack{background:#6a4fe0;border-color:#6a4fe0;color:#fff}
@@ -315,10 +314,10 @@
   .bulk{position:sticky;top:0;z-index:10;display:flex;gap:6px;align-items:center;flex-wrap:wrap;background:#eef1ff;border:1px solid #cfd8ff;border-radius:10px;padding:7px 10px;margin-bottom:8px}
   .listpage[hidden]{display:none}
   .taskpage > :global(.detail){position:static;max-height:none;overflow:visible;max-width:1100px;font-size:14px;padding:18px 22px}
-  .group h2{display:flex;gap:10px;align-items:baseline;font-size:13px;letter-spacing:.5px;margin:16px 0 8px}.group h2 small{color:#8a95a8;font-weight:500;letter-spacing:0}.group h2 .selall{margin-left:auto;font-size:13px}
+  .group h2{display:flex;gap:10px;align-items:baseline;font-size:13px;letter-spacing:.5px;margin:12px 0 6px}.group h2 small{color:#8a95a8;font-weight:500;letter-spacing:0}.group h2 .selall{margin-left:auto;font-size:13px}
   h2.incoming{color:#e8862a}h2.overdue{color:#d9534f}h2.today{color:#2a9d5c}h2.upcoming,h2.nodate{color:#6b7690}.empty{margin:0 0 6px}
-  .rows{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-  .trow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #e4e9f2;border-radius:14px;padding:10px 14px}.trow.sel{background:#f3f6ff;border-color:#cfd8ff}.trow.active{border-color:#8da2f0;box-shadow:0 0 0 2px #dfe6ff}
+  .rows{list-style:none;margin:0;padding:0;display:grid;gap:5px}
+  .trow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:6px 12px}.trow.sel{background:#f3f6ff;border-color:#cfd8ff}.trow.active{border-color:#8da2f0;box-shadow:0 0 0 2px #dfe6ff}
   .trow input[type=checkbox]{width:20px;height:20px}
   .circle{width:34px;height:34px;border-radius:50%;padding:0;font-size:15px;color:#6b7690;border:2px solid #b9c1d1;flex:none}.circle:hover{background:#2a9d5c;border-color:#2a9d5c;color:#fff}
   .badge{font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:7px;padding:5px 9px}.badge.overdue{background:#fdeceb;color:#d9534f}.badge.today{background:#eaf2ff;color:#2f6fe4}.badge.later{background:#f2f3f6;color:#6b7690}.badge.none{background:#f7f7f9;color:#a0a8b8}

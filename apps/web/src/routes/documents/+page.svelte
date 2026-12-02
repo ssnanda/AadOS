@@ -34,7 +34,7 @@
 <svelte:head><title>Documents · AadOS</title></svelte:head>
 <AppShell title="Documents">
 <main>
-  <header><div><h1>Documents</h1><p>{data.docs.length} document{data.docs.length === 1 ? '' : 's'}{data.status.configured ? ` · stored in RustFS (${data.status.bucket})` : ''}</p></div></header>
+  <header><p>{data.docs.length} document{data.docs.length === 1 ? '' : 's'}{data.status.configured ? ` · stored in RustFS (${data.status.bucket})` : ''}</p></header>
   {#if !data.available}<div class="empty">Documents need PostgreSQL storage (AADOS_STORAGE=postgres).</div>
   {:else}
   {#if form && 'error' in form && form.error}<div class="alert">{form.error}</div>{/if}
@@ -67,7 +67,7 @@
 </main>
 </AppShell>
 <style>
-  main{max-width:1000px}header{margin-bottom:12px}h1{margin:0 0 3px;font-size:22px}header p{margin:0;color:#8a95a8;font-size:12px}
+  header{margin-bottom:8px}header p{margin:0;color:#8a95a8;font-size:12px}
   .alert,.note{padding:9px 14px;border-radius:9px;margin-bottom:10px;font-size:13px}.alert{background:#fff0f1;color:#a5414d}.note{background:#fff4df;color:#8a6420}.note a{color:#8a6420;font-weight:700}
   .btn{border:1px solid #d9dfeb;background:#fff;border-radius:9px;padding:8px 13px;color:#43516c;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;display:inline-block}.btn:hover{border-color:#8da2f0}.btn.primary{background:#3157de;border-color:#3157de;color:#fff}.btn.sm{padding:4px 9px;font-size:11px}.btn.danger{color:#a5414d}
   .drop{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#fff;border:1px dashed #b9c6f5;border-radius:12px;padding:12px;margin-bottom:10px}.drop input{border:1px solid #e4e9f2;border-radius:9px;padding:8px;font-size:13px}.drop small{color:#8a95a8;font-size:11px}

@@ -36,7 +36,7 @@
 <svelte:head><title>Conference Room · AadOS</title></svelte:head>
 <AppShell title="Conference Room">
 <main>
-  <header class="head"><h1>Conference Room</h1>
+  <header class="head">
     <form method="POST" action="?/pick" use:enhance={() => async ({ update }) => { await update({ reset: false }); }} class="pick">
       <label>Calendar <select name="id" value={data.selected?.id || ''} onchange={(e) => e.currentTarget.form?.requestSubmit()}><option value="">Choose a calendar…</option>{#each data.calendars as c (c.id)}<option value={c.id}>{c.name} · {c.account}</option>{/each}</select></label>
     </form>
@@ -61,7 +61,7 @@
 </AppShell>
 
 <style>
-  main{color:#29344c;font-size:13px;max-width:1000px}.head{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px}h1{margin:0;font-size:22px}.sp{flex:1}.muted{color:#8a95a8}
+  main{color:#29344c;font-size:13px}.head{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.sp{flex:1}.muted{color:#8a95a8}
   .pick label{display:flex;gap:8px;align-items:center;font-weight:600;color:#53607a}select{border:1px solid #d9dfeb;border-radius:8px;padding:6px 9px;font:inherit;min-width:260px}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 12px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.primary{background:#3157de;border-color:#3157de;color:#fff}.link{border:0;background:none;color:#3157de;padding:0 4px;font-size:15px}
   .empty{background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:18px}.empty a,a{color:#3157de;font-weight:600}

@@ -119,7 +119,7 @@
   .dashrow{position:relative}.caret{position:absolute;right:6px;top:7px;width:26px;height:26px;border:0;border-radius:7px;background:transparent;color:#8a95a8;font-size:13px;cursor:pointer;transition:transform .15s}.caret:hover{background:#f1ebff;color:#7c4dde}.dash:not(.open) .caret{transform:rotate(-90deg)}.subviews .nav.sub{height:32px;padding:0 8px}
   .none{padding:4px 8px;color:#8a95a8;font-size:11px}
   .main{flex:1;min-width:0}
-  .topbar{height:62px;background:#fff;border-bottom:1px solid #e9ecf4;display:flex;align-items:center;gap:12px;padding:0 32px}
+  .topbar{height:52px;background:#fff;border-bottom:1px solid #e9ecf4;display:flex;align-items:center;gap:12px;padding:0 32px}
   .topbar strong{color:#3e4860}.search{display:flex;align-items:center;gap:8px;flex:1;max-width:420px;background:#f4f6fb;border:1px solid #e6eaf3;border-radius:10px;padding:0 12px;margin:0 12px}.search:focus-within{border-color:#8da2f0;background:#fff}.search span{color:#8a95a8;font-size:18px}.search input{border:0;outline:0;background:transparent;flex:1;min-width:0;padding:9px 0;font-size:13px;color:#29344c;font-family:inherit}.actions{margin-left:auto;display:flex;align-items:center;gap:8px}.actions form{margin:0}.actions small{color:#139488;font-weight:700;font-size:12px}
   .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:9px;padding:8px 14px;font-size:12px;font-weight:700;text-decoration:none;cursor:pointer;font-family:inherit}
   .cfg{background:#f1ebff;color:#6a3fd1}.cfg:hover,.cfg.on{background:#6a3fd1;color:#fff}
@@ -130,7 +130,8 @@
   .nav.sub{padding-left:28px;font-size:13px}.mcount{margin-left:auto;background:#2f7cf6;color:#fff;border-radius:999px;font-size:11px;padding:1px 8px}.who{color:#6a3fd1;font-weight:700}
   .out{background:#fff0f1;color:#c24457}.out:hover{background:#c24457;color:#fff}
   .purge{background:#fff0f1;color:#c24457}.purge:hover{background:#c24457;color:#fff}
-  .content{max-width:2200px;margin:auto;padding:32px}
+  /* Compact frame: little dead space above each page (admin UI rule: no wasted vertical space). */
+  .content{max-width:2200px;margin:auto;padding:16px 24px 24px}
   .menu{display:none;border:0;background:transparent;color:#4b5e86;font-size:19px}
   .short-label{display:none}
   @media(max-width:900px){.sidebar{position:fixed;z-index:60;transform:translateX(-100%);transition:transform .2s;height:100%;max-height:100dvh;overflow-y:auto;overscroll-behavior:contain}.sidebar.expanded{transform:none;box-shadow:10px 0 25px #151c2d18}.nav-scrim{display:block;position:fixed;inset:0;z-index:59;border:0;background:#151c2d66}.menu{display:inline-grid;place-items:center;min-width:40px;min-height:40px}.topbar{padding:0 12px;position:sticky;top:0;z-index:40}.content{padding:20px 14px}.topbar strong{display:none}.search{margin:0}.purge,.ver{display:none!important}}

@@ -88,12 +88,12 @@
   <section class="card"><h1>Finance</h1><p class="muted">{('error' in data && data.error) || 'Finance needs PostgreSQL storage (AADOS_STORAGE=postgres) and the latest database migration.'}</p></section>
 {:else}
   <header class="head">
-    <div><h1>Finance &amp; Investments</h1><small class="muted">Prices {D.lastRefresh ? `updated ${when(D.lastRefresh.refreshedAt)} · Yahoo (delayed)` : 'not refreshed yet'}{D.lastRefresh?.failedTickers?.length ? ` · ${D.lastRefresh.failedTickers.length} without a quote` : ''}</small></div>
+    <nav class="tabs">{#each TABS as [t, l] (t)}<button class:on={tab === t} onclick={() => go(t)}>{l}{#if t === 'insights' && D.signals.length}<i>{D.signals.length}</i>{/if}{#if t === 'plans' && openDecisions.length}<i>{openDecisions.length}</i>{/if}</button>{/each}</nav>
     <span class="sp"></span>
+    <small class="muted">Prices {D.lastRefresh ? `updated ${when(D.lastRefresh.refreshedAt)} · Yahoo (delayed)` : 'not refreshed yet'}{D.lastRefresh?.failedTickers?.length ? ` · ${D.lastRefresh.failedTickers.length} without a quote` : ''}</small>
     <select bind:value={owner} aria-label="Owner"><option value="">All owners</option>{#each D.owners as o (o)}<option>{o}</option>{/each}</select>
     <button class="primary" disabled={Boolean(busy)} onclick={() => act('refresh', {}, 'Prices refreshed.')}>{busy === 'refresh' ? 'Refreshing…' : '↻ Refresh prices'}</button>
   </header>
-  <nav class="tabs">{#each TABS as [t, l] (t)}<button class:on={tab === t} onclick={() => go(t)}>{l}{#if t === 'insights' && D.signals.length}<i>{D.signals.length}</i>{/if}{#if t === 'plans' && openDecisions.length}<i>{openDecisions.length}</i>{/if}</button>{/each}</nav>
   {#if notice}<div class="notice">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}
   {#if D.summary.missingPrices.length || D.summary.stalePrices.length}<div class="warn">⚠ {D.summary.missingPrices.length ? `${D.summary.missingPrices.length} holding(s) have no price (excluded from totals): ${D.summary.missingPrices.slice(0, 6).map((h) => h.ticker).join(', ')}. ` : ''}{D.summary.stalePrices.length ? `${D.summary.stalePrices.length} price(s) are older than a day.` : ''}</div>{/if}
 
@@ -109,7 +109,7 @@
     </div>
     {#if changes}<div class="periods">{#each [['Week', changes.week], ['Month', changes.month], ['YTD', changes.ytd], ['Year', changes.year]] as [l, c] (l)}{@const cc = c as any}<span>{l}: <b class={tone(cc.change)}>{cc.percent == null ? '—' : `${usd(cc.change)} (${pctf(cc.percent)})`}</b></span>{/each}</div>{/if}
     <section class="card"><div class="row"><h2>Portfolio value</h2><span class="sp"></span>{#each RANGES as r (r)}<button class="chip" class:on={range === r} onclick={() => (range = r)}>{r}</button>{/each}</div>
-      <LineChart series={[{ name: 'Total', color: '#2f7cf6', points: series.filter((p) => p.date >= from) }, { name: 'Cost basis', color: '#a0a8b8', dashed: true, points: D.series.filter((p) => p.date >= from).map((p) => ({ date: p.date, value: p.cost })) }]} /></section>
+      {#if series.some((p) => p.value)}<LineChart series={[{ name: 'Total', color: '#2f7cf6', points: series.filter((p) => p.date >= from) }, { name: 'Cost basis', color: '#a0a8b8', dashed: true, points: D.series.filter((p) => p.date >= from).map((p) => ({ date: p.date, value: p.cost })) }]} />{:else}<p class="muted">No portfolio history yet.</p>{/if}</section>
     <div class="grid2">
       {#each [['By account type', D.summary.byType], ['By owner', D.summary.byOwner], ['By category', D.summary.byCategory], ['By asset class', { Stocks: D.summary.buckets.stocks, Funds: D.summary.buckets.funds, Cash: D.summary.buckets.cash, 'Real estate (funds/other)': D.summary.buckets.realEstateOther, 'Real estate (properties)': D.summary.realEstateValue }]] as [title, rec] (title)}
         {@const r = rec as Record<string, number>}<section class="card"><h2>{title}</h2>{#each bars(r).slice(0, 10) as [k, v] (k)}<div class="bar"><span>{k}</span><div><i style="width:{(v / Math.max(1, totalOf(r))) * 100}%"></i></div><b>{usd(v)}</b><small>{((v / Math.max(1, totalOf(r))) * 100).toFixed(1)}%</small></div>{:else}<p class="muted">No data.</p>{/each}</section>
@@ -236,7 +236,7 @@
 
 <style>
   main{color:#29344c;font-size:13px}h1{margin:0;font-size:22px}h2{margin:0 0 8px;font-size:15px}h3{margin:0 0 6px;font-size:13px}
-  .head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.sp{flex:1}.muted{color:#8a95a8}.small{font-size:12px}
+  .head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid #e4e9f2}.head .tabs{border-bottom:0;margin-bottom:0}.sp{flex:1}.muted{color:#8a95a8}.small{font-size:12px}
   .tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid #e4e9f2;margin-bottom:10px}.tabs button{border:0;background:none;padding:8px 12px;font-weight:700;color:#53607a;border-bottom:2px solid transparent;border-radius:0}.tabs button.on{color:#2f7cf6;border-bottom-color:#2f7cf6}.tabs i{font-style:normal;background:#2f7cf6;color:#fff;border-radius:999px;font-size:10px;padding:1px 6px;margin-left:5px}
   button,.filebtn{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 11px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}button:disabled{opacity:.5}.primary{background:#2f7cf6;border-color:#2f7cf6;color:#fff}.danger{color:#b53c50}.link{border:0;background:none;padding:0;color:#2f7cf6}.link.big{font-size:15px;color:#1f2a44}
   .filebtn input{display:none}.ic{border:0;background:none;padding:2px 4px;font-size:14px}.small{padding:3px 8px;font-size:11px}.chip{padding:3px 9px;border-radius:999px}.chip.on{background:#2f7cf6;border-color:#2f7cf6;color:#fff}
@@ -244,7 +244,7 @@
   .notice{background:#eef3ff;border:1px solid #cfdcff;color:#2f4fa8;border-radius:9px;padding:8px 12px;margin-bottom:8px}.warn{background:#fff8e6;border:1px solid #f3dfa8;color:#8a6a1c;border-radius:9px;padding:8px 12px;margin-bottom:8px}
   .alerts ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}.alerts li{display:flex;gap:10px;justify-content:space-between;font-size:13px}.alerts li.conn span{color:#a5414d;font-weight:600}
   .card{background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:12px 14px;margin-bottom:10px;overflow-x:auto}
-  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:10px}.tile{background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:12px;display:grid;gap:3px}.tile small{color:#8a95a8;font-weight:700;text-transform:uppercase;font-size:10px;letter-spacing:.5px}.tile b{font-size:19px}.tile.big b{font-size:26px;color:#1f2a44}.tile em{font-style:normal;font-size:12px}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:10px}.tile{background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:9px 12px;display:grid;gap:2px;align-content:start}.tile small{color:#8a95a8;font-weight:700;text-transform:uppercase;font-size:10px;letter-spacing:.5px}.tile b{font-size:19px}.tile.big b{font-size:26px;color:#1f2a44}.tile em{font-style:normal;font-size:12px}
   .periods{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px}.up{color:#1e8a4c}.down{color:#c0392b}
   .row{display:flex;gap:8px;align-items:center}.wrapr{flex-wrap:wrap;margin-bottom:8px}.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px}.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end}
   .bar{display:grid;grid-template-columns:150px 1fr 90px 46px;gap:8px;align-items:center;font-size:12px;margin:3px 0}.bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar div{background:#f0f2f7;border-radius:4px;height:8px}.bar i{display:block;height:8px;border-radius:4px;background:#2f7cf6}.bar b{text-align:right}.bar small{color:#8a95a8;text-align:right}

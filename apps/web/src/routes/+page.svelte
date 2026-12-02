@@ -165,7 +165,7 @@
 </AppShell>
 
 <style>
-  .dash{color:#29344c;font-size:13px;display:grid;gap:14px;max-width:1240px}
+  .dash{color:#29344c;font-size:13px;display:grid;gap:12px}
   .muted{color:#8a95a8}.sp{flex:1}a{color:#3157de}
   h2{margin:0;font-size:14px;font-weight:800}h2 a{color:inherit;text-decoration:none}
   .card{background:#fff;border:1px solid #e4e9f2;border-radius:14px;padding:14px 16px;min-width:0}.card header{display:flex;gap:10px;align-items:baseline;margin-bottom:10px}

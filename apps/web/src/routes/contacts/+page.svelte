@@ -118,7 +118,7 @@
 <svelte:head><title>Contacts · AadOS</title></svelte:head>
 <AppShell title="Contacts">
 <main>
-  <header class="head"><h1>Contacts</h1><small class="muted">{summary ? summary.total.toLocaleString() : '…'} from Google Contacts{data.accounts.length ? ` (${data.accounts.join(', ')})` : ''}</small><span class="sp"></span><nav class="views"><button class:on={view === 'all'} onclick={() => (view = 'all')}>All</button><button class:on={view === 'duplicates'} onclick={showDuplicates}>Duplicates{dups ? ` ${duplicates.length}` : ''}</button></nav>{#if data.owner}<button disabled={normalizing || !data.contactsWrite} title={data.contactsWrite ? 'Preview and reformat US phone numbers' : 'Reconnect Google Contacts to allow cleanup'} onclick={normalizePhones}>{normalizing ? 'Checking…' : 'Normalize phones'}</button>{/if}<button disabled={refreshing} onclick={refresh}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button></header>
+  <header class="head"><small class="muted">{summary ? summary.total.toLocaleString() : '…'} from Google Contacts{data.accounts.length ? ` (${data.accounts.join(', ')})` : ''}</small><span class="sp"></span><nav class="views"><button class:on={view === 'all'} onclick={() => (view = 'all')}>All</button><button class:on={view === 'duplicates'} onclick={showDuplicates}>Duplicates{dups ? ` ${duplicates.length}` : ''}</button></nav>{#if data.owner}<button disabled={normalizing || !data.contactsWrite} title={data.contactsWrite ? 'Preview and reformat US phone numbers' : 'Reconnect Google Contacts to allow cleanup'} onclick={normalizePhones}>{normalizing ? 'Checking…' : 'Normalize phones'}</button>{/if}<button disabled={refreshing} onclick={refresh}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button></header>
   {#if !data.contactsOn}<div class="alert">Google Contacts is off. {#if data.owner}<a href="/settings/emails">Tick “Contacts” on a Gmail account in Settings → Emails &amp; Calendar</a>.{:else}Ask the owner to turn it on.{/if}</div>{/if}
   {#each data.errors as e (e)}<div class="alert">{e}</div>{/each}
   {#if data.owner && data.contactsReconnect}<div class="alert">Contact cleanup needs Google write access. <a href="/settings/emails#gmail">Select Allow contact editing for the listed Gmail account(s) in Settings → Emails &amp; Calendar</a>.</div>{/if}
@@ -129,7 +129,7 @@
     </section>
   {:else}
   {#if !summary}<p class="muted pad">Loading Google Contacts…</p>{:else}
-  <section class="tiles">{#each summary.tiles as t (t.id)}<button class="tile" class:on={!q.trim() && tile === t.id} onclick={() => pickTile(t.id)}><b>{t.count.toLocaleString()}</b><span>{t.name}</span>{#if t.accountEmail}<small>{t.accountEmail}</small>{/if}</button>{/each}</section>
+  <section class="tiles">{#each summary.tiles.filter((t) => t.count > 0 || tile === t.id) as t (t.id)}<button class="tile" class:on={!q.trim() && tile === t.id} title={t.accountEmail || undefined} onclick={() => pickTile(t.id)}><b>{t.count.toLocaleString()}</b><span>{t.name}</span></button>{/each}</section>
   {/if}
   <section class="labelbar">
     <select aria-label="Google account" value={labelAccountId} onchange={(e) => changeLabelAccount(e.currentTarget.value)}>{#each data.contactAccounts as account (account.id)}<option value={account.id}>{account.email}</option>{/each}</select>
@@ -165,11 +165,11 @@
 </AppShell>
 
 <style>
-  main{color:#29344c;font-size:13px}.head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}h1{margin:0;font-size:22px}h2{margin:0;font-size:18px}h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;color:#8a95a8}.sp{flex:1}.muted{color:#8a95a8}.pad{padding:12px;display:block}
+  main{color:#29344c;font-size:13px}.head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}h2{margin:0;font-size:18px}h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;color:#8a95a8}.sp{flex:1}.muted{color:#8a95a8}.pad{padding:12px;display:block}
   .alert{background:#fff8e6;border:1px solid #f3dfa8;color:#8a6a1c;border-radius:9px;padding:8px 12px;margin-bottom:8px}.alert a{color:#3157de;font-weight:600}
   .views{display:inline-flex;border:1px solid #d9dfeb;border-radius:8px;overflow:hidden}.views button{border:0;border-radius:0}.views button.on{background:#2f7cf6;color:#fff}
   button,.btn{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px;text-decoration:none}button:disabled{opacity:.5;cursor:default}.primary,.btn{background:#2f7cf6;border-color:#2f7cf6;color:#fff}.btn.ghost{background:#fff;color:#43516c;border-color:#d9dfeb}.link{border:0;background:none;padding:0;color:#3157de}.danger{color:#b53c50}
-  .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;margin:8px 0}.tile{display:grid;gap:1px;text-align:left;padding:7px 10px;border-radius:10px;font-weight:600}.tile b{font-size:18px;color:#1f2a44}.tile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile small{color:#8a95a8;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile.on{border-color:#2f7cf6;background:#eef3ff}.more{margin:8px 10px 12px}
+  .tiles{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}.tile{display:inline-flex;gap:6px;align-items:baseline;text-align:left;padding:4px 10px;border-radius:999px;font-weight:600;max-width:240px}.tile b{font-size:13px;color:#1f2a44}.tile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile.on{border-color:#2f7cf6;background:#eef3ff}.more{margin:8px 10px 12px}
   .labelbar{display:flex;gap:6px;align-items:center;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:7px;margin:8px 0}.labelbar select{border:1px solid #d9dfeb;border-radius:7px;padding:5px 7px;max-width:260px;color:#43516c;background:#fff}
   .wrap{display:grid;grid-template-columns:340px minmax(0,1fr);gap:12px;height:calc(100vh - 178px)}.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;overflow:auto;min-height:0}.pane{padding:14px}
   .list input[type=search]{margin:10px;width:calc(100% - 20px);box-sizing:border-box;border:1px solid #d9dfeb;border-radius:9px;padding:8px 10px;font:inherit}

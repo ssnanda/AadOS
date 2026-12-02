@@ -195,7 +195,7 @@
 </AppShell>
 
 <style>
-  .wrap{display:grid;gap:12px;max-width:1200px}
+  .wrap{display:grid;gap:12px}
   .tabs{display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #e6e9f0;padding-bottom:8px}
   .tabs button{border:0;background:none;padding:7px 12px;border-radius:8px;font-weight:600;color:#53607a;cursor:pointer}.tabs button.on{background:#eef2ff;color:#3157de}
   .tabs i{font-style:normal;margin-left:6px;background:#e3e8ff;color:#3157de;border-radius:9px;padding:0 6px;font-size:12px}

@@ -201,11 +201,10 @@
   {#if notice}<div class="alert">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}
   <div class="wrap" class:reading={Boolean(open)}>
     <aside class="boxes">
-      <h2>Shared mailboxes</h2>
       {#if loadingBoxes}<p class="muted">Finding your shared mailboxes…</p>{/if}
-      {#each accounts as a (a.accountId)}<div class="acct"><small>Zoho · {a.email}</small>
+      {#each accounts.filter((x) => x.boxes.length || x.error) as a (a.accountId)}<div class="acct"><small>Zoho · {a.email}</small>
         {#if a.error}<small class="err">{a.error}</small>{/if}
-        {#each a.boxes as b (b.address)}<button class="box" class:on={sel?.accountId === a.accountId && sel?.address === b.address} onclick={() => choose(a.accountId, b)} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{:else}{#if !a.error}<small class="muted">None found for this account.</small>{/if}{/each}
+        {#each a.boxes as b (b.address)}<button class="box" class:on={sel?.accountId === a.accountId && sel?.address === b.address} onclick={() => choose(a.accountId, b)} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
     <section class="list">
@@ -248,10 +247,10 @@
 <style>
   main{color:#29344c;font-size:13px}
   .alert{background:#eef1ff;border:1px solid #cfd8ff;color:#3157de;border-radius:10px;padding:8px 12px;margin-bottom:8px}
-  .wrap{display:grid;grid-template-columns:230px minmax(280px,1fr);gap:12px;height:calc(100vh - 120px)}.wrap.reading{grid-template-columns:200px minmax(260px,28%) minmax(0,1fr)}
+  .wrap{display:grid;grid-template-columns:230px minmax(280px,1fr);gap:12px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:200px minmax(260px,28%) minmax(0,1fr)}
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
-  .boxes{padding:10px;gap:8px}.boxes h2{margin:0;font-size:14px}.acct{display:grid;gap:3px}.acct small{color:#8a95a8}
-  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:7px 9px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
+  .boxes{padding:8px;gap:6px}.acct{display:grid;gap:3px}.acct small{color:#8a95a8}
+  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.search{display:flex;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}.search small{color:#8a95a8;white-space:nowrap}
   .seg{display:flex}.seg button{border-radius:0;padding:5px 10px}.seg button:first-child{border-radius:7px 0 0 7px}.seg button:last-child{border-radius:0 7px 7px 0;border-left:0}.seg .on{background:#3157de;border-color:#3157de;color:#fff}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
@@ -259,7 +258,7 @@
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .r1{display:flex;justify-content:space-between;gap:6px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .more{margin:10px auto}.pad{padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
+  .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
   .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px}.alt{max-width:0;opacity:0;overflow:hidden;white-space:nowrap;padding-left:0;padding-right:0;border-width:1px 0;pointer-events:none;transition:.15s}.pair:hover>button:first-child,.pair:focus-within>button:first-child{border-radius:7px 0 0 7px}.pair:hover .alt,.pair:focus-within .alt{max-width:120px;opacity:1;padding:5px 10px;border-width:1px;border-left:0;border-radius:0 7px 7px 0;pointer-events:auto}.acts nav{display:flex;gap:4px}.acts button.on{background:#eef1ff;color:#3157de}.find{padding:7px 12px;border-bottom:1px solid #eef0f5}.find input{width:100%;box-sizing:border-box}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}

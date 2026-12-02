@@ -49,9 +49,9 @@
 <AppShell title="Calendar">
 <main>
   <header>
-    <div><h1>{title}</h1><p>{data.total} event{data.total === 1 ? '' : 's'}{data.canEditAny ? '' : ' · read-only'} · {data.tz}{#if data.lastSync} · synced {new Date(data.lastSync).toLocaleString()}{/if}</p></div>
+    <div><h1>{title}</h1> <p>{data.total} event{data.total === 1 ? '' : 's'}{data.canEditAny ? '' : ' · read-only'} · {data.tz}{#if data.lastSync} · synced {new Date(data.lastSync).toLocaleString()}{/if}</p></div>
+    {#if data.canEditAny}<button type="button" class="btn newev" onclick={() => (eventForm = { date: data.date })}>＋ New event</button>{:else if data.enabled}<a class="btn" href="/settings/emails" title="Grant AadOS permission to add and edit events">Allow calendar editing</a>{/if}
   </header>
-  {#if data.canEditAny}<button type="button" class="btn newev" onclick={() => (eventForm = { date: data.date })}>＋ New event</button>{:else if data.enabled}<a class="btn" href="/settings/emails" title="Grant AadOS permission to add and edit events">Allow calendar editing</a>{/if}
   {#each data.errors as e (e.id)}<div class="alert">{e.label}: {e.message} · <a href="/settings/emails#acct-{e.id}">Settings</a></div>{/each}
 
   <div class="bar">
@@ -117,8 +117,8 @@
 {#if eventForm}<EventForm calendars={data.calendars} tz={data.tz} date={eventForm.date} existing={eventForm.existing ?? null} onclose={() => (eventForm = null)} onsaved={async () => { openRef = ''; await invalidateAll(); }} />{/if}
 
 <style>
-  .newev{background:#3157de;border-color:#3157de;color:#fff;margin-bottom:10px}.cell{position:relative}.add{position:absolute;top:4px;right:4px;border:0;background:none;color:#8da2f0;font-size:13px;cursor:pointer;opacity:0;padding:0 4px}.cell:hover .add{opacity:1}.add:hover{color:#3157de}
-  main{max-width:1150px}header{display:flex;gap:16px;align-items:flex-start;margin-bottom:12px}header>div{flex:1;min-width:0}h1{margin:0 0 3px;font-size:22px}header p{margin:0;color:#8a95a8;font-size:12px}
+  .newev{background:#3157de;border-color:#3157de;color:#fff}.cell{position:relative}.add{position:absolute;top:4px;right:4px;border:0;background:none;color:#8da2f0;font-size:13px;cursor:pointer;opacity:0;padding:0 4px}.cell:hover .add{opacity:1}.add:hover{color:#3157de}
+  header{display:flex;gap:16px;align-items:center;margin-bottom:8px}header>div{flex:1;min-width:0;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}h1{margin:0;font-size:20px}header p{margin:0;color:#8a95a8;font-size:12px}
   .btn{border:1px solid #d9dfeb;background:#fff;border-radius:9px;padding:7px 12px;color:#43516c;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;display:inline-block}.btn:hover{border-color:#8da2f0}.btn.nav{padding:7px 11px}
   .alert{padding:9px 14px;border-radius:9px;margin-bottom:10px;font-size:13px}.alert{background:#fff0f1;color:#a5414d}.alert a{color:#a5414d;font-weight:700}
   .bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.views{margin-left:auto;display:inline-flex;background:#fff;border:1px solid #e4e9f2;border-radius:10px;overflow:hidden}.views a{padding:7px 14px;font-size:13px;font-weight:700;color:#53607a;text-decoration:none}.views a.on{background:#3157de;color:#fff}
