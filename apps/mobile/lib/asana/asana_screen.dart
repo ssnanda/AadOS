@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/api.dart';
 import '../core/ui.dart';
 import 'asana_api.dart';
+import 'rich_comment.dart';
 
 const _filters = [('due', 'Due'), ('incoming', 'Incoming'), ('todo', 'To do'), ('doing', 'Doing'), ('upcoming', 'Upcoming'), ('nodate', 'No date'), ('all', 'All')];
 
@@ -508,7 +509,7 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${str(c['author'] ?? c['by'])}${str(c['at'] ?? c['createdAt']).isNotEmpty ? ' · ${_ago(str(c['at'] ?? c['createdAt']))}' : ''}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
-                SelectableText(str(c['text'])),
+                RichComment(html: str(c['html']), text: str(c['text'])),
               ]),
             ),
           Row(children: [
