@@ -144,8 +144,9 @@ class DashboardScreenState extends State<DashboardScreen> {
                 crossAxisSpacing: 8,
                 childAspectRatio: 2.4,
                 children: [
+                  // Like the inbox strip: a metric with nothing in it is hidden.
                   for (final (icon, label, n, q, color) in metrics)
-                    if (q.view != 'leads' || n > 0) _Metric(icon: icon, label: label, count: n, color: color, onTap: () => widget.onOpen(q)),
+                    if (n > 0) _Metric(icon: icon, label: label, count: n, color: color, onTap: () => widget.onOpen(q)),
                 ],
               ),
             ),

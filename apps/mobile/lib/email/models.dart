@@ -291,10 +291,16 @@ class ComposeDraft {
         quoted = _str(j['quoted']),
         provider = _str(j['provider']),
         text = _str(j['template']),
-        templateTitle = _str(j['templateTitle']);
+        templateTitle = _str(j['templateTitle']),
+        signatures = [for (final s in (j['signatures'] as List? ?? const [])) if (s is Map) (id: _str(s['id']), name: _str(s['name']))],
+        // The residential template is the whole message: no signature by default.
+        signature = residential ? '' : _str(j['signature']);
   final String mode; // reply | replyAll | forward
   final bool residential;
   final String from, to, cc, subject, quoted, provider, text, templateTitle;
+  /// The account's own signatures (id + name) and the default pick ('' = none).
+  final List<({String id, String name})> signatures;
+  final String signature;
 }
 
 class RelatedResult {

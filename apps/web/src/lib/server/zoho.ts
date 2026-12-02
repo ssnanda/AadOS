@@ -368,8 +368,15 @@ export async function zohoHeaders(state: AadOSState, account: MailAccount, folde
   for (const [k, v] of Object.entries(r.data?.headerContent || {})) out[k.toLowerCase()] = Array.isArray(v) ? v.map(String).join(', ') : String(v ?? '');
   return out;
 }
-type ZohoOutgoing = { from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; text: string };
-const zohoBody = (m: ZohoOutgoing) => ({ fromAddress: m.from, toAddress: m.to.join(','), ...(m.cc.length ? { ccAddress: m.cc.join(',') } : {}), ...(m.bcc.length ? { bccAddress: m.bcc.join(',') } : {}), subject: m.subject, content: m.text, mailFormat: 'plaintext' });
+/** `html` set = sent as HTML (mailFormat "html"); otherwise plain text. */
+type ZohoOutgoing = { from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; text: string; html?: string };
+const zohoBody = (m: ZohoOutgoing) => ({ fromAddress: m.from, toAddress: m.to.join(','), ...(m.cc.length ? { ccAddress: m.cc.join(',') } : {}), ...(m.bcc.length ? { bccAddress: m.bcc.join(',') } : {}), subject: m.subject, content: m.html || m.text, mailFormat: m.html ? 'html' : 'plaintext' });
+/** Documented "Get user signatures": GET /accounts/signature → data[] of { id, name, content (HTML) }. Needs only accounts.READ. */
+export async function zohoSignatures(state: AadOSState, account: MailAccount): Promise<{ id: string; name: string; html: string }[]> {
+  const r = await api(state, account, '/accounts/signature');
+  const list = Array.isArray(r.data) ? r.data : Array.isArray(r.data?.signatures) ? r.data.signatures : [];
+  return list.map((x: Record<string, unknown>) => ({ id: String(x.id ?? x.signatureId ?? ''), name: String(x.name ?? x.signatureName ?? 'Signature'), html: String(x.content ?? x.signatureContent ?? '') })).filter((x: { id: string; html: string }) => x.id && x.html.trim());
+}
 async function zohoPost(state: AadOSState, account: MailAccount, path: string, body: unknown) {
   const token = await accessToken(state, account);
   const res = await fetchRetry(`${mailHost(state.zoho.dataCenter)}/api${path}`, { method: 'POST', headers: { Authorization: `Zoho-oauthtoken ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, { attempts: 1 });

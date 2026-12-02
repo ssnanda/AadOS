@@ -27,7 +27,7 @@ export const POST = async ({ request, locals }) => {
       case 'send': {
         if (rateLimited('send', 20)) return json({ error: 'Too many messages in a minute.' }, { status: 429 });
         const mode: Mode = MODES.includes(b.mode) ? b.mode : 'reply';
-        return json(await send(key, { mode, to: String(b.to || '').slice(0, 2000), cc: String(b.cc || '').slice(0, 2000), bcc: String(b.bcc || '').slice(0, 2000), subject: String(b.subject || '').slice(0, 500), text: String(b.text || '').slice(0, 100_000), attachments: b.attachments === true, residential: b.residential === true }));
+        return json(await send(key, { mode, to: String(b.to || '').slice(0, 2000), cc: String(b.cc || '').slice(0, 2000), bcc: String(b.bcc || '').slice(0, 2000), subject: String(b.subject || '').slice(0, 500), text: String(b.text || '').slice(0, 100_000), attachments: b.attachments === true, residential: b.residential === true, quote: b.quote === true, signature: String(b.signature || '').slice(0, 320) }));
       }
       case 'related': return json(await related(key, b.scope === 'domain' ? 'domain' : 'sender', b.sameSubject === true));
       case 'rules': return json(await rules(String(b.accountId || '')));

@@ -27,6 +27,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   late bool _showCc = widget.draft.cc.isNotEmpty;
   bool _showQuoted = false, _sending = false, _ai = false;
   late bool _attachments = widget.draft.mode == 'forward';
+  late String _signature = widget.draft.signature;
 
   String get _title => switch (widget.draft.mode) { 'replyAll' => 'Reply all', 'forward' => 'Forward', _ => widget.draft.residential ? 'Residential reply' : 'Reply' };
 
@@ -74,9 +75,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
           cc: _cc.text,
           bcc: _bcc.text,
           subject: _subject.text,
-          text: '${_text.text}${widget.draft.quoted}',
+          text: _text.text,
           attachments: _attachments,
-          residential: widget.draft.residential);
+          residential: widget.draft.residential,
+          signature: _signature);
       if (mounted) Navigator.of(context).pop(note.isEmpty ? 'Sent.' : 'Sent. $note');
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message);
@@ -160,6 +162,25 @@ class _ComposeScreenState extends State<ComposeScreen> {
               decoration: const InputDecoration(border: InputBorder.none, hintText: 'Write your message…'),
             ),
           ),
+          if (widget.draft.signatures.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                SizedBox(width: 62, child: Text('Signature', style: TextStyle(color: cs.onSurfaceVariant))),
+                Expanded(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    underline: const SizedBox(),
+                    value: widget.draft.signatures.any((s) => s.id == _signature) ? _signature : '',
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('No signature')),
+                      for (final s in widget.draft.signatures) DropdownMenuItem(value: s.id, child: Text(s.name, overflow: TextOverflow.ellipsis)),
+                    ],
+                    onChanged: (v) => setState(() => _signature = v ?? ''),
+                  ),
+                ),
+              ]),
+            ),
           if (widget.draft.mode == 'forward')
             SwitchListTile(value: _attachments, onChanged: (v) => setState(() => _attachments = v), title: const Text('Include attachments')),
           if (widget.draft.quoted.trim().isNotEmpty) ...[

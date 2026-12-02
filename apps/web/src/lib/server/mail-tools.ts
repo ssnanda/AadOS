@@ -2,9 +2,9 @@
 // Send), "More from this sender", and Gmail filters (Rules).
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from './aados-store';
 import { buildRows, type InboxRow } from './inbox';
-import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
-import { fetchZohoBody, replyZoho, sendZoho, zohoHeaders, zohoRequest } from './zoho';
-import { addresses, buildMime, quote, recipients, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
+import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, gmailSignatures, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
+import { fetchZohoBody, replyZoho, sendZoho, zohoHeaders, zohoRequest, zohoSignatures } from './zoho';
+import { addresses, buildMime, quote, quoteHtml, recipients, textToHtml, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
 import { extractContact } from './lead-contacts';
 
@@ -19,7 +19,7 @@ function locate(s: AadOSState, key: string) {
   return { row, item, pipeline, account };
 }
 
-export type Details = { from: string; to: string; cc: string; replyTo: string; subject: string; date: string; account: string; provider: string; unsubscribe: { url: string; mailto: string }; canSend: boolean; canFilter: boolean; canModify: boolean; text: string; headers: Headers; threadId: string };
+export type Details = { from: string; to: string; cc: string; replyTo: string; subject: string; date: string; account: string; provider: string; unsubscribe: { url: string; mailto: string }; canSend: boolean; canFilter: boolean; canModify: boolean; text: string; html: string; headers: Headers; threadId: string };
 
 /** Headers + plain text of one message (read-only provider calls; token refreshes are saved). */
 export async function details(key: string): Promise<Details> {
@@ -37,7 +37,7 @@ export async function details(key: string): Promise<Details> {
     const unsub = unsubscribeFromHeader(headers['list-unsubscribe']);
     if (!unsub.url && html) unsub.url = unsubscribeFromHtml(html);
     out = { from: headers.from || item.sender, to: headers.to || '', cc: headers.cc || '', replyTo: headers['reply-to'] || '', subject: headers.subject || item.subject, date: headers.date || item.receivedAt, account: account.email, provider: account.provider,
-      unsubscribe: unsub, canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), canModify: Boolean(account.canModify), text: (text || htmlToText(html)).slice(0, 20000), headers, threadId };
+      unsubscribe: unsub, canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), canModify: Boolean(account.canModify), text: (text || htmlToText(html)).slice(0, 20000), html: html.length > 2_000_000 ? '' : html, headers, threadId };
   });
   return out!;
 }
@@ -52,7 +52,32 @@ export async function prepare(key: string, mode: Mode) {
     const prospect = extractContact('', d.text, d.from).email;
     if (prospect) r.to = [prospect, ...r.to.filter((a) => !/@([\w-]+\.)*rent\.com$/i.test(a.replace(/^.*</, '').replace(/>$/, '')))];
   }
-  return { mode, from: d.account, to: r.to.join(', '), cc: r.cc.join(', '), subject: subjectFor(mode, d.subject), quoted: quote(mode, { ...d.headers, from: d.from, subject: d.subject, date: d.date }, d.text), canSend: d.canSend, provider: d.provider };
+  const h = { ...d.headers, from: d.from, subject: d.subject, date: d.date };
+  const sigs = await signatures(key).catch(() => []);
+  return { mode, from: d.account, to: r.to.join(', '), cc: r.cc.join(', '), subject: subjectFor(mode, d.subject), quoted: quote(mode, h, d.text), quotedHtml: quoteHtml(mode, h, d.html, d.text),
+    signatures: sigs, signature: sigs[0]?.id || '', canSend: d.canSend, provider: d.provider };
+}
+
+export type Signature = { id: string; name: string; html: string };
+/** The account's own signatures (Zoho: user signatures; Gmail: send-as signatures, default first). Read-only. */
+export async function signatures(key: string): Promise<Signature[]> {
+  let out: Signature[] = [];
+  await updateStateDetached(async (s) => {
+    const { account } = locate(s, key);
+    out = account.provider === 'gmail' ? await gmailSignatures(s, account) : await zohoSignatures(s, account);
+  });
+  return out;
+}
+/** Reply body as HTML: typed text, then the chosen signature, then the original laid out like Zoho; plus the plain-text twin. */
+async function htmlReply(key: string, mode: Mode, text: string, signatureId: string): Promise<{ text: string; html: string }> {
+  const d = await details(key);
+  const h = { ...d.headers, from: d.from, subject: d.subject, date: d.date };
+  const sig = signatureId && signatureId !== 'none' ? (await signatures(key).catch(() => [])).find((x) => x.id === signatureId) : undefined;
+  const sigText = sig ? htmlToText(sig.html).trim() : '';
+  return {
+    text: `${text}${sigText ? `\n\n${sigText}` : ''}${quote(mode, h, d.text)}`,
+    html: `<div style="font-family:Verdana,Arial,sans-serif;font-size:10pt">${textToHtml(text)}${sig ? `<br><div class="aados-signature">${sig.html}</div>` : ''}${quoteHtml(mode, h, d.html, d.text)}</div>`
+  };
 }
 
 const RESIDENTIAL_ADDRESS = 'leads@intlord.com';
@@ -127,11 +152,14 @@ const list = (v: string) => v.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
 const MAX_FORWARD_BYTES = 20 * 1024 * 1024;
 
 /** Send what the owner wrote. Reply/reply-all stay in the original thread; Gmail forwards can carry the attachments. */
-export async function send(key: string, m: { mode: Mode; to: string; cc: string; bcc: string; subject: string; text: string; attachments: boolean; residential?: boolean }) {
+/** `quote: true` (current clients): `text` is only what the owner typed; the server adds the signature and the original
+ *  as HTML. Older clients send the plain quoted text inside `text` and get a plain-text message. */
+export async function send(key: string, m: { mode: Mode; to: string; cc: string; bcc: string; subject: string; text: string; attachments: boolean; residential?: boolean; quote?: boolean; signature?: string }) {
   for (const [label, v] of [['To', m.to], ['Cc', m.cc], ['Bcc', m.bcc]] as const) if (v.trim() && !validAddressList(v)) throw new Error(`${label} contains an invalid address.`);
   if (!list(m.to).length && !list(m.cc).length && !list(m.bcc).length) throw new Error('Add at least one recipient.');
   if (!m.subject.trim()) throw new Error('Add a subject.');
   let note = '';
+  const body = m.quote ? await htmlReply(key, m.mode, m.text, m.signature || '') : { text: m.text, html: '' };
   await updateStateDetached(async (s) => {
     const { item, account } = locate(s, key);
     if (!account.canSend) throw new Error(`${account.email}: AadOS may not send from this account yet. Settings → Emails → “Allow changes”.`);
@@ -146,14 +174,14 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
         }
       }
       const t = m.mode === 'forward' ? { inReplyTo: '', references: '' } : threading(headers);
-      const raw = buildMime({ from: account.email, to: list(m.to), cc: list(m.cc), bcc: list(m.bcc), subject: m.subject, text: m.text, inReplyTo: t.inReplyTo, references: t.references, attachments: files });
+      const raw = buildMime({ from: account.email, to: list(m.to), cc: list(m.cc), bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, inReplyTo: t.inReplyTo, references: t.references, attachments: files });
       await sendGmail(s, account, raw, m.mode === 'forward' ? '' : threadId);
     } else {
       const residential = m.residential === true;
       if (residential && !account.email.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord mailboxes.');
       const cc = list(m.cc);
       if (residential && !cc.some((a) => a.toLowerCase() === RESIDENTIAL_ADDRESS)) cc.push(RESIDENTIAL_ADDRESS);
-      const out = { from: residential ? RESIDENTIAL_ADDRESS : account.email, to: list(m.to), cc, bcc: list(m.bcc), subject: m.subject, text: m.text };
+      const out = { from: residential ? RESIDENTIAL_ADDRESS : account.email, to: list(m.to), cc, bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined };
       if (m.mode === 'forward') { await sendZoho(s, account, out); if (m.attachments) note = 'Zoho forwards are sent without the original attachments.'; }
       else await replyZoho(s, account, item.messageId, out);
     }

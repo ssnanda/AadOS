@@ -434,6 +434,14 @@ export async function sendGmail(state: AadOSState, account: MailAccount, rawMime
   const r = await json(await gmailFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: auth, body: JSON.stringify({ raw: Buffer.from(rawMime, 'utf8').toString('base64url'), ...(threadId ? { threadId } : {}) }) }));
   return String(r.id || '');
 }
+/** Signatures of the account's send-as addresses (users.settings.sendAs; readable with gmail.readonly). The default
+ *  send-as address comes first. */
+export async function gmailSignatures(state: AadOSState, account: MailAccount): Promise<{ id: string; name: string; html: string }[]> {
+  const r = await json(await gmailFetch('https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs', { headers: { Authorization: `Bearer ${await token(state, account)}` } }));
+  const list: { sendAsEmail?: string; signature?: string; isDefault?: boolean }[] = Array.isArray(r.sendAs) ? r.sendAs : [];
+  return list.filter((x) => x.sendAsEmail && String(x.signature || '').trim()).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)))
+    .map((x) => ({ id: String(x.sendAsEmail), name: String(x.sendAsEmail), html: String(x.signature) }));
+}
 /** Gmail may omit criteria or action (e.g. forward-only filters). */
 export type GmailFilter = { id: string; criteria?: { from?: string; to?: string; subject?: string; query?: string }; action?: { addLabelIds?: string[]; removeLabelIds?: string[]; forward?: string } };
 /** Gmail filters (Settings → Filters) — the server-side rules. Requires gmail.settings.basic. */

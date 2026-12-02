@@ -77,8 +77,9 @@ class MailApi {
   Future<ComposeDraft> prepareResidential(String key) async => ComposeDraft.fromJson(await _tool('prepareResidential', key), mode: 'reply', residential: true);
 
   /// Sends only on this explicit call. Returns the server's note ('' = none).
-  Future<String> send(String key, {required String mode, required String to, required String cc, required String bcc, required String subject, required String text, required bool attachments, bool residential = false}) async {
-    final r = await _tool('send', key, {'mode': mode, 'to': to, 'cc': cc, 'bcc': bcc, 'subject': subject, 'text': text, 'attachments': attachments, 'residential': residential}, const Duration(seconds: 90));
+  Future<String> send(String key, {required String mode, required String to, required String cc, required String bcc, required String subject, required String text, required bool attachments, bool residential = false, String signature = ''}) async {
+    // quote: true = `text` is only what was typed; the server adds the signature and the original email as HTML.
+    final r = await _tool('send', key, {'mode': mode, 'to': to, 'cc': cc, 'bcc': bcc, 'subject': subject, 'text': text, 'attachments': attachments, 'residential': residential, 'quote': true, 'signature': signature}, const Duration(seconds: 90));
     return (r['note'] ?? '').toString();
   }
 
