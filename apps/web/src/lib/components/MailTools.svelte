@@ -82,6 +82,26 @@
   }
   const frame = (html: string) => `<base target="_blank"><style>body{margin:8px;font:13px/1.45 Verdana,Arial,sans-serif;color:#222}img{max-width:100%}</style>${html}`;
   const fit = (e: Event) => { const f = e.currentTarget as HTMLIFrameElement; const h = f.contentDocument?.body?.scrollHeight; if (h) f.style.height = `${Math.min(h + 24, 360)}px`; };
+  // Preview before sending: the whole email as it will go out, or one attached file (from the bytes already read).
+  let pv = $state<{ title: string; html?: string; url?: string; image?: boolean } | null>(null);
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const PREVIEWABLE = /^(image\/(png|jpe?g|gif|webp|svg\+xml)|application\/pdf|text\/)/;
+  function closePreview() { if (pv?.url) URL.revokeObjectURL(pv.url); pv = null; }
+  function previewEmail() {
+    if (!compose) return;
+    const body = esc(compose.text).replace(/\r?\n/g, '<br>');
+    const quoted = compose.quotedHtml || (compose.quoted ? `<pre>${esc(compose.quoted)}</pre>` : '');
+    closePreview();
+    pv = { title: compose.subject || '(no subject)', html: `<div style="font-family:Verdana,Arial,sans-serif;font-size:10pt">${body}${sigHtml ? `<br><div>${sigHtml}</div>` : ''}${quoted}</div>` };
+  }
+  function previewFile(f: { name: string; mime: string; data: string }) {
+    const bin = atob(f.data), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+    if (!PREVIEWABLE.test(f.mime)) { const a = document.createElement('a'); a.href = url; a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10_000); return; }
+    closePreview();
+    pv = { title: f.name, url, image: f.mime.startsWith('image/') };
+  }
   const kb = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   async function sendNow() {
     if (!compose) return;
@@ -106,6 +126,8 @@
   const describe = (f: { criteria?: Record<string, string>; action?: { addLabelIds?: string[]; removeLabelIds?: string[] } }) =>
     `${Object.entries(f.criteria || {}).map(([k, v]) => `${k}: ${v}`).join(', ')} → ${[...(f.action?.addLabelIds || []).map((l) => `label ${labelName(l)}`), ...(f.action?.removeLabelIds?.includes('UNREAD') ? ['mark read'] : []), ...(f.action?.removeLabelIds?.includes('INBOX') ? ['skip inbox'] : [])].join(', ') || 'no action'}`;
 </script>
+
+<svelte:window onkeydown={(e) => { if (pv && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePreview(); } }} />
 
 {#snippet buttons(where: 'top' | 'bottom')}
     {@render lead?.()}
@@ -153,7 +175,7 @@
       <div class="actions">
         <button class="send" disabled={busy === 'send'}>Send</button>
         {#if aiAvailable}<button type="button" onclick={aiDraft} disabled={!!busy}>✦ {compose.text.trim() ? 'Polish with AI' : 'Draft with AI'}</button>{/if}
-        <button type="button" onclick={() => fileInput?.click()} disabled={!!busy}>📎 Attach</button><input type="file" multiple hidden bind:this={fileInput} onchange={(e) => addFiles(e.currentTarget.files)}>
+        <button type="button" onclick={() => fileInput?.click()} disabled={!!busy}>📎 Attach</button><button type="button" onclick={previewEmail}>👁 Preview</button><input type="file" multiple hidden bind:this={fileInput} onchange={(e) => addFiles(e.currentTarget.files)}>
         {#if compose.mode === 'forward'}<label class="chk"><input type="checkbox" bind:checked={compose.attachments}> Include original attachments</label>{/if}
         <span class="sp"></span><button type="button" onclick={() => (compose = null)}>Discard</button>
       </div>
@@ -163,7 +185,7 @@
       {#if compose.showBcc}<div class="row"><label for="c-bcc">Bcc</label><input id="c-bcc" bind:value={compose.bcc}></div>{/if}
       <div class="row"><label for="c-subj">Subject</label><input id="c-subj" bind:value={compose.subject}></div>
       <textarea bind:value={compose.text} rows="7" placeholder="Write your message…" aria-label="Message" ondragover={(e) => e.preventDefault()} ondrop={(e) => { if (e.dataTransfer?.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } }}></textarea>
-      {#if compose.files.length}<div class="files">{#each compose.files as f, i (i)}<span class="file">📎 {f.name} <small>{kb(f.size)}</small><button type="button" class="link" aria-label={`Remove ${f.name}`} onclick={() => compose && (compose.files = compose.files.filter((_, j) => j !== i))}>×</button></span>{/each}</div>{/if}
+      {#if compose.files.length}<div class="files">{#each compose.files as f, i (i)}<span class="file"><button type="button" class="fname" title={PREVIEWABLE.test(f.mime) ? 'Preview' : 'Download'} onclick={() => previewFile(f)}>📎 {f.name}</button> <small>{kb(f.size)}</small><button type="button" class="link" aria-label={`Remove ${f.name}`} onclick={() => compose && (compose.files = compose.files.filter((_, j) => j !== i))}>×</button></span>{/each}</div>{/if}
       {#if compose.signatures.length}<div class="row"><label for="c-sig">Signature</label><select id="c-sig" bind:value={compose.signature}><option value="">No signature</option>{#each compose.signatures as g (g.id)}<option value={g.id}>{g.name}</option>{/each}</select></div>{/if}
       <!-- Previews of what goes under the typed text, as sent (sandboxed, no scripts): the signature, then behind the
            toggle the whole earlier conversation (the original with everything it quotes). -->
@@ -171,6 +193,15 @@
       <button type="button" class="link" onclick={() => compose && (compose.showQuoted = !compose.showQuoted)}>{compose.showQuoted ? 'Hide' : 'Show'} {compose.mode === 'forward' ? 'forwarded message' : 'quoted text (earlier emails)'}</button>
       {#if compose.showQuoted}<iframe class="quoted" title="Quoted earlier emails" sandbox="allow-same-origin" srcdoc={frame(compose.quotedHtml || `<pre>${compose.quoted.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`)} onload={fit}></iframe>{/if}
     </form>
+    {#if pv}
+      <div class="pvx" role="dialog" aria-modal="true" aria-label={`Preview ${pv.title}`}>
+        <div class="pvbar"><strong>{pv.title}</strong>{#if pv.url}<a href={pv.url} target="_blank" rel="noopener">Open in new tab</a>{/if}<button type="button" onclick={closePreview} title="Close (Esc)">✕</button></div>
+        {#if pv.html}<div class="pvhead"><div><b>From</b> {compose.from}</div><div><b>To</b> {compose.to}</div>{#if compose.cc}<div><b>Cc</b> {compose.cc}</div>{/if}{#if compose.bcc}<div><b>Bcc</b> {compose.bcc}</div>{/if}<div><b>Subject</b> {compose.subject}</div>{#if compose.files.length || (compose.mode === 'forward' && compose.attachments)}<div><b>Attachments</b> {[...compose.files.map((f) => f.name), ...(compose.mode === 'forward' && compose.attachments ? ['original attachments'] : [])].join(', ')}</div>{/if}</div>
+          <iframe title="Email preview" sandbox="allow-same-origin" srcdoc={frame(pv.html)}></iframe>
+        {:else if pv.image}<div class="pvimg"><img src={pv.url} alt={pv.title} /></div>
+        {:else}<iframe title={pv.title} src={pv.url}></iframe>{/if}
+      </div>
+    {/if}
   {/if}
 
   {#if rulesOpen}
@@ -203,7 +234,10 @@
   .find{margin-top:6px}.find input{width:100%;box-sizing:border-box;border:1px solid #e4e9f2;border-radius:8px;padding:6px 9px;font-size:12px}
   /* The reader scrolls as one page; Send/Attach/Discard sit at the form's top (as in Zoho) and stay pinned while scrolling. */
   .compose{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:10px;display:grid;gap:6px;background:#fbfcff}
-  .files{display:flex;flex-wrap:wrap;gap:6px}.file{display:inline-flex;align-items:center;gap:5px;border:1px solid #e4e9f2;border-radius:6px;padding:3px 7px;font-size:12px;background:#fff}.file small{color:#8a95a8}.file .link{font-size:14px;padding:0 2px}
+  .files{display:flex;flex-wrap:wrap;gap:6px}.file{display:inline-flex;align-items:center;gap:5px;border:1px solid #e4e9f2;border-radius:6px;padding:3px 7px;font-size:12px;background:#fff}.file small{color:#8a95a8}.file .link{font-size:14px;padding:0 2px}.file .fname{border:0;background:none;padding:0;font:inherit;color:#3157de;cursor:pointer;text-align:left}.file .fname:hover{text-decoration:underline}
+  .pvx{position:fixed;inset:0;z-index:60;background:#fff;display:flex;flex-direction:column}.pvx .pvbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #e4e9f2;font-size:12px}.pvx .pvbar strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pvx .pvbar a{color:#3157de;font-weight:700;text-decoration:none}.pvx .pvbar button{border:1px solid #d9dfeb;background:#fff;border-radius:6px;padding:3px 9px;cursor:pointer}
+  .pvhead{display:grid;gap:2px;padding:8px 14px;border-bottom:1px solid #eef0f5;font-size:12px;color:#43516c}.pvhead b{display:inline-block;width:84px;color:#8a95a8;font-weight:700}
+  .pvx iframe{flex:1;width:100%;border:0}.pvimg{flex:1;overflow:auto;display:grid;place-items:center;background:#f4f6fb}.pvimg img{max-width:100%;max-height:100%}
   .compose .actions{position:sticky;top:0;background:#fbfcff;padding:2px 0 8px;border-bottom:1px solid #eef0f5;z-index:1}
   .compose .row{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center}.compose label{color:#8a95a8;font-weight:700}
   .compose input,.compose textarea,.compose select{border:1px solid #e4e9f2;border-radius:7px;padding:6px 8px;font:inherit;font-size:13px;min-width:0}.compose textarea{resize:vertical}
