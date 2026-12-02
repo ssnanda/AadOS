@@ -109,6 +109,8 @@ import UserNotifications
       event.isAllDay = values["allDay"] as? Bool ?? false
       event.location = values["location"] as? String
       event.notes = values["notes"] as? String
+      // Online meeting link (Zoom/Teams/Meet): Calendar shows it on the event.
+      if let link = values["url"] as? String, !link.isEmpty, let url = URL(string: link) { event.url = url }
       do {
         try store.save(event, span: .thisEvent, commit: true)
         // Tell the app exactly where it went, so it can say so and open Calendar on that day.

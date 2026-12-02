@@ -13,25 +13,31 @@ class CalendarEventDraft {
     required this.allDay,
     required this.location,
     required this.notes,
+    this.url = '',
   });
 
   final String title, location, notes;
+  /// Online meeting link (Zoom, Teams, Meet, Webex), saved as the event URL.
+  final String url;
   final DateTime start, end;
   final bool allDay;
 
   static CalendarEventDraft? fromEmail(EmailRow row, MessageBody body) {
-    final text = _plain(body).replaceAll(RegExp(r'\s+'), ' ').trim();
+    final plain = _ownText(_plain(body));
+    final text = plain.replaceAll(RegExp(r'\s+'), ' ').trim();
     final eventWords = RegExp(
       r'\b(event|appointment|meeting|reservation|interview|showing|webinar|conference|ceremony|class|call|zoom|teams)\b',
       caseSensitive: false,
     );
-    final date = _dateIn(row.due) ?? _dateIn(text);
+    final found = _findDate(text);
+    final date = _dateIn(row.due) ?? found?.$1;
     if (date == null ||
         (row.action != 'appointment' &&
             !eventWords.hasMatch('${row.subject} $text')))
       return null;
 
-    final time = _timeIn(text);
+    // The time that belongs to that date: the nearest one around it, not the first one anywhere in the email.
+    final time = found == null ? null : _timeIn(text.substring((found.$2 - 60).clamp(0, text.length), (found.$3 + 120).clamp(0, text.length)));
     final start = DateTime(
       date.year,
       date.month,
@@ -43,24 +49,38 @@ class CalendarEventDraft {
         RegExp(
           r'\b(?:location|where|address)\s*:\s*([^\n\r|]{3,120})',
           caseSensitive: false,
-        ).firstMatch(_plain(body))?.group(1)?.trim() ??
+        ).firstMatch(plain)?.group(1)?.trim() ??
         '';
+    final link = _meetingLink('${body.html} $plain');
     return CalendarEventDraft(
+      url: link,
       title: row.subject.trim().isEmpty
           ? 'Event from email'
           : row.subject.trim(),
       start: start,
       end: start.add(const Duration(hours: 1)),
       allDay: time == null,
-      location: location,
+      location: location.isEmpty ? link : location,
       notes:
-          'From: ${row.sender}\n\n${text.length > 1200 ? '${text.substring(0, 1200)}…' : text}',
+          '${link.isEmpty ? '' : 'Join: $link\n\n'}From: ${row.sender}\n\n${text.length > 1200 ? '${text.substring(0, 1200)}…' : text}',
     );
+  }
+
+  /// First online-meeting link in the email (an href or plain text), without tracking wrappers' trailing junk.
+  static String _meetingLink(String value) {
+    final m = RegExp(
+      r'https?://[\w.-]*(?:zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com)/[^\s"<>]+',
+      caseSensitive: false,
+    ).firstMatch(value);
+    return m == null ? '' : m[0]!.replaceAll('&amp;', '&').replaceFirst(RegExp(r'[).,;]+$'), '');
   }
 
   static String _plain(MessageBody body) {
     if (body.text.trim().isNotEmpty) return body.text;
     return body.html
+        // Contents of these are not text (Zoho/Outlook put CSS like "div.zm_…_parse_…" in <style>).
+        .replaceAll(RegExp(r'<(style|script|head|title)[^>]*>[\s\S]*?</\1>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ')
         .replaceAll(
           RegExp(r'<(?:br|/p|/div|/li|/tr)[^>]*>', caseSensitive: false),
           '\n',
@@ -70,6 +90,35 @@ class CalendarEventDraft {
         .replaceAll('&amp;', '&')
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>');
+  }
+
+  /// All of the text (a forward's meeting details live in the forwarded part) minus the lines that only say when
+  /// mail was sent: header lines (From/Sent/Date/To/Cc/Subject), "On … wrote:" and the forward/original markers.
+  static String _ownText(String text) => text
+      .split('\n')
+      .where((l) => !RegExp(
+            r'^\s*((Sent|Date|From|To|Cc|Subject)\s*:|On .{0,200}?wrote:\s*$|-{2,}\s*(Original Message|Forwarded message)\s*-{2,})',
+            caseSensitive: false,
+          ).hasMatch(l))
+      .join('\n');
+
+  /// First date in the text with where it was found (start, end), for picking the time next to it.
+  static (DateTime, int, int)? _findDate(String value) {
+    final patterns = [
+      RegExp(r'\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b'),
+      RegExp(r'\b(\d{1,2})/(\d{1,2})/(20\d{2}|\d{2})\b'),
+      RegExp(r'\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?\b', caseSensitive: false),
+    ];
+    (DateTime, int, int)? best;
+    for (final re in patterns) {
+      for (final m in re.allMatches(value)) {
+        final d = _dateIn(m[0]!);
+        if (d == null) continue;
+        if (best == null || m.start < best.$2) best = (d, m.start, m.end);
+        break;
+      }
+    }
+    return best;
   }
 
   static DateTime? _dateIn(String value) {
@@ -93,7 +142,7 @@ class CalendarEventDraft {
     }
 
     final named = RegExp(
-      r'\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:,?\s+(20\d{2}))?\b',
+      r'\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?\b',
       caseSensitive: false,
     ).firstMatch(value);
     if (named == null) return null;
@@ -178,6 +227,7 @@ class AppleCalendar {
         'allDay': draft.allDay,
         'location': draft.location,
         'notes': draft.notes,
+        'url': draft.url,
         'calendarId': draft.calendar.id,
       });
       await prefs.setString(_lastKey, draft.calendar.id);
@@ -195,16 +245,8 @@ class AppleCalendar {
 }
 
 class _EditableEvent {
-  const _EditableEvent(
-    this.title,
-    this.start,
-    this.end,
-    this.allDay,
-    this.location,
-    this.notes,
-    this.calendar,
-  );
-  final String title, location, notes;
+  const _EditableEvent(this.title, this.start, this.end, this.allDay, this.location, this.notes, this.calendar, this.url);
+  final String title, location, notes, url;
   final DateTime start, end;
   final bool allDay;
   final AppleCalendarInfo calendar;
@@ -220,9 +262,12 @@ class _EventDialog extends StatefulWidget {
   State<_EventDialog> createState() => _EventDialogState();
 }
 
+/// Every field is prefilled from the email and can be changed: calendar, title, location, meeting link,
+/// start/end date and time (each its own button), all day, notes.
 class _EventDialogState extends State<_EventDialog> {
   late final _title = TextEditingController(text: widget.initial.title);
   late final _location = TextEditingController(text: widget.initial.location);
+  late final _link = TextEditingController(text: widget.initial.url);
   late final _notes = TextEditingController(text: widget.initial.notes);
   late DateTime _start = widget.initial.start, _end = widget.initial.end;
   late bool _allDay = widget.initial.allDay;
@@ -232,69 +277,59 @@ class _EventDialogState extends State<_EventDialog> {
   void dispose() {
     _title.dispose();
     _location.dispose();
+    _link.dispose();
     _notes.dispose();
     super.dispose();
   }
 
-  Future<void> _pickStart() async {
-    final day = await showDatePicker(
-      context: context,
-      initialDate: _start,
-      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now().add(const Duration(days: 3650)),
-    );
-    if (day == null || !mounted) return;
-    var next = DateTime(
-      day.year,
-      day.month,
-      day.day,
-      _start.hour,
-      _start.minute,
-    );
-    if (!_allDay) {
-      final time = await showTimePicker(
+  Future<DateTime?> _date(DateTime from, {DateTime? first}) => showDatePicker(
         context: context,
-        initialTime: TimeOfDay.fromDateTime(_start),
+        initialDate: from,
+        firstDate: first ?? DateTime.now().subtract(const Duration(days: 365)),
+        lastDate: DateTime.now().add(const Duration(days: 3650)),
       );
-      if (time == null) return;
-      next = DateTime(day.year, day.month, day.day, time.hour, time.minute);
-    }
-    setState(() {
-      _start = next;
-      if (!_end.isAfter(_start)) _end = _start.add(const Duration(hours: 1));
-    });
-  }
+  Future<TimeOfDay?> _time(DateTime from) => showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(from));
 
-  Future<void> _pickEnd() async {
-    final day = await showDatePicker(
-      context: context,
-      initialDate: _end,
-      firstDate: _start,
-      lastDate: DateTime.now().add(const Duration(days: 3650)),
-    );
-    if (day == null || !mounted) return;
-    var next = DateTime(day.year, day.month, day.day, _end.hour, _end.minute);
-    if (!_allDay) {
-      final time = await showTimePicker(
-        context: context,
-        initialTime: TimeOfDay.fromDateTime(_end),
-      );
-      if (time == null) return;
-      next = DateTime(day.year, day.month, day.day, time.hour, time.minute);
-    }
+  /// A new start keeps the event's length (the end moves with it).
+  void _setStart(DateTime next) => setState(() {
+        final length = _end.difference(_start);
+        _start = next;
+        _end = next.add(length.isNegative || length == Duration.zero ? const Duration(hours: 1) : length);
+      });
+  void _setEnd(DateTime next) {
     if (!next.isAfter(_start)) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('End must be after start.')),
-        );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('End must be after start.')));
       return;
     }
     setState(() => _end = next);
   }
 
+  Widget _when(String label, DateTime value, {required VoidCallback onDate, VoidCallback? onTime}) => Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(children: [
+          SizedBox(width: 52, child: Text(label, style: Theme.of(context).textTheme.bodySmall)),
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 8)),
+              icon: const Icon(Icons.calendar_today_outlined, size: 16),
+              label: Text(DateFormat('EEE, MMM d, y').format(value), overflow: TextOverflow.ellipsis),
+              onPressed: onDate,
+            ),
+          ),
+          if (onTime != null) ...[
+            const SizedBox(width: 6),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 8)),
+              icon: const Icon(Icons.schedule, size: 16),
+              label: Text(DateFormat.jm().format(value)),
+              onPressed: onTime,
+            ),
+          ],
+        ]),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final date = DateFormat.yMMMd().add_jm();
     return AlertDialog(
       title: const Text('Add to Apple Calendar'),
       content: SingleChildScrollView(
@@ -318,69 +353,60 @@ class _EventDialogState extends State<_EventDialog> {
               ],
               onChanged: (id) => setState(() => _calendar = widget.calendars.firstWhere((c) => c.id == id)),
             ),
+            TextField(controller: _title, decoration: const InputDecoration(labelText: 'Title'), onChanged: (_) => setState(() {})),
+            TextField(controller: _location, decoration: const InputDecoration(labelText: 'Location', prefixIcon: Icon(Icons.place_outlined, size: 18))),
             TextField(
-              controller: _title,
-              decoration: const InputDecoration(labelText: 'Title'),
-            ),
-            TextField(
-              controller: _location,
-              decoration: const InputDecoration(labelText: 'Location'),
+              controller: _link,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(labelText: 'Meeting link', hintText: 'Zoom / Teams / Meet', prefixIcon: Icon(Icons.videocam_outlined, size: 18)),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
+              dense: true,
               title: const Text('All day'),
               value: _allDay,
-              onChanged: (v) => setState(() => _allDay = v),
+              onChanged: (v) => setState(() {
+                _allDay = v;
+                if (!v && !_end.isAfter(_start)) _end = _start.add(const Duration(hours: 1));
+              }),
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Starts'),
-              subtitle: Text(
-                _allDay
-                    ? DateFormat.yMMMd().format(_start)
-                    : date.format(_start),
-              ),
-              onTap: _pickStart,
-            ),
+            _when('Starts', _start,
+                onDate: () async {
+                  final d = await _date(_start);
+                  if (d != null) _setStart(DateTime(d.year, d.month, d.day, _start.hour, _start.minute));
+                },
+                onTime: _allDay
+                    ? null
+                    : () async {
+                        final t = await _time(_start);
+                        if (t != null) _setStart(DateTime(_start.year, _start.month, _start.day, t.hour, t.minute));
+                      }),
             if (!_allDay)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Ends'),
-                subtitle: Text(date.format(_end)),
-                onTap: _pickEnd,
-              ),
-            TextField(
-              controller: _notes,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(labelText: 'Notes'),
-            ),
+              _when('Ends', _end,
+                  onDate: () async {
+                    final d = await _date(_end, first: DateTime(_start.year, _start.month, _start.day));
+                    if (d != null) _setEnd(DateTime(d.year, d.month, d.day, _end.hour, _end.minute));
+                  },
+                  onTime: () async {
+                    final t = await _time(_end);
+                    if (t != null) _setEnd(DateTime(_end.year, _end.month, _end.day, t.hour, t.minute));
+                  }),
+            const SizedBox(height: 8),
+            TextField(controller: _notes, minLines: 2, maxLines: 5, decoration: const InputDecoration(labelText: 'Notes')),
           ],
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: _title.text.trim().isEmpty
               ? null
               : () {
-                  final end = _allDay
-                      ? DateTime(_start.year, _start.month, _start.day + 1)
-                      : _end;
+                  final day = DateTime(_start.year, _start.month, _start.day);
                   Navigator.pop(
                     context,
-                    _EditableEvent(
-                      _title.text.trim(),
-                      _start,
-                      end,
-                      _allDay,
-                      _location.text.trim(),
-                      _notes.text.trim(),
-                      _calendar,
-                    ),
+                    _EditableEvent(_title.text.trim(), _allDay ? day : _start, _allDay ? DateTime(day.year, day.month, day.day + 1) : _end, _allDay,
+                        _location.text.trim(), _notes.text.trim(), _calendar, _link.text.trim()),
                   );
                 },
           child: const Text('Add'),

@@ -25,6 +25,17 @@ After changing files:
 
 ## Required final handoff
 
+**The first line of every implementation response is a bold rebuild label that also names the exact script to run:**
+
+| Label | Script to run (from `/Users/sandip/Projects/aados`) |
+| --- | --- |
+| **WEB ONLY** | `./bin/oc-deploy.sh` |
+| **MOBILE ONLY** | `./bin/build-ipa.sh` |
+| **BOTH** | `./release.sh` (runs both in parallel) |
+| **NEITHER** | nothing to run |
+
+Example first line: **MOBILE ONLY → `./bin/build-ipa.sh`**. `./release.sh` works for any label, because it detects what changed. If earlier unreleased changes mean the next `./release.sh` covers more than this change does, say so on that same line, for example: **This change: MOBILE ONLY · next `./release.sh`: BOTH (web fixes pending)**. In Sandip's words, "app" means the Flutter mobile app and "web" means the web app.
+
 Every implementation response must end with a clearly labeled **What you should do next** section. Do not end with only a generic statement such as “tests were not run.” The final response must include:
 
 - Root cause or issue found.
@@ -66,7 +77,20 @@ Contacts, Documents, Assistant, and other sections that the mobile app opens as 
 
 When both OpenShift and mobile changed, state the required order. Default order: verify locally, deploy the backward-compatible server/API first, verify it live, then build/install the local IPA, verify it, and only then publish the IPA. If compatibility requires another order, explain why.
 
-Commands must be grouped under clear labels such as **Test web locally**, **Deploy OpenShift after you confirm**, **Test Flutter locally**, and **Publish IPA after installed-app verification**. Do not mix gated release commands into the initial test step.
+Commands must be grouped under clear labels such as **Test web locally**, **Test Flutter locally**, and **Release after you confirm**. Do not mix the release command into the initial test step.
+
+## Release command
+
+The single release command is the root script:
+
+```sh
+cd /Users/sandip/Projects/aados
+./release.sh
+```
+
+It works out what changed since the last OpenShift deploy (tag `openshift-live`) and the last published IPA (tag `ios-latest`). It asks a few questions up front, where Enter accepts: deploy OpenShift, publish the IPA, and the `bin/bump.sh` version choice (2 = patch, the default; 5 = no bump). It then runs `bin/oc-deploy.sh` and `bin/build-ipa.sh` in parallel and ends with a green or red summary box. `./release.sh --dry-run` shows the plan and changes nothing.
+
+The release step is the script from the first-line table: `./bin/oc-deploy.sh` for web only, `./bin/build-ipa.sh` for mobile only, `./release.sh` for both. `./release.sh` can always be used instead, because it detects what changed. The surface-specific sections below describe what those scripts do.
 
 ## Web verification and deployment workflow
 
