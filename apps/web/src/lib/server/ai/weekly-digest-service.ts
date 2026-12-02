@@ -67,7 +67,7 @@ async function readEmail(s: AadOSState, pipeline: Pipeline, item: PipelineItem):
   const account = s.accounts.find((a) => a.id === ownerOf(s, item));
   if (!account) throw new Error('Account not connected.');
   const own = s.items.find((i) => i.id === item.id) || item;
-  const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, own) : await fetchZohoBody(s, account, pipeline, own);
+  const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, own) : await fetchZohoBody(s, account, pipeline, own, { inlineImages: false });
   const body = (b.text || htmlToText(b.html) || own.summary || '').trim();
   const sources: ReadSource[] = [{ label: 'Email body', text: body }];
   const names: string[] = [];

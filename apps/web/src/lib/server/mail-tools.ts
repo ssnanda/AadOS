@@ -21,18 +21,19 @@ function locate(s: AadOSState, key: string) {
 
 export type Details = { from: string; to: string; cc: string; replyTo: string; subject: string; date: string; account: string; provider: string; unsubscribe: { url: string; mailto: string }; canSend: boolean; canFilter: boolean; canModify: boolean; text: string; html: string; headers: Headers; threadId: string };
 
-/** Headers + plain text of one message (read-only provider calls; token refreshes are saved). */
-export async function details(key: string): Promise<Details> {
+/** Headers + plain text of one message (read-only provider calls; token refreshes are saved). `inlineImages`: embed
+ *  pictures shown inside the email (only the reply quote needs them; opening an email does not). */
+export async function details(key: string, inlineImages = false): Promise<Details> {
   let out: Details | null = null;
   await updateStateDetached(async (s) => {
     const { item, pipeline, account } = locate(s, key);
     let headers: Headers = {}, threadId = '', html = '', text = '';
     if (account.provider === 'gmail') {
       const h = await gmailHeaders(s, account, item.messageId); headers = h.headers; threadId = h.threadId;
-      const b = await fetchGmailBody(s, account, item); html = b.html; text = b.text;
+      const b = await fetchGmailBody(s, account, item, { inlineImages }); html = b.html; text = b.text;
     } else {
       headers = await zohoHeaders(s, account, item.folderId || '', item.messageId).catch(() => ({}));
-      const b = await fetchZohoBody(s, account, pipeline, item); html = b.html; text = b.text;
+      const b = await fetchZohoBody(s, account, pipeline, item, { inlineImages }); html = b.html; text = b.text;
     }
     const unsub = unsubscribeFromHeader(headers['list-unsubscribe']);
     if (!unsub.url && html) unsub.url = unsubscribeFromHtml(html);
@@ -44,7 +45,7 @@ export async function details(key: string): Promise<Details> {
 
 /** Defaults for the compose form. */
 export async function prepare(key: string, mode: Mode) {
-  const d = await details(key);
+  const d = await details(key, true); // pictures embedded, so the quoted preview shows them
   const r = recipients(mode, d.headers.from ? d.headers : { ...d.headers, from: d.from }, d.account);
   // Rent.com lead notices come from mail@e.rent.com; the prospect's own address is labelled in the body ("Email:").
   // Replies go to the prospect instead of the notice sender.
@@ -70,7 +71,7 @@ export async function signatures(key: string): Promise<Signature[]> {
 }
 /** Reply body as HTML: typed text, then the chosen signature, then the original laid out like Zoho; plus the plain-text twin. */
 async function htmlReply(key: string, mode: Mode, text: string, signatureId: string): Promise<{ text: string; html: string }> {
-  const d = await details(key);
+  const d = await details(key, true);
   const h = { ...d.headers, from: d.from, subject: d.subject, date: d.date };
   const sig = signatureId && signatureId !== 'none' ? (await signatures(key).catch(() => [])).find((x) => x.id === signatureId) : undefined;
   const sigText = sig ? htmlToText(sig.html).trim() : '';

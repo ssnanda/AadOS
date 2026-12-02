@@ -70,7 +70,7 @@ export async function fetchBodies(state: AadOSState, jobs: Job[], onBody: (job: 
     for (let job = queue.shift(); job; job = queue.shift()) {
       const { item, pipeline, account } = job, key = bodyKey(item.pipelineId, item.messageId), before = item.folderId;
       try {
-        const body = cachedBody(key) ?? (account.provider === 'gmail' ? await fetchGmailBody(state, account, item, { inlineImages: opts.inlineImages ?? true }) : await fetchZohoBody(state, account, pipeline, item));
+        const body = cachedBody(key) ?? (account.provider === 'gmail' ? await fetchGmailBody(state, account, item, { inlineImages: opts.inlineImages ?? true }) : await fetchZohoBody(state, account, pipeline, item, { inlineImages: opts.inlineImages ?? true }));
         await onBody(job, body);
         if (item.folderId && item.folderId !== before) folders.set(key, item.folderId);
       } catch { /* skip; retried on a later run, or fetched when opened */ }

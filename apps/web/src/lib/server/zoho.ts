@@ -294,7 +294,8 @@ async function syncFolder(state: AadOSState, account: MailAccount, pipeline: Pip
 }
 
 /** Fetch one message body (HTML or text) on demand. Tries the stored folder, then the view's folders. */
-export async function fetchZohoBody(state: AadOSState, account: MailAccount, pipeline: Pipeline, item: PipelineItem): Promise<{ html: string; text: string }> {
+/** `inlineImages: false` skips embedding pictures shown inside the email (the search index needs text only). */
+export async function fetchZohoBody(state: AadOSState, account: MailAccount, pipeline: Pipeline, item: PipelineItem, opts: { inlineImages?: boolean } = {}): Promise<{ html: string; text: string }> {
   const folders = [item.folderId, ...pipelineFolders(pipeline).filter((f) => f.accountId === account.id).map((f) => f.id)].filter((id, i, all): id is string => Boolean(id) && all.indexOf(id) === i);
   let last: unknown = new Error('Message not found');
   for (const folderId of folders) {
@@ -302,10 +303,55 @@ export async function fetchZohoBody(state: AadOSState, account: MailAccount, pip
       const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(item.messageId)}/content`);
       const raw = String(content.data?.content ?? content.data?.htmlContent ?? '');
       item.folderId = folderId;
-      return /<[a-z][\s\S]*>/i.test(raw) ? { html: raw, text: '' } : { html: '', text: raw };
+      if (!/<[a-z][\s\S]*>/i.test(raw)) return { html: '', text: raw };
+      return { html: opts.inlineImages === false ? raw : await embedZohoInline(state, account, folderId, item.messageId, raw), text: '' };
     } catch (cause) { last = cause; }
   }
   throw last;
+}
+
+// Pictures shown inside a Zoho email (pasted screenshots, signature logos) come back in the content HTML pointing at
+// cid:… or a Zoho-internal address the viewer cannot load. Zoho documents neither form, so: every <img> whose src is
+// cid:, relative, or a Zoho mail URL is matched to the message's image attachments (inline ones included when Zoho
+// lists them), by cid, then by file name in the src, then in order, and embedded as a data: URI (as Gmail's are).
+const IMAGE_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml' };
+const imageMime = (name: string) => IMAGE_EXT[(name.split('.').pop() || '').toLowerCase()] || '';
+const MAX_INLINE_BYTES = 8 * 1024 * 1024;
+async function embedZohoInline(state: AadOSState, account: MailAccount, folderId: string, messageId: string, html: string): Promise<string> {
+  const srcs = [...new Set([...html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]))]
+    .filter((src) => /^cid:/i.test(src) || (!/^(https?:|data:)/i.test(src) && !src.startsWith('//')) || /ImageDisplay|\/zm\/|mail\.zoho\.|zohomail/i.test(src)).slice(0, 40);
+  if (!srcs.length) return html;
+  type Part = { id: string; name: string; cid: string; size: number };
+  let parts: Part[] = [];
+  try {
+    const base = `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo`;
+    const r = await api(state, account, `${base}?includeInline=true`).catch(() => api(state, account, base));
+    const list = [...(Array.isArray(r.data?.inline) ? r.data.inline : []), ...(Array.isArray(r.data?.attachments) ? r.data.attachments : [])] as Record<string, unknown>[];
+    parts = list.map((a) => ({ id: String(a.attachmentId || ''), name: String(a.attachmentName || ''), cid: String(a.cid || a.contentId || '').replace(/^<|>$/g, ''), size: Number(a.attachmentSize) || 0 }))
+      .filter((p, i, all) => p.id && imageMime(p.name) && p.size <= MAX_INLINE_BYTES && all.findIndex((x) => x.id === p.id) === i);
+  } catch { return html; }
+  if (!parts.length) return html;
+  const used = new Set<string>();
+  const decode = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
+  const pick = (src: string): Part | undefined => {
+    const s = decode(src).toLowerCase(), cid = s.replace(/^cid:/, '');
+    const free = parts.filter((p) => !used.has(p.id));
+    return free.find((p) => p.cid && p.cid.toLowerCase() === cid)
+      || free.find((p) => s.includes(p.name.toLowerCase()) || (p.name.includes('.') && s.includes(p.name.toLowerCase().replace(/\.[^.]+$/, ''))))
+      || free[0];
+  };
+  let out = html;
+  for (const src of srcs) {
+    const p = pick(src);
+    if (!p) break;
+    used.add(p.id);
+    try {
+      const bytes = await fetchZohoAttachment(state, account, folderId, messageId, p.id);
+      const uri = `data:${imageMime(p.name)};base64,${Buffer.from(bytes).toString('base64')}`;
+      out = out.split(src).join(uri);
+    } catch (cause) { console.warn('[aados] Zoho inline image not embedded:', messageId, p.name, cause instanceof Error ? cause.message : cause); }
+  }
+  return out;
 }
 
 /** Read-only (documented): GET .../messages/{messageId}/attachmentinfo -> data.attachments[{attachmentId, attachmentName, attachmentSize}]. */

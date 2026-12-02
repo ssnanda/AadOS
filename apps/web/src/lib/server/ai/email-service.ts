@@ -26,7 +26,7 @@ async function body(r: InboxRow): Promise<string> {
     const pipeline = s.pipelines.find((p) => p.id === r.pipelineId);
     const account = s.accounts.find((a) => a.id === r.accountId);
     if (!item || !pipeline || !account) return;
-    const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, item) : await fetchZohoBody(s, account, pipeline, item);
+    const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, item) : await fetchZohoBody(s, account, pipeline, item, { inlineImages: false });
     text = b.text || htmlToText(b.html);
   }).catch(() => undefined);
   return text;
