@@ -7,7 +7,7 @@
 //   `fields` it is a summary only. Fallback for anything else: the member's own delivered copy (v1 search by subject +
 //   nearest time → /folders/{f}/messages/{m}/content) — which fails for shared mail never delivered to the member.
 import type { AadOSState, MailAccount } from './aados-store';
-import { zohoRequest } from './zoho';
+import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from './zoho';
 
 type Raw = Record<string, any>;
 export type SharedBox = { address: string; name: string; total: number; unread: number };
@@ -121,6 +121,115 @@ function stringLeaves(root: unknown, out: string[] = []): string[] {
 
 /** Group mail is also delivered to each member's own mailbox. Find that copy (same subject, closest receive time,
  *  within 6 h) via the v1 search API and read it through the normal content endpoint — the Toolbox's approach. */
+/** The member's own delivered copy of a shared message (v1 search by subject + nearest time), or why there is none. */
+async function ownCopyRef(state: AadOSState, account: MailAccount, m: SharedMessage): Promise<{ folderId: string; messageId: string } | string> {
+  const wanted = normSubject(m.subject);
+  if (!wanted || wanted === '(no subject)') return 'no subject to match on';
+  const key = wanted.replace(/[:"<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const q = new URLSearchParams({ searchKey: `subject:${key}`, limit: '50', start: '1' });
+  const found = await zohoRequest(state, account, 'GET', `/accounts/${encodeURIComponent(account.remoteId)}/messages/search?${q}`);
+  const rows: Raw[] = (Array.isArray(found.data) ? found.data : []).filter((r: Raw) => r.messageId && r.folderId);
+  const same = rows.filter((r) => { const s = normSubject(String(r.subject || '')); return s === wanted || s.includes(wanted) || wanted.includes(s); });
+  const at = m.at || Date.now();
+  const best = same.map((r) => ({ r, diff: Math.abs(time(r.receivedTime ?? r.sentDateInGMT) - at) })).sort((a, b) => a.diff - b.diff)[0];
+  if (!best) return `no copy with this subject in ${account.email}`;
+  if (best.diff > 6 * 3600_000) return `closest same-subject copy is ${Math.round(best.diff / 60_000)} min off`;
+  return { folderId: String(best.r.folderId), messageId: String(best.r.messageId) };
+}
+
+// ── Attachments ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Zoho documents only `includeAttachments=true` on the v2 "Get a message" call ("attachment data for the message is
+// included"), with no field names and no shared-mailbox download endpoint. So: (1) any array in that response whose
+// items look like attachments is read with the usual Zoho names; (2) bytes come from inline content when present, else
+// the v2 path …/messages/{id}/attachments/{attachmentId} (undocumented, tried read-only); (3) otherwise, and when v2
+// lists nothing, the member's own delivered copy through the documented v1 attachmentinfo/attachments calls.
+export type SharedAttachment = { id: string; name: string; size: number; mime: string };
+type AttSource = { via: 'v2' | 'own'; folderId?: string; messageId?: string; items: (SharedAttachment & { inline?: string })[] };
+declare global { var __aadosSharedAtts: Map<string, AttSource> | undefined; }
+const attCache = () => (globalThis.__aadosSharedAtts ??= new Map());
+
+function attachmentsFromDetail(detail: unknown): (SharedAttachment & { inline?: string })[] {
+  const out: (SharedAttachment & { inline?: string })[] = [];
+  const seen = new Set<unknown>();
+  const visit = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const it of node) {
+        if (it && typeof it === 'object' && !Array.isArray(it)) {
+          const a = it as Raw;
+          const id = a.attachmentId ?? a.attachId ?? a.storeName ?? (a.attachmentName || a.fileName ? a.id : undefined);
+          const name = a.attachmentName ?? a.fileName ?? a.name;
+          if (id != null && name) {
+            const inline = [a.content, a.attachmentContent, a.base64].find((v) => typeof v === 'string' && v.length > 20) as string | undefined;
+            out.push({ id: String(id), name: String(name), size: Number(a.attachmentSize ?? a.size) || 0, mime: String(a.contentType ?? a.mimeType ?? a.type ?? ''), inline });
+            continue;
+          }
+        }
+        visit(it, depth + 1);
+      }
+      return;
+    }
+    for (const v of Object.values(node as Raw)) visit(v, depth + 1);
+  };
+  visit(detail, 0);
+  // Pictures shown inside the body (cid) are not listed as attachments.
+  return out.filter((a, i) => out.findIndex((b) => b.id === a.id) === i && !/^image\/.*;?\s*inline/i.test(a.mime));
+}
+
+/** Attachments of a shared message (see above). Cached so a download knows where they came from. */
+export async function sharedAttachments(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ attachments: SharedAttachment[]; note: string }> {
+  if (!address) return { attachments: [], note: 'Shared mailbox address missing.' };
+  const m = msgCache().get(`${account.id}|${id}`);
+  const reasons: string[] = [];
+  try {
+    const q = new URLSearchParams({ fields: 'hasAttachments,attachments,attachmentInfo', includeAttachments: 'true' });
+    const detail = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}?${q}`);
+    const items = attachmentsFromDetail(detail);
+    if (items.length) { attCache().set(`${account.id}|${id}`, { via: 'v2', items }); return { attachments: items.map(({ inline: _i, ...a }) => a), note: '' }; }
+    if (!m?.attachments && !bool(deepFind(detail, 'hasAttachments'))) return { attachments: [], note: '' };
+    reasons.push(`v2 listed none (keys: ${Object.keys((detail?.data as Raw) || {}).join(',').slice(0, 200)})`);
+  } catch (e) { reasons.push(`v2 failed: ${e instanceof Error ? e.message : 'error'}`); }
+  if (m) {
+    try {
+      const ref = await ownCopyRef(state, account, m);
+      if (typeof ref !== 'string') {
+        const items = await listZohoAttachments(state, account, ref.folderId, ref.messageId);
+        attCache().set(`${account.id}|${id}`, { via: 'own', ...ref, items });
+        return { attachments: items, note: '' };
+      }
+      reasons.push(ref);
+    } catch (e) { reasons.push(`own copy failed: ${e instanceof Error ? e.message : 'error'}`); }
+  }
+  console.warn('[aados] Zoho shared-mailbox attachments unavailable:', address, id, reasons.join(' | ').slice(0, 600));
+  return { attachments: [], note: `Attachments unavailable (${reasons[reasons.length - 1] || 'unknown'}).` };
+}
+
+/** One attachment's bytes (after sharedAttachments listed it). */
+export async function sharedAttachmentBytes(state: AadOSState, account: MailAccount, address: string, id: string, attId: string): Promise<Uint8Array> {
+  let src: AttSource | undefined = attCache().get(`${account.id}|${id}`);
+  if (!src) { await sharedAttachments(state, account, address, id); src = attCache().get(`${account.id}|${id}`); }
+  const item = src?.items.find((a: SharedAttachment) => a.id === attId);
+  if (!src || !item) throw new Error('Attachment not found; reopen the email.');
+  if (src.via === 'own') return fetchZohoAttachment(state, account, src.folderId!, src.messageId!, attId);
+  if (item.inline) return new Uint8Array(Buffer.from(item.inline, 'base64'));
+  const reasons: string[] = [];
+  try { return await zohoBytes(state, account, `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`); }
+  catch (e) { reasons.push(`v2 download: ${e instanceof Error ? e.message : 'error'}`); }
+  // Same file from the member's own copy, matched by name.
+  const m = msgCache().get(`${account.id}|${id}`);
+  if (m) {
+    const ref = await ownCopyRef(state, account, m);
+    if (typeof ref !== 'string') {
+      const own = (await listZohoAttachments(state, account, ref.folderId, ref.messageId)).find((a) => a.name === item.name);
+      if (own) return fetchZohoAttachment(state, account, ref.folderId, ref.messageId, own.id);
+      reasons.push('own copy has no file with this name');
+    } else reasons.push(ref);
+  }
+  console.warn('[aados] Zoho shared attachment download failed:', address, id, reasons.join(' | '));
+  throw new Error(`Could not download from Zoho (${reasons.join('; ')}).`);
+}
+
 async function bodyFromOwnCopy(state: AadOSState, account: MailAccount, m: SharedMessage): Promise<{ html: string; text: string } | string> {
   const wanted = normSubject(m.subject);
   if (!wanted || wanted === '(no subject)') return 'no subject to match on';

@@ -321,6 +321,18 @@ export async function fetchZohoAttachment(state: AadOSState, account: MailAccoun
   return new Uint8Array(await res.arrayBuffer());
 }
 
+/** Raw bytes from any Zoho Mail API path (GET), with one token refresh on 401. */
+export async function zohoBytes(state: AadOSState, account: MailAccount, path: string): Promise<Uint8Array> {
+  const call = async () => fetchRetry(`${mailHost(state.zoho.dataCenter)}/api${path}`, { headers: { Authorization: `Zoho-oauthtoken ${await accessToken(state, account)}`, Accept: 'application/octet-stream' } });
+  let res = await call();
+  if (res.status === 401 && account.refreshToken) { account.expiresAt = 0; res = await call(); }
+  if (!res.ok) throw new Error(`Zoho HTTP ${res.status}`);
+  const type = res.headers.get('content-type') || '';
+  // An error answered as JSON is not a file.
+  if (/json/i.test(type)) throw new Error(`Zoho answered JSON, not a file: ${(await res.text()).slice(0, 200)}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 /** Documented: DELETE .../folders/{folderId}/messages/{messageId} (expunge=false) moves the email to Trash. */
 export async function trashZohoMessage(state: AadOSState, account: MailAccount, folderId: string, messageId: string): Promise<void> {
   if (!folderId) throw new Error('Zoho folder unknown for this email; sync it again first');

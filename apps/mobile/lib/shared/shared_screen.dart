@@ -6,6 +6,7 @@ import '../core/api.dart';
 import '../core/format.dart';
 import '../core/ui.dart';
 import '../email/apple_calendar.dart';
+import '../email/attachments.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
 
@@ -395,6 +396,8 @@ class _SharedReaderState extends State<_SharedReader> {
     }
   }
 
+  Map<String, String> _attQuery(SharedMsg m) => {'accountId': str(widget.list._where['accountId']), 'address': str(widget.list._where['address']), 'id': m.id};
+
   void _advance({required bool removed}) {
     // The current message left the list: the next one now sits at the same index.
     if (removed) {
@@ -478,6 +481,17 @@ class _SharedReaderState extends State<_SharedReader> {
               ),
             ),
           Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.id), body: _body!)),
+          // Attachments (PDFs and images preview in the app), streamed through AadOS like regular email attachments.
+          AttachmentStrip.custom(
+            emailKey: m.id,
+            load: () async {
+              final api = widget.list.widget.api.api;
+              final r = mapOf(await api.get('/emails/shared/attachment', query: _attQuery(m), timeout: const Duration(seconds: 60)));
+              return maps(r['attachments']);
+            },
+            uri: (a) => widget.list.widget.api.api.uri('/emails/shared/attachment', {..._attQuery(m), 'att': str(a['id']), 'name': str(a['name'])}),
+            headers: {if (widget.list.widget.api.api.token != null) 'authorization': 'Bearer ${widget.list.widget.api.api.token}'},
+          ),
         ]),
       ),
       bottomNavigationBar: SafeArea(

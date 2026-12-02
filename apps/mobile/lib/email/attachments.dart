@@ -6,20 +6,33 @@ import 'mail_api.dart';
 /// Attachments under an email body (like the web viewer): tap to preview PDFs and images, long-press or the
 /// menu for Save to Documents. Files are streamed through AadOS; nothing is stored on the phone.
 class AttachmentStrip extends StatefulWidget {
-  const AttachmentStrip({super.key, required this.mail, required this.emailKey});
-  final MailApi mail;
-  final String emailKey;
+  /// A regular email's attachments (Gmail/Zoho), with Save to Documents.
+  AttachmentStrip({super.key, required MailApi mail, required String emailKey})
+      : emailKey = emailKey,
+        load = (() => mail.attachments(emailKey)),
+        uri = ((a) => mail.attachmentUri(emailKey, '${a['id']}', '${a['name']}')),
+        headers = mail.authHeaders,
+        save = ((a) => mail.saveAttachment(emailKey, '${a['id']}', '${a['name']}'));
+
+  /// Any other list (Shared mailboxes): [load] lists, [uri] streams one file; no Save when [save] is null.
+  const AttachmentStrip.custom({super.key, required this.emailKey, required this.load, required this.uri, required this.headers, this.save});
+
+  final String emailKey; // reloads when it changes
+  final Future<List<Map<String, dynamic>>> Function() load;
+  final Uri Function(Map<String, dynamic>) uri;
+  final Map<String, String> headers;
+  final Future<String> Function(Map<String, dynamic>)? save;
   @override
   State<AttachmentStrip> createState() => _AttachmentStripState();
 }
 
 class _AttachmentStripState extends State<AttachmentStrip> {
-  late Future<List<Map<String, dynamic>>> _list = widget.mail.attachments(widget.emailKey);
+  late Future<List<Map<String, dynamic>>> _list = widget.load();
 
   @override
   void didUpdateWidget(AttachmentStrip old) {
     super.didUpdateWidget(old);
-    if (old.emailKey != widget.emailKey) _list = widget.mail.attachments(widget.emailKey);
+    if (old.emailKey != widget.emailKey) _list = widget.load();
   }
 
   static String _ext(String name) => RegExp(r'\.([a-z0-9]{1,5})$', caseSensitive: false).firstMatch(name)?.group(1)?.toLowerCase() ?? '';
@@ -33,7 +46,7 @@ class _AttachmentStripState extends State<AttachmentStrip> {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(SnackBar(content: Text('Saving ${a['name']}…'), duration: const Duration(seconds: 1)));
     try {
-      final msg = await widget.mail.saveAttachment(widget.emailKey, '${a['id']}', '${a['name']}');
+      final msg = await widget.save!(a);
       messenger.showSnackBar(SnackBar(content: Text(msg)));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Could not save: $e')));
@@ -41,7 +54,7 @@ class _AttachmentStripState extends State<AttachmentStrip> {
   }
 
   void _preview(Map<String, dynamic> a) => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => _AttachmentPreview(title: '${a['name']}', uri: widget.mail.attachmentUri(widget.emailKey, '${a['id']}', '${a['name']}'), headers: widget.mail.authHeaders, onSave: () => _save(a)),
+        builder: (_) => _AttachmentPreview(title: '${a['name']}', uri: widget.uri(a), headers: widget.headers, onSave: widget.save == null ? null : () => _save(a)),
       ));
 
   @override
@@ -69,10 +82,10 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                   return InputChip(
                     avatar: Icon(_ext('${a['name']}') == 'pdf' ? Icons.picture_as_pdf_outlined : can ? Icons.image_outlined : Icons.attach_file, size: 18),
                     label: Text('${a['name']} · ${_size((a['size'] as num?) ?? 0)}', overflow: TextOverflow.ellipsis),
-                    tooltip: can ? 'Preview' : 'Save to Documents',
-                    onPressed: () => can ? _preview(a) : _save(a),
-                    deleteIcon: const Icon(Icons.drive_folder_upload_outlined, size: 18),
-                    onDeleted: () => _save(a), // the trailing icon = Save to Documents
+                    tooltip: can ? 'Preview' : (widget.save != null ? 'Save to Documents' : 'Preview not available'),
+                    onPressed: can ? () => _preview(a) : (widget.save != null ? () => _save(a) : null),
+                    deleteIcon: widget.save == null ? null : const Icon(Icons.drive_folder_upload_outlined, size: 18),
+                    onDeleted: widget.save == null ? null : () => _save(a), // the trailing icon = Save to Documents
                   );
                 },
               ),
@@ -85,11 +98,11 @@ class _AttachmentStripState extends State<AttachmentStrip> {
 }
 
 class _AttachmentPreview extends StatefulWidget {
-  const _AttachmentPreview({required this.title, required this.uri, required this.headers, required this.onSave});
+  const _AttachmentPreview({required this.title, required this.uri, required this.headers, this.onSave});
   final String title;
   final Uri uri;
   final Map<String, String> headers;
-  final VoidCallback onSave;
+  final VoidCallback? onSave;
   @override
   State<_AttachmentPreview> createState() => _AttachmentPreviewState();
 }
@@ -103,7 +116,7 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
           title: Text(widget.title, overflow: TextOverflow.ellipsis),
-          actions: [IconButton(tooltip: 'Save to Documents', icon: const Icon(Icons.drive_folder_upload_outlined), onPressed: widget.onSave)],
+          actions: [if (widget.onSave != null) IconButton(tooltip: 'Save to Documents', icon: const Icon(Icons.drive_folder_upload_outlined), onPressed: widget.onSave)],
         ),
         body: WebViewWidget(controller: _web),
       );

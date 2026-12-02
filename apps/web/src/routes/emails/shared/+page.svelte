@@ -80,6 +80,7 @@
   }
   async function show(m: Msg) {
     open = m;
+    void loadAtts(m);
     const cached = ready.get(bodyKey(m));
     body = cached ?? null;
     if (m.unread) void markPreviewRead(m);
@@ -89,6 +90,20 @@
     try { const b = await fetchBody(m); if (open?.id === m.id) body = b; }
     catch (e) { if (open?.id === m.id) body = { html: '', text: m.summary, note: (e as Error).message }; }
   }
+  // Attachments, listed per opened message and streamed through /emails/shared/attachment (PDF/PNG/JPEG open inline).
+  type Att = { id: string; name: string; size: number; mime: string };
+  let atts = $state<Att[]>([]), attNote = $state('');
+  async function loadAtts(m: Msg) {
+    atts = []; attNote = '';
+    if (!sel) return;
+    const q = new URLSearchParams({ accountId: sel.accountId, address: sel.address, id: m.id });
+    try {
+      const r = await fetch(`/emails/shared/attachment?${q}`).then((x) => x.json());
+      if (open?.id === m.id) { atts = r.attachments || []; attNote = r.note || ''; }
+    } catch { if (open?.id === m.id) attNote = 'Attachments could not be loaded.'; }
+  }
+  const attUrl = (a: Att, dl = false) => sel && open ? `/emails/shared/attachment?${new URLSearchParams({ accountId: sel.accountId, address: sel.address, id: open.id, att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
+  const kb = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`;
   // Unread view: a message read here leaves the list 5 s after you move off it (the open one stays while open).
   const readAt = new Map<string, number>();
   onMount(() => {
@@ -174,7 +189,8 @@
         <div class="acts"><div class="pair"><button class="del" onclick={() => open && trash(open)}>🗑 Delete</button><button class="alt del" onclick={() => open && trashClose(open)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => open && unread(open)}>✉ Unread</button><button class="alt" onclick={() => open && unread(open, true)}>Unread &amp; close</button></div><button onclick={() => open && (compose = { to: open.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(open.subject) ? open.subject : `Re: ${open.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => open && (asanaFor = { name: open.subject, notes: `From: ${open.from}\nTo: ${open.to}\nDate: ${new Date(open.at).toLocaleString()}\nShared mailbox: ${sel?.name}\n\n${body?.text || open.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}<nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody">{#if body?.note}<p class="note">{body.note}</p>{/if}
-        {#if !body}<p class="muted pad">Loading…</p>{:else}<iframe title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}</div>
+        {#if !body}<p class="muted pad">Loading…</p>{:else}<iframe title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}
+        {#if atts.length || attNote}<div class="atts">{#if atts.length}<b>{atts.length} attachment{atts.length === 1 ? '' : 's'}</b>{/if}{#each atts as a (a.id)}<span class="att"><a href={attUrl(a)} target="_blank" rel="noopener noreferrer" title="Open">{a.name.toLowerCase().endsWith(".pdf") ? '📄' : '📎'} {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</a><a class="dl" href={attUrl(a, true)} title="Download" aria-label={`Download ${a.name}`}>⬇</a></span>{/each}{#if attNote}<small class="muted">{attNote}</small>{/if}</div>{/if}</div>
         {#if moreOpen && sel}<SharedRelatedPanel item={open} initial={msgs} accountId={sel.accountId} address={sel.address} onopen={show} onchanged={relatedChanged} onclose={() => (moreOpen = false)} />{/if}
       </div>
     </section>{/if}
@@ -202,6 +218,8 @@
   .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px}.alt{max-width:0;opacity:0;overflow:hidden;white-space:nowrap;padding-left:0;padding-right:0;border-width:1px 0;pointer-events:none;transition:.15s}.pair:hover>button:first-child,.pair:focus-within>button:first-child{border-radius:7px 0 0 7px}.pair:hover .alt,.pair:focus-within .alt{max-width:120px;opacity:1;padding:5px 10px;border-width:1px;border-left:0;border-radius:0 7px 7px 0;pointer-events:auto}.acts nav{display:flex;gap:4px}.acts button.on{background:#eef1ff;color:#3157de}.find{padding:7px 12px;border-bottom:1px solid #eef0f5}.find input{width:100%;box-sizing:border-box}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
+  .atts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-top:1px solid #e4e9f2;background:#fafbfd}.atts b{font-size:12px;color:#53607a;margin-right:4px}
+  .att{display:inline-flex;align-items:center;border:1px solid #d9dfeb;border-radius:8px;background:#fff;overflow:hidden}.att a{padding:5px 9px;color:#29344c;text-decoration:none;font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.att a:hover{background:#eef3ff;color:#3157de}.att small{color:#8a95a8;font-weight:500}.att .dl{border-left:1px solid #e4e9f2;padding:5px 8px}
   .backdrop{position:fixed;inset:0;background:#151c2d55;z-index:60;display:grid;place-items:start center;padding:8vh 16px}.sheet{background:#fff;border-radius:14px;padding:18px;width:min(520px,100%);display:grid;gap:9px}.sheet h3{margin:0}
   input,textarea{border:1px solid #d9dfeb;border-radius:7px;padding:6px 8px;font:inherit}.sheet label{display:grid;gap:4px;font-weight:700}.rowl{display:flex!important;gap:6px;align-items:center;font-weight:600;color:#53607a}.end{display:flex;gap:8px;justify-content:flex-end}.primary{background:#e95f63;border-color:#e95f63;color:#fff}.send{background:#3157de;border-color:#3157de;color:#fff}
   @media(max-width:900px){.wrap,.wrap.reading{grid-template-columns:1fr;height:auto}.wrap.reading .list,.wrap.reading .boxes{display:none}}
