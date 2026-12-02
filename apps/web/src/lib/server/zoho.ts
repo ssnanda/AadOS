@@ -74,8 +74,8 @@ async function accessToken(state: AadOSState, account: MailAccount) {
 }
 
 /** Any Zoho Mail API call (path after /api), refreshing the token once on 401. Used by the shared-mailbox client. */
-export async function zohoRequest(state: AadOSState, account: MailAccount, method: string, path: string): Promise<any> {
-  const call = async () => fetchRetry(`${mailHost(state.zoho.dataCenter)}/api${path}`, { method, headers: { Authorization: `Zoho-oauthtoken ${await accessToken(state, account)}`, Accept: 'application/json' } });
+export async function zohoRequest(state: AadOSState, account: MailAccount, method: string, path: string, body?: unknown): Promise<any> {
+  const call = async () => fetchRetry(`${mailHost(state.zoho.dataCenter)}/api${path}`, { method, headers: { Authorization: `Zoho-oauthtoken ${await accessToken(state, account)}`, Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   let response = await call();
   if (response.status === 401 && account.refreshToken) { account.expiresAt = 0; response = await call(); }
   return jsonResponse(response);

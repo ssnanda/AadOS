@@ -4,8 +4,10 @@ import type { LegacyTabId, MailAccount, Pipeline, PipelineItem, TabId, TabRule, 
 import { classify, couponExpiry, detectAction, importance, type ActionKind } from './categories.ts';
 import { recipients } from '../recipients.ts';
 
-export type InboxView = 'inbox' | 'all' | 'unread' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
+export type InboxView = 'inbox' | 'all' | 'unread' | 'unread-today' | 'unread-week' | 'unread-month' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
 export type InboxQuery = {
+  /** Local midnight today (ms) in the user's time zone, for the unread-today/week/month views. */
+  dayStart?: number;
   view?: InboxView; account?: string; provider?: string; sender?: string; from?: string; to?: string;
   read?: 'read' | 'unread' | 'all' | ''; category?: string; importance?: 'high' | ''; pipeline?: string; thread?: string; folder?: string;
   /** Parsed kind of the copy in `pipeline` (Shopping: order, shipping, return, coupon, other). */
@@ -31,7 +33,7 @@ export type InboxRow = {
 };
 export type InboxResult = {
   rows: InboxRow[]; total: number; page: number; pageSize: number; pages: number;
-  counts: { inbox: number; all: number; unread: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
+  counts: { inbox: number; all: number; unread: number; unreadToday: number; unreadWeek: number; unreadMonth: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
 };
 
 export const RECENT_DAYS = 7;
@@ -168,7 +170,10 @@ const isLead = (r: InboxRow) => {
   return /^(lead|leads|inquiries|inquiry)@/.test(a) || /@convo\./.test(a) || LEAD_SUBJECT.test(r.subject);
 };
 /** Scans: the office printer's "Scan from …" mail (sent through the itspector relay). */
-const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || addressOf(r.sender) === 'sandip.smtp@itspector.com' || /itspector/i.test(r.sender);
+/** Scanned Docs: mail the office scanners send. Matched on the subject (“Scan from …”, “Scanned from …”, “scan … reception”),
+ *  or the scanner's own sender (sandip.smtp@itspector.com) with “scan” in the subject. Not every itspector.com sender:
+ *  that matched people (Sandip Nanda <sandip@itspector.com>) and web forms, not scans. */
+const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bscan\b.*\breception\b/i.test(r.subject) || (addressOf(r.sender) === 'sandip.smtp@itspector.com' && /\bscan/i.test(r.subject));
 /** Mailbox that receives the business's Zelle alerts (Truist "Money was sent to you with Zelle"). */
 export const ZELLE_TO = 'mansasinghllc@gmail.com';
 /** P2P tab (id `cashapp`): money received person-to-person that is posted by hand.
@@ -197,7 +202,7 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
     'Facebook mail only when the subject mentions marketplace/listing/rental/interested and a lead word',
     'Never Rentec “Application Received” notices (applications@rentecdirect.com)'
   ],
-  scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com, or a sender containing “itspector”'],
+  scans: ['Subject “Scan from …” / “Scanned from …”, or “scan … reception”', 'or from sandip.smtp@itspector.com with “scan” in the subject'],
   rentec: [
     'From rentecdirect.com (not applications@), and the subject is a failed payment: failed, returned, rejected, declined, NSF, insufficient funds, reversed',
     'Open until marked handled (mailbox read/unread does not change this)'
@@ -247,10 +252,16 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
 
   // Counts reflect the whole (deduplicated) mailbox, narrowed only by account/provider scope.
   const scoped = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider) && (!query.folder || r.folders.includes(query.folder)));
-  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, rent: 0, categories: {}, accounts: {} };
+  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, unreadToday: 0, unreadWeek: 0, unreadMonth: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, rent: 0, categories: {}, accounts: {} };
+  // Unread received today / in the last 7 days / last 30 days (today included), by the user's local midnight.
+  const day0 = query.dayStart ?? now - (now % 86_400_000), since = { 'unread-today': day0, 'unread-week': day0 - 6 * 86_400_000, 'unread-month': day0 - 29 * 86_400_000 } as Record<string, number>;
+  const recentUnread = (r: InboxRow, v: string) => r.unread && Date.parse(r.receivedAt) >= since[v];
   for (const r of scoped) {
     if (r.inInbox) counts.inbox++;
     if (r.unread) counts.unread++;
+    if (recentUnread(r, 'unread-today')) counts.unreadToday++;
+    if (recentUnread(r, 'unread-week')) counts.unreadWeek++;
+    if (recentUnread(r, 'unread-month')) counts.unreadMonth++;
     if (r.importance === 'high') counts.important++;
     if (needsReply(r)) counts.needsReply++;
     if (!r.unread) counts.read++;
@@ -281,7 +292,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   // Exception: a search on the P2P tab stays inside P2P (unposted first; read=all adds posted). "All mail" widens it.
   const p2pSearch = searching && view === 'cashapp';
   let filtered = pool.filter((r) => p2pSearch ? textMatch(r) && inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted) : searching ? textMatch(r) : (
-    (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
+    (view !== 'inbox' || r.inInbox) && (view !== 'unread' || r.unread) && (!(view in since) || recentUnread(r, view)) && (view !== 'important' || r.importance === 'high') && (view !== 'needs-reply' || needsReply(r))
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
     && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || (inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted)))

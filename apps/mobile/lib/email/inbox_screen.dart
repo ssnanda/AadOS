@@ -244,10 +244,11 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, P2P) and All mail, with counts.
-  static const _viewNames = {'unread': 'Unread', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
+  // Today / Week / Month: unread only, received today, in the last 7 days, in the last 30 days.
+  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Week', 'unread-month': 'Month', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
   // Same rule as the web: these tabs show only when they have something (or are the one open).
-  static const _hideWhenEmpty = {'leads', 'rentec', 'cashapp'};
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
+  static const _hideWhenEmpty = {'leads', 'scans', 'rentec', 'cashapp'};
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(
@@ -263,7 +264,7 @@ class _InboxScreenState extends State<InboxScreen> {
                   avatar: Icon(_viewIcons[e.key], size: 16),
                   label: Text(e.key == 'all' || e.key == 'recent' ? e.value : '${e.value} ${c.count(e.key)}'),
                   selected: c.query.view == e.key,
-                  onSelected: (_) => _open(InboxQuery(view: e.key, account: c.query.account, folder: e.key == 'unread' || e.key == 'all' ? c.query.folder : '')),
+                  onSelected: (_) => _open(InboxQuery(view: e.key, account: c.query.account, folder: e.key.startsWith('unread') || e.key == 'all' ? c.query.folder : '')),
                 ),
               ),
           ],
@@ -396,7 +397,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                               ? ''
                                               : (d.accounts.isEmpty
                                                     ? 'No accounts connected.\nConnect Gmail or Zoho in AadOS Settings → Emails.'
-                                                    : (c.query.view == 'unread'
+                                                    : (c.query.view.startsWith('unread')
                                                           ? 'All caught up.'
                                                           : 'No messages match.')),
                                           textAlign: TextAlign.center,

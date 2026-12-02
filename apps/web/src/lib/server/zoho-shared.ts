@@ -11,7 +11,7 @@ import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from
 
 type Raw = Record<string, any>;
 export type SharedBox = { address: string; name: string; total: number; unread: number };
-export type SharedMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean };
+export type SharedMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[] };
 
 function deepFind(root: unknown, key: string): unknown {
   const queue: unknown[] = [root];
@@ -60,15 +60,60 @@ export async function sharedBoxes(state: AadOSState, account: MailAccount, fresh
   return boxes;
 }
 
-export async function sharedMessages(state: AadOSState, account: MailAccount, address: string, unreadOnly: boolean, start = 0, limit = 50): Promise<{ messages: SharedMessage[]; next: number | null }> {
-  const body = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${unreadOnly ? 'unread' : 'all'}?start=${start}&limit=${limit}`);
+// Assignees: messages[].ownership.assigneeList holds user IDs, data.userInfo maps ID → name (documented). Zoho has no
+// member list for a shared mailbox, so every name seen in a list is remembered per box and offered in the Assign menu.
+declare global { var __aadosSharedPeople: Map<string, Record<string, string>> | undefined; }
+const peopleCache = () => (globalThis.__aadosSharedPeople ??= new Map());
+export const sharedPeople = (account: MailAccount, address: string) => peopleCache().get(`${account.id}|${address}`) || {};
+const ids = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? String((x as Raw).tagId ?? (x as Raw).labelId ?? (x as Raw).id ?? '') : String(x ?? ''))).filter((x) => /^\d+$/.test(x)) : []);
+// Requested explicitly: the default field list leaves out ownership/labels. Falls back to the default if Zoho rejects it.
+const LIST_FIELDS = 'messageId,title,fromAddress,toAddress,createdAt,unread,summary,hasAttachments,senderName,tags,labels,ownership';
+
+export async function sharedMessages(state: AadOSState, account: MailAccount, address: string, unreadOnly: boolean, start = 0, limit = 50): Promise<{ messages: SharedMessage[]; next: number | null; people: Record<string, string> }> {
+  const base = `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${unreadOnly ? 'unread' : 'all'}?start=${start}&limit=${limit}`;
+  let body: Raw;
+  try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(LIST_FIELDS)}`); }
+  catch { body = await zohoRequest(state, account, 'GET', base); }
   const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
+  const info = body.data?.userInfo && typeof body.data.userInfo === 'object' ? body.data.userInfo as Raw : {};
+  const key = `${account.id}|${address}`;
+  const people = { ...(peopleCache().get(key) || {}) };
+  for (const [k, v] of Object.entries(info)) { const name = typeof v === 'string' ? v : String((v as Raw)?.name ?? (v as Raw)?.displayName ?? (v as Raw)?.emailAddress ?? ''); if (name) people[k] = entities(name); }
+  peopleCache().set(key, people);
   const messages = items.map((i) => ({
     id: deepStr(i, ['messageId']), subject: entities(deepStr(i, ['title', 'subject']) || '(no subject)'), from: entities(deepStr(i, ['fromAddress', 'senderName'])), to: entities(deepStr(i, ['toAddress'])),
-    summary: entities(deepStr(i, ['summary'])), at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments'))
+    summary: entities(deepStr(i, ['summary'])), at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments')),
+    // Tag IDs: Zoho doesn't say where applied tags appear; top-level tags and labels.userLabels/groupLabels are read and the
+    // page shows only IDs that match the mailbox's tag list.
+    tags: [...new Set([...ids(i.tags), ...ids(i.labels?.userLabels), ...ids(i.labels?.groupLabels)])],
+    assignees: ids(i.ownership?.assigneeList)
   })).filter((m) => m.id);
   for (const m of messages) msgCache().set(`${account.id}|${m.id}`, m);
-  return { messages, next: items.length === limit ? start + limit : null };
+  return { messages, next: items.length === limit ? start + limit : null, people };
+}
+
+// ── Tags and assignment (documented v2 endpoints) ──
+export type SharedTag = { id: string; name: string; color: string };
+const box = (address: string) => `/v2/sharedmailbox/${encodeURIComponent(address)}`;
+export async function sharedTags(state: AadOSState, account: MailAccount, address: string): Promise<SharedTag[]> {
+  const r = await zohoRequest(state, account, 'GET', `${box(address)}/tags`);
+  return (Array.isArray(r.data?.tags) ? r.data.tags : []).map((t: Raw) => ({ id: String(t.tagId ?? ''), name: entities(String(t.tagName ?? '')), color: String(t.tagColor || '#8a95a8') })).filter((t: SharedTag) => t.id);
+}
+export async function createSharedTag(state: AadOSState, account: MailAccount, address: string, name: string, color: string): Promise<SharedTag> {
+  const r = await zohoRequest(state, account, 'POST', `${box(address)}/tags`, { tagName: name, tagColor: color });
+  return { id: String(r.data?.tagId ?? ''), name: String(r.data?.tagName ?? name), color: String(r.data?.tagColor ?? color) };
+}
+export async function tagShared(state: AadOSState, account: MailAccount, address: string, id: string, tagIds: string[], add: boolean) {
+  await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/tags/${add ? 'add' : 'remove'}`, { tagIds });
+  const m = msgCache().get(`${account.id}|${id}`);
+  if (m) m.tags = add ? [...new Set([...m.tags, ...tagIds])] : m.tags.filter((t: string) => !tagIds.includes(t));
+}
+/** Assign to a known user ID (from the list's userInfo) or an email address; neither = unassign. */
+export async function assignShared(state: AadOSState, account: MailAccount, address: string, id: string, to: { assigneeId?: string; assigneeEmail?: string }) {
+  if (to.assigneeId || to.assigneeEmail) await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/assign`, to.assigneeId ? { assigneeId: to.assigneeId } : { assigneeEmail: to.assigneeEmail });
+  else await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/unassign`);
+  const m = msgCache().get(`${account.id}|${id}`);
+  if (m) m.assignees = to.assigneeId ? [to.assigneeId] : [];
 }
 
 /** Zoho has no search API for shared mailboxes (v1 /messages/search covers only the login's own mailbox, and

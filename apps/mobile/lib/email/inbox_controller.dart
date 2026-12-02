@@ -27,7 +27,7 @@ class InboxController extends ChangeNotifier {
   bool _visible = true;
 
   bool get hasMore => data != null && _page < data!.pages;
-  int count(String view) => data?.counts[view == 'needs-reply' ? 'needsReply' : view] ?? 0;
+  int count(String view) => data?.counts[const {'needs-reply': 'needsReply', 'unread-today': 'unreadToday', 'unread-week': 'unreadWeek', 'unread-month': 'unreadMonth'}[view] ?? view] ?? 0;
   /// Unread mail across every account and folder (not just the folder on screen). Falls back to the view count.
   int get unreadAll {
     final accts = data?.accounts.where((a) => !a.paused).toList() ?? const [];

@@ -13,12 +13,13 @@ import { CATEGORIES } from './categories';
 import { isUnread } from './search';
 import { aiConfigured } from './ai/service';
 import { kindMeta } from '../kinds';
+import { rangeUtc, todayIn } from '../calendar/view';
 
 /** One Shopping tile: `key` is `saved:<coupon|gift-card>` or `kind:<parsed kind>`; picking it lists those emails. */
 export type ShopTile = { key: string; label: string; icon: string; tone: string; count: number; detail: string };
 
 // Tabs: unread, recent, smart views, all. Older views (important, needs-reply, inbox, read) still work for existing links.
-const VIEWS: InboxView[] = ['unread', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
+const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
 
 /** URL parameters → inbox query (unknown values fall back to the defaults). */
 export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
@@ -62,6 +63,7 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   const shop = shopView ? { tiles: shopTiles(rows, shopView.id) } : null;
   // Searches also match email body text (PostgreSQL full-text index; empty when not available).
   const bodyHits = query.q ? await bodyMatches(query.q) : undefined;
+  query.dayStart = Date.parse(rangeUtc([todayIn(state.prefs.timeZone)], state.prefs.timeZone).from);
   const result = queryInbox(rows, query, undefined, bodyHits, state.tabRules);
   if (shopView && !query.kind && !query.saved && !query.q) Object.assign(result, { rows: [], total: 0, page: 1, pages: 1 });
   const saved = {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  type Msg = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean };
+  type Msg = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[] };
   let { item, initial = [], accountId, address, onopen, onchanged, onclose }: { item: Msg; initial?: Msg[]; accountId: string; address: string; onopen: (m: Msg) => void; onchanged: (op: 'read' | 'trash', ids: string[], read?: boolean) => void; onclose: () => void } = $props();
 
   let scope = $state<'sender' | 'domain'>('sender'), sameSubject = $state(false), unreadOnly = $state(false);
