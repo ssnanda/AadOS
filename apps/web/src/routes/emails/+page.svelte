@@ -280,7 +280,9 @@
 <AppShell title="Emails">
 <main class:previewing={Boolean(viewing)} class:scoped={Boolean(data.query.account)}>
   <header class:open={headerOpen}>
-    <div><div class="title-row"><h1>Emails</h1><button class="header-toggle" aria-expanded={headerOpen} aria-controls="email-header-details" onclick={() => headerOpen = !headerOpen}>{headerOpen ? 'Hide' : 'Accounts'} <span>{headerOpen ? '▴' : '▾'}</span></button><button class="header-toggle" style="margin-left:0" onclick={undoLast} title="Undo the last delete / read / unread (⌘Z)">↶ Undo</button><a class="header-toggle" style="margin-left:0;text-decoration:none" href="/settings/rules" title="Rules">R</a></div><div class="header-details" id="email-header-details"><p>{data.accounts.length} account{data.accounts.length === 1 ? '' : 's'} · {data.counts.unread} unread · {data.counts.needsReply} need a reply · {syncing ? 'checking all folders…' : `checked ${clock(lastChecked)}`} <button class="link" onclick={checkNow} disabled={syncing}>↻ Check now</button></p>
+    <div><div class="title-row"><form class="find" method="GET" onsubmit={(e) => { e.preventDefault(); runSearch(qText); }}><span>⌕</span><input type="search" name="q" bind:this={qInput} bind:value={qText} oninput={onSearchInput} onkeydown={onSearchKey} placeholder="Search all accounts…" aria-label="Search all accounts">
+    {#each Object.entries({ view: data.query.view === 'unread' ? '' : data.query.view, account: data.query.account, category: data.query.category, read: data.query.read, sender: data.query.sender, from: data.query.from, to: data.query.to, pipeline: data.query.pipeline, thread: data.query.thread, folder: data.query.folder }) as [k, v] (k)}{#if v}<input type="hidden" name={k} value={v}>{/if}{/each}
+    {#if data.query.view === 'all'}<button type="button" class="link" onclick={() => showFilters = !showFilters}>Filters{hasFilters ? ' •' : ''}</button>{/if}</form><button class="header-toggle" aria-expanded={headerOpen} aria-controls="email-header-details" onclick={() => headerOpen = !headerOpen}>{headerOpen ? 'Hide' : 'Accounts'} <span>{headerOpen ? '▴' : '▾'}</span></button><button class="header-toggle" style="margin-left:0" onclick={undoLast} title="Undo the last delete / read / unread (⌘Z)">↶ Undo</button><a class="header-toggle" style="margin-left:0;text-decoration:none" href="/settings/rules" title="Rules">R</a></div><div class="header-details" id="email-header-details"><p>{data.accounts.length} account{data.accounts.length === 1 ? '' : 's'} · {data.counts.unread} unread · {data.counts.needsReply} need a reply · {syncing ? 'checking all folders…' : `checked ${clock(lastChecked)}`} <button class="link" onclick={checkNow} disabled={syncing}>↻ Check now</button></p>
       {#if data.accounts.length}<div class="checked">{#each data.accounts as a (a.id)}{@const sh = shellAccounts.find((x) => x.id === a.id)}<a class="acct" class:err={Boolean(a.lastError)} class:zero={!sh?.unread} href={unreadHref({ account: a.id, folder: '' })} title={a.lastError || `${a.email} · last check ${clock(checkedOf(a))}`}><i class={a.provider}>{a.provider === 'gmail' ? 'G' : 'Z'}</i>{a.email.split('@')[0]}{#if sh?.unread}<b>{sh.unread}</b>{/if}<small>{a.paused ? 'paused' : a.lastError ? 'error' : clock(checkedOf(a))}</small></a>{/each}</div>{/if}
       {#if unreadFolders.length}<div class="ufolders"><small>Unread</small>{#each unreadFolders as u (`${u.account.id}:${u.folder.id}`)}<a class:on={data.query.account === u.account.id && data.query.folder === u.folder.id} href={unreadHref({ account: u.account.id, folder: u.folder.id })} title={u.account.email}><i class={u.account.provider}>{u.account.provider === 'gmail' ? 'G' : 'Z'}</i>{u.folder.name.replace(/^inbox\//i, '')}<b>{u.folder.unread}</b></a>{/each}</div>{/if}
     </div></div>
@@ -290,9 +292,6 @@
   {#if form && 'error' in form && form.error}<div class="alert">{form.error}</div>{/if}
   {#if notice}<div class="alert">{notice}{#if /read-only access/.test(notice)} <a href="/settings/emails">Open Settings</a>{/if} <button class="link" onclick={() => notice = ''}>Dismiss</button></div>{/if}
 
-  <form class="find" method="GET" onsubmit={(e) => { e.preventDefault(); runSearch(qText); }}><span>⌕</span><input type="search" name="q" bind:this={qInput} bind:value={qText} oninput={onSearchInput} onkeydown={onSearchKey} placeholder="Search all accounts…" aria-label="Search all accounts">
-    {#each Object.entries({ view: data.query.view === 'unread' ? '' : data.query.view, account: data.query.account, category: data.query.category, read: data.query.read, sender: data.query.sender, from: data.query.from, to: data.query.to, pipeline: data.query.pipeline, thread: data.query.thread, folder: data.query.folder }) as [k, v] (k)}{#if v}<input type="hidden" name={k} value={v}>{/if}{/each}
-    {#if data.query.view === 'all'}<button type="button" class="link" onclick={() => showFilters = !showFilters}>Filters{hasFilters ? ' •' : ''}</button>{/if}</form>
   {#if data.query.view === 'all' && showFilters}
   <form class="filters" method="GET">
     <input type="hidden" name="view" value="all">{#if data.query.q}<input type="hidden" name="q" value={data.query.q}>{/if}
@@ -305,9 +304,11 @@
     <div class="go"><button class="btn">Apply</button>{#if hasFilters}<a class="link" href={href({ account: '', provider: '', sender: '', from: '', to: '', read: '', category: '', pipeline: '', thread: '', q: '' })}>Clear</a>{/if}</div>
   </form>{/if}
 
+  <div class="navrow">
   {#if data.query.account}{@const acc = data.accounts.find((a) => a.id === data.query.account)}<div class="scopebar"><span class="provider {acc?.provider}">{acc?.provider === 'gmail' ? 'G' : 'Z'}</span><strong>{acc?.email || data.query.account}</strong>{#if data.query.folder}<span class="fold">› {data.folderName}</span><a href={href({ folder: '' })}>✕ Folder</a>{/if}<a href={href({ account: '', folder: '' })} aria-label="Show all inboxes">✕ All inboxes</a></div>{/if}
 
   <nav class="tabs" aria-label="Message status">{#each tabs as [v, label, hint] (v)}<a class:on={data.query.view === v} class:secondary={v === 'all'} title={hint} href={viewHref(v)} onclick={() => { clearTimeout(qTimer); qTimer = undefined; qText = ''; }}>{label}{#if v !== 'recent'}<i>{tabCount(v)}</i>{/if}</a>{/each}</nav>
+  </div>
   {#if data.query.view === 'all'}<details class="categories" open={Boolean(data.query.category)}><summary>Categories{data.query.category ? ` · ${data.query.category}` : ''}</summary><div class="chips">{#each data.categories.filter((c) => data.counts.categories[c]) as c (c)}<a class="chip" class:on={data.query.category === c} href={href({ category: data.query.category === c ? '' : c })}>{c}<i>{data.counts.categories[c]}</i></a>{/each}</div></details>{/if}
 
   <div class="split">
@@ -365,8 +366,10 @@
   .split{display:block}main.previewing .split{display:grid;grid-template-columns:minmax(260px,24%) minmax(0,1fr);gap:14px;align-items:start}
   main.previewing .row{grid-template-columns:minmax(0,1fr) 60px;gap:2px 10px}main.previewing .subj{grid-column:1/-1;grid-row:2}main.previewing .meta .ops,main.previewing .meta .tag:not(.act),main.previewing .aitag{display:none}
   li{cursor:pointer}li.active{background:#eef3ff;box-shadow:inset 3px 0 0 #3157de}
-  @media(max-width:900px){main.previewing .split{display:block}}header{display:flex;gap:16px;align-items:flex-start;margin-bottom:14px}header>div{flex:1}h1{margin:0 0 3px;font-size:22px}header p{margin:0;color:#8a95a8;font-size:12px}
-  .title-row{display:flex;align-items:center;gap:10px}.header-toggle{display:inline-flex;gap:6px;align-items:center;margin-left:auto;border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 10px;color:#43516c;font-size:12px;font-weight:700}.header-details{display:none;padding-top:6px}header.open .header-details{display:block}
+  @media(max-width:900px){main.previewing .split{display:block}}header{display:flex;gap:16px;align-items:flex-start;margin-bottom:8px}header>div{flex:1}h1{margin:0 0 3px;font-size:22px}header p{margin:0;color:#8a95a8;font-size:12px}
+  /* One compact top row: search, then Accounts / Undo / Rules (the shell bar already says "Emails"). */
+  .title-row{display:flex;align-items:center;gap:8px}.title-row{flex-wrap:wrap}.title-row .find{flex:1 1 240px;margin:0}.title-row .header-toggle{margin-left:0}
+  .navrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.navrow .scopebar,.navrow .tabs{margin-bottom:0}.header-toggle{display:inline-flex;gap:6px;align-items:center;margin-left:auto;border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 10px;color:#43516c;font-size:12px;font-weight:700}.header-details{display:none;padding-top:6px}header.open .header-details{display:block}
   header p .link{border:0;background:none;color:#3157de;font-weight:700;font-size:12px;padding:0 0 0 4px;cursor:pointer}header p .link:disabled{color:#a5b0c2;cursor:default}
   .checked,.ufolders{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;align-items:center}.ufolders>small{color:#8a95a8;font-weight:700;font-size:10px;text-transform:uppercase;letter-spacing:.06em;margin-right:2px}
   .checked a,.ufolders a{display:inline-flex;gap:5px;align-items:center;border:1px solid #e1e6f0;background:#fff;border-radius:999px;padding:2px 9px 2px 3px;font-size:11px;font-weight:600;color:#43516c;text-decoration:none}
@@ -376,7 +379,7 @@
   .btn{border:1px solid #d9dfeb;background:#fff;border-radius:9px;padding:8px 13px;color:#43516c;font-weight:700;cursor:pointer;font-size:13px}.btn:hover{border-color:#8da2f0}
   .alert{padding:9px 14px;border-radius:9px;margin-bottom:10px;font-size:13px;background:#fff0f1;color:#a5414d}.alert a{color:#a5414d;font-weight:700}
   .tag.saved{background:#fff3c7;color:#735a12}
-  .find{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:0 12px;margin-bottom:10px}.find:focus-within{border-color:#8da2f0}.find span{color:#8a95a8;font-size:18px}.find input[type=search]{border:0;outline:0;flex:1;padding:10px 0;font-size:14px;background:transparent}
+  .find{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:0 12px;margin-bottom:8px}.find:focus-within{border-color:#8da2f0}.find span{color:#8a95a8;font-size:18px}.find input[type=search]{border:0;outline:0;flex:1;padding:8px 0;font-size:14px;background:transparent}
   .link{border:0;background:none;color:#3157de;font-weight:700;cursor:pointer;padding:0;font-size:12px;text-decoration:none}
   .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:12px;margin-bottom:10px}
   .filters label{display:grid;gap:4px;font-size:11px;font-weight:700;color:#53607a}.filters select,.filters input{border:1px solid #dbe1eb;border-radius:8px;padding:7px;font-size:12px;min-width:0}.go{display:flex;gap:12px;align-items:end}

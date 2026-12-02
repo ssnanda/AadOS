@@ -378,6 +378,9 @@ export async function zohoContent(state: AadOSState, account: MailAccount, folde
   return { html: opts.inlineImages === false ? raw : await embedZohoInline(state, account, folderId, messageId, raw), text: '' };
 }
 
+/** Zoho list fields arrive HTML-escaped ("I&#39;m", "&lt;a@b&gt;"). */
+const decodeEntities = (v: string) => v.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+  .replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 export type ZohoThreadRow = { messageId: string; folderId: string; sender: string; subject: string; summary: string; receivedAt: string; unread: boolean };
 /** The whole conversation from Zoho, Sent and Archive included (documented list call GET /messages/view?threadId=…).
  *  The thread id comes from the stored item, else from the message's documented …/details. Rows whose threadId differs
@@ -390,7 +393,7 @@ export async function zohoThread(state: AadOSState, account: MailAccount, folder
   const r = await api(state, account, `${base}/messages/view?${q}`).catch(() => api(state, account, `${base}/messages/view?${q}&folderId=${encodeURIComponent(folderId)}`));
   const rows: Record<string, unknown>[] = Array.isArray(r.data) ? r.data : [];
   return rows.filter((m) => String(m.threadId || '') === threadId || String(m.messageId || '') === threadId).map((m) => ({
-    messageId: String(m.messageId || ''), folderId: String(m.folderId || ''), sender: String(m.sender || m.fromAddress || ''), subject: String(m.subject || ''), summary: String(m.summary || ''),
+    messageId: String(m.messageId || ''), folderId: String(m.folderId || ''), sender: decodeEntities(String(m.sender || m.fromAddress || '')), subject: decodeEntities(String(m.subject || '')), summary: decodeEntities(String(m.summary || '')),
     receivedAt: new Date(Number(m.receivedTime || m.sentDateInGMT || 0)).toISOString(), unread: String(m.status) === '0'
   })).filter((m) => m.messageId && m.folderId);
 }
