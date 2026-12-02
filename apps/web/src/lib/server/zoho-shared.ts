@@ -94,14 +94,58 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
   catch { body = await zohoRequest(state, account, 'GET', base); }
   const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
   const people = rememberPeople(account, address, body.data);
-  const messages = items.map((i) => ({
+  const messages = items.map(toMsg).filter((m) => m.id);
+  for (const m of messages) msgCache().set(`${account.id}|${m.id}`, m);
+  return { messages, next: items.length === limit ? start + limit : null, people };
+}
+const toMsg = (i: Raw): SharedMessage => ({
     id: deepStr(i, ['messageId']), subject: entities(deepStr(i, ['title', 'subject']) || '(no subject)'), from: entities(deepStr(i, ['fromAddress', 'senderName'])), to: entities(deepStr(i, ['toAddress'])),
     summary: entities(deepStr(i, ['summary'])), at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments')),
     // The page shows only tag IDs that match the mailbox's tag list.
     tags: appliedMeta(i).tags ?? [], assignees: appliedMeta(i).assignees ?? []
-  })).filter((m) => m.id);
-  for (const m of messages) msgCache().set(`${account.id}|${m.id}`, m);
-  return { messages, next: items.length === limit ? start + limit : null, people };
+  });
+
+// ── Tag / assignee facets ──
+// The view list does not reliably carry applied tags or assignees, so they come from the documented per-tag,
+// per-assignee and unassigned lists: GET {box}/tags/{tagId}/messages, {box}/assigned/{assignee}/messages,
+// {box}/messages/unassigned (and /messages/assigned when the member list is unknown). Up to 1000 per list, cached 60s.
+export type Facet = { id: string; messages: SharedMessage[] };
+export type Facets = { tags: Facet[]; members: Facet[]; assigned: SharedMessage[] | null; unassigned: SharedMessage[] };
+const FACET_FIELDS = 'messageId,title,summary,fromAddress,toAddress,createdAt,unread,hasAttachments,senderName';
+async function pages(state: AadOSState, account: MailAccount, path: string, cap = 1000): Promise<SharedMessage[]> {
+  const out: SharedMessage[] = [];
+  for (let start = 0; start < cap; start += 200) {
+    const base = `${path}${path.includes('?') ? '&' : '?'}start=${start}&limit=200`;
+    let body: Raw;
+    try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(FACET_FIELDS)}`); }
+    catch { body = await zohoRequest(state, account, 'GET', base); }
+    const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
+    out.push(...items.map(toMsg).filter((m) => m.id));
+    if (items.length < 200) break;
+  }
+  return out;
+}
+async function limited<T, R>(list: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(list.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k]); } }));
+  return out;
+}
+declare global { var __aadosFacets: Map<string, { at: number; p: Promise<Facets> }> | undefined; }
+export function forgetFacets(account: MailAccount, address: string) { globalThis.__aadosFacets?.delete(`${account.id}|${address}`); }
+export function sharedFacets(state: AadOSState, account: MailAccount, address: string, fresh = false): Promise<Facets> {
+  const cache = (globalThis.__aadosFacets ??= new Map()), key = `${account.id}|${address}`, hit = cache.get(key);
+  if (hit && !fresh && Date.now() - hit.at < 60_000) return hit.p;
+  const p = (async (): Promise<Facets> => {
+    const [tags, members] = await Promise.all([sharedTags(state, account, address), sharedMembers(state, account, address)]);
+    const b = box(address);
+    const tagFacets = await limited(tags, 4, async (t) => ({ id: t.id, messages: await pages(state, account, `${b}/tags/${encodeURIComponent(t.id)}/messages`).catch(() => []) }));
+    const memberFacets = await limited(members, 4, async (m) => ({ id: m.id || m.email, messages: await pages(state, account, `${b}/assigned/${encodeURIComponent(m.email)}/messages`).catch(() => []) }));
+    const [unassigned, assigned] = await Promise.all([pages(state, account, `${b}/messages/unassigned`).catch(() => []), members.length ? Promise.resolve(null) : pages(state, account, `${b}/messages/assigned`).catch(() => [])]);
+    return { tags: tagFacets, members: memberFacets, assigned, unassigned };
+  })();
+  cache.set(key, { at: Date.now(), p });
+  p.catch(() => { if (cache.get(key)?.p === p) cache.delete(key); });
+  return p;
 }
 
 // ── Tags and assignment (documented v2 endpoints) ──
@@ -173,12 +217,14 @@ export async function createSharedTag(state: AadOSState, account: MailAccount, a
   return { id: String(r.data?.tagId ?? ''), name: String(r.data?.tagName ?? name), color: String(r.data?.tagColor ?? color) };
 }
 export async function tagShared(state: AadOSState, account: MailAccount, address: string, id: string, tagIds: string[], add: boolean) {
+  forgetFacets(account, address);
   await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/tags/${add ? 'add' : 'remove'}`, { tagIds });
   const m = msgCache().get(`${account.id}|${id}`);
   if (m) m.tags = add ? [...new Set([...m.tags, ...tagIds])] : m.tags.filter((t: string) => !tagIds.includes(t));
 }
 /** Assign to a known user ID (from the list's userInfo) or an email address; neither = unassign. */
 export async function assignShared(state: AadOSState, account: MailAccount, address: string, id: string, to: { assigneeId?: string; assigneeEmail?: string }) {
+  forgetFacets(account, address);
   if (to.assigneeId || to.assigneeEmail) await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/assign`, to.assigneeId ? { assigneeId: to.assigneeId } : { assigneeEmail: to.assigneeEmail });
   else await zohoRequest(state, account, 'PUT', `${box(address)}/messages/${encodeURIComponent(id)}/unassign`);
   const m = msgCache().get(`${account.id}|${id}`);

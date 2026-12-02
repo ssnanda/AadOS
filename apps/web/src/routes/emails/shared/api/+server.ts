@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
-import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
+import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, forgetFacets, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
 import { sendZoho } from '$lib/server/zoho';
 
 // Zoho shared mailboxes: list boxes, list/search messages, read a body, mark read/unread, move to Trash. Live from Zoho.
@@ -36,7 +36,7 @@ export const POST = async ({ request, locals }) => {
       // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).
       case 'tags': return json(await withAccount(accountId, async (st, a) => { const [tags, members] = await Promise.all([sharedTags(st, a, address), sharedMembers(st, a, address)]); const people = await sharedDirectory(st, a, address); return { tags, people, members }; }));
       // Newest messages of the view (up to 1000), for the member/tag filter rows and their counts.
-      case 'scan': return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, '', b.unreadOnly === true, 1000)));
+      case 'facets': return json(await withAccount(accountId, (st, a) => sharedFacets(st, a, address, b.fresh === true)));
       case 'meta': return json(await withAccount(accountId, (st, a) => sharedMeta(st, a, address, id)));
       case 'tag': {
         const tagIds = (Array.isArray(b.tagIds) ? b.tagIds : []).map((x: unknown) => s(x, 20)).filter((x: string) => /^\d+$/.test(x)).slice(0, 50);

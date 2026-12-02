@@ -35,7 +35,7 @@
     if (!sel) { const want = accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => (!data.box || x.address === data.box) && (!data.account || x.accountId === data.account)); if (want) choose(want.accountId, want); }
   }
   async function choose(accountId: string, box: Box) {
-    sel = { accountId, address: box.address, name: box.name }; q = ''; searchInfo = ''; open = null; body = null; moreOpen = false; scan = null; members = []; fWho = ''; fTag = ''; picked = [];
+    sel = { accountId, address: box.address, name: box.name }; q = ''; searchInfo = ''; open = null; body = null; moreOpen = false; facets = null; pool = []; members = []; fWho = ''; fTag = ''; picked = [];
     const u = new URL(page.url); u.searchParams.set('account', accountId); u.searchParams.set('box', box.address); replaceState(u, {});
     void loadTags();
     await loadList();
@@ -44,29 +44,36 @@
   type Tag = { id: string; name: string; color: string };
   let boxTags = $state<Tag[]>([]), tagError = $state(''), people = $state<Record<string, string>>({}), tagMenu = $state(false), assignMenu = $state(false), newTag = $state(''), assignEmail = $state('');
   const tagById = $derived(new Map(boxTags.map((t) => [t.id, t])));
-  // Dashboard tiles: members + Unassigned, then tags, with tally over the newest (up to 1000) messages of the view.
-  // A picked tile (one per row) filters the list; picking it again clears it.
+  // Dashboard tiles: tags first (all of them, 0 included), then members with Unassigned last. Counts and filtered lists
+  // come from Zoho's per-tag / per-assignee / unassigned lists (`facets`), which also give every email its tags and
+  // assignee for the inline labels. `pool` = one object per email, so tagging/assigning updates counts and rows at once.
   type Member = { id: string; name: string; email: string };
-  let scan = $state<Msg[] | null>(null), scanInfo = $state(''), members = $state<Member[]>([]);
-  let fWho = $state(''), fTag = $state(''); // fWho: member id, 'none' = unassigned
-  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : m.assignees.includes(fWho))) && (!fTag || m.tags.includes(fTag));
-  let visibleMsgs = $derived(((fWho || fTag) && !searchInfo && scan ? scan : msgs).filter(matches));
+  type Facets = { tags: { id: string; messages: Msg[] }[]; members: { id: string; messages: Msg[] }[]; assigned: Msg[] | null; unassigned: Msg[] };
+  let facets = $state<Facets | null>(null), pool = $state<Msg[]>([]), members = $state<Member[]>([]), facetError = $state('');
+  let fWho = $state(''), fTag = $state(''); // fWho: member id, '?' = assigned (members unknown), 'none' = unassigned
+  const inTab = (m: Msg) => !unreadOnly || m.unread;
+  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? m.assignees.length > 0 : m.assignees.includes(fWho))) && (!fTag || m.tags.includes(fTag));
+  let visibleMsgs = $derived((fWho || fTag) && !searchInfo && facets ? pool.filter((m) => inTab(m) && matches(m)).sort((a, b) => b.at - a.at) : msgs);
   const tally = $derived.by(() => {
-    const who: Record<string, number> = {}, tag: Record<string, number> = {}; let none = 0;
-    for (const m of scan || []) { if (!m.assignees.length) none++; for (const a of m.assignees) who[a] = (who[a] || 0) + 1; for (const t of m.tags) tag[t] = (tag[t] || 0) + 1; }
-    return { who, tag, none };
+    const who: Record<string, number> = {}, tag: Record<string, number> = {}; let none = 0, any = 0;
+    for (const m of pool) { if (!inTab(m)) continue; if (!m.assignees.length) none++; else any++; for (const a of m.assignees) who[a] = (who[a] || 0) + 1; for (const t of m.tags) tag[t] = (tag[t] || 0) + 1; }
+    return { who, tag, none, any };
   });
-  // Members of the box's Zoho group when Zoho gives them; otherwise everyone with mail assigned in this view.
-  const whoTiles = $derived(members.length ? members.map((x) => ({ id: x.id, name: x.name, email: x.email })) : Object.keys(tally.who).map((id) => ({ id, name: people[id] || 'Assigned', email: '' })).sort((a, b) => a.name.localeCompare(b.name)));
-  const tagTiles = $derived(boxTags.filter((t) => tally.tag[t.id] || fTag === t.id));
+  const whoTiles = $derived(members.length ? members.map((x) => ({ id: x.id || x.email, name: x.name, email: x.email })) : facets?.assigned ? [{ id: '?', name: 'Assigned', email: '' }] : []);
+  const whoCount = (id: string) => (id === '?' ? tally.any : tally.who[id] || 0);
+  // Give each email in the list its tags/assignee from the facets (same object as in the pool when known).
+  function annotate(list: Msg[]): Msg[] {
+    if (!facets) return list;
+    const byId = new Map(pool.map((m) => [m.id, m]));
+    return list.map((m) => { const x = byId.get(m.id); if (x) { x.unread = m.unread; return x; } m.tags = []; return m; });
+  }
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
   const hue = (id: string) => HUES[[...id].reduce((n, c) => n + c.charCodeAt(0), 0) % HUES.length];
   let openIndex = $derived(open ? visibleMsgs.findIndex((m) => m.id === open?.id) : -1);
-  let scanSeq = 0;
   // Bulk: tick emails, then tag or assign them all (one Zoho call per email, four at a time).
   let picked = $state<string[]>([]), bulkMenu = $state<'' | 'tag' | 'assign'>(''), bulkBusy = $state(false);
-  const pickedMsgs = $derived.by(() => { const all = new Map([...(scan || []), ...msgs].map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
+  const pickedMsgs = $derived.by(() => { const all = new Map([...pool, ...msgs].map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
   const allShown = $derived(visibleMsgs.length > 0 && visibleMsgs.every((m) => picked.includes(m.id)));
   async function eachPicked(list: Msg[], fn: (m: Msg) => Promise<void>) {
     bulkBusy = true; bulkMenu = '';
@@ -90,19 +97,29 @@
       try { await api('assign', { accountId: sel!.accountId, address: sel!.address, id: m.id, ...to }); } catch (e) { m.assignees = before; throw e; }
     });
   }
-  async function loadScan() {
+  let facetSeq = 0;
+  async function loadFacets(fresh = false) {
     if (!sel) return;
-    const seq = ++scanSeq, box = sel;
+    const seq = ++facetSeq, box = sel;
     try {
-      const r = await api('scan', { accountId: box.accountId, address: box.address, unreadOnly });
-      if (seq !== scanSeq) return;
-      // One object per message, so tagging/assigning from the list updates the tile tally too.
-      const byId = new Map<string, Msg>((r.messages as Msg[]).map((m) => [m.id, m]));
-      for (const m of msgs) if (byId.has(m.id)) byId.set(m.id, m);
-      scan = (r.messages as Msg[]).map((m) => byId.get(m.id)!);
-      scanInfo = r.complete ? '' : `Counts cover the newest ${r.scanned}.`;
-    } catch { if (seq === scanSeq) { scan = null; scanInfo = ''; } }
-  }  // Tag menu keyboard: type to filter (spaces ignored), ↑/↓ to move, Space/Enter to tick or untick, Enter on no match
+      const f: Facets = await api('facets', { accountId: box.accountId, address: box.address, fresh });
+      if (seq !== facetSeq) return;
+      const byId = new Map<string, Msg>();
+      for (const m of msgs) byId.set(m.id, m);
+      const take = (m: Msg) => { let x = byId.get(m.id); if (!x) { x = m; byId.set(m.id, x); } return x; };
+      const tags = new Map<string, Set<string>>(), who = new Map<string, Set<string>>();
+      for (const t of f.tags) for (const m of t.messages) { take(m); (tags.get(m.id) ?? tags.set(m.id, new Set()).get(m.id)!).add(t.id); }
+      for (const g of f.members) for (const m of g.messages) { take(m); (who.get(m.id) ?? who.set(m.id, new Set()).get(m.id)!).add(g.id); }
+      for (const m of f.assigned || []) { take(m); if (!who.has(m.id)) who.set(m.id, new Set(m.assignees.length ? m.assignees : ['?'])); }
+      for (const m of f.unassigned) take(m);
+      for (const [id, x] of byId) { x.tags = [...(tags.get(id) || [])]; x.assignees = [...(who.get(id) || [])]; }
+      facets = f; facetError = '';
+      pool = [...byId.values()];
+      msgs = msgs.map((m) => byId.get(m.id) ?? m);
+    } catch (e) { if (seq === facetSeq) facetError = (e as Error).message; }
+  }
+
+  // Tag menu keyboard: type to filter (spaces ignored), ↑/↓ to move, Space/Enter to tick or untick, Enter on no match
   // creates the tag, Esc closes.
   let tagQuery = $state(''), tagHi = $state(0), tagInput = $state<HTMLInputElement>();
   const squash = (v: string) => v.toLowerCase().replace(/\s+/g, '');
@@ -154,12 +171,12 @@
     const term = q.trim();
     // Zoho has no shared-mailbox search API: the server scans the newest messages of this view and filters them.
     if (term.length > 1 && !more) {
-      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = r.messages; next = null; void prefetch(r.messages.slice(0, 6)); searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
+      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = annotate(r.messages); next = null; void prefetch(r.messages.slice(0, 6)); searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
       catch (e) { notice = (e as Error).message; } finally { loading = false; }
       return;
     }
     searchInfo = '';
-    try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = more ? [...msgs, ...r.messages] : r.messages; next = r.next; if (r.people) people = { ...people, ...r.people }; if (!more) { void prefetch(r.messages.slice(0, 6)); scan = null; void loadScan(); } }
+    try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = annotate(more ? [...msgs, ...r.messages] : r.messages); next = r.next; if (r.people) people = { ...people, ...r.people }; if (!more) { void prefetch(r.messages.slice(0, 6)); if (!facets) void loadFacets(); } }
     catch (e) { notice = (e as Error).message; } finally { loading = false; }
   }
   // Bodies are fetched ahead (first messages of the list, then the next few after the one opened) so opening one is
@@ -290,10 +307,10 @@
       {#if sel}<header><strong>{sel.name}</strong><small>{sel.address}</small><span class="sp"></span>
         <div class="seg"><button class:on={unreadOnly} onclick={() => { unreadOnly = true; loadList(); }}>Unread</button><button class:on={!unreadOnly} onclick={() => { unreadOnly = false; loadList(); }}>All</button></div></header>
         <form class="search" onsubmit={(e) => { e.preventDefault(); open = null; body = null; loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search this shared mailbox" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? "Searching…" : "Search"}</button>{#if searchInfo}<small>{searchInfo}</small>{/if}</form>
-        {#if scan && (whoTiles.length || tagTiles.length || tally.none)}<div class="tiles">
-          <div class="trow">{#each whoTiles as w (w.id || w.email)}<button class="tile" class:on={fWho === w.id} style={`--h:${hue(w.id || w.email)}`} title={w.email || w.name} onclick={() => (fWho = fWho === w.id ? '' : w.id)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{tally.who[w.id] || 0}</b></button>{/each}<button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => (fWho = fWho === 'none' ? '' : 'none')}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>
-          {#if tagTiles.length}<div class="trow">{#each tagTiles as t (t.id)}<button class="tile tagt" class:on={fTag === t.id} style={`--h:${t.color}`} onclick={() => (fTag = fTag === t.id ? '' : t.id)}><span class="tl">{t.name}</span><b>{tally.tag[t.id] || 0}</b></button>{/each}</div>{/if}
-          {#if scanInfo || fWho || fTag}<small class="muted tnote">{scanInfo}{#if fWho || fTag} <button class="link" onclick={() => { fWho = ''; fTag = ''; }}>Clear filter</button>{/if}</small>{/if}
+        {#if boxTags.length || facets}<div class="tiles">
+          {#if boxTags.length}<div class="trow">{#each boxTags as t (t.id)}{@const n = tally.tag[t.id] || 0}<button class="tile tagt" class:on={fTag === t.id} class:zero={facets && !n} style={`--h:${t.color}`} onclick={() => (fTag = fTag === t.id ? '' : t.id)}><span class="tl">{t.name}</span><b>{facets ? n : '…'}</b></button>{/each}</div>{/if}
+          {#if facets}<div class="trow">{#each whoTiles as w (w.id)}<button class="tile" class:on={fWho === w.id} class:zero={!whoCount(w.id)} style={`--h:${hue(w.id)}`} title={w.email || w.name} onclick={() => (fWho = fWho === w.id ? '' : w.id)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{whoCount(w.id)}</b></button>{/each}<span class="sp"></span><button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => (fWho = fWho === 'none' ? '' : 'none')}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>{/if}
+          {#if facetError || fWho || fTag}<small class="muted tnote">{#if facetError}Counts unavailable: {facetError}{/if}{#if fWho || fTag} <button class="link" onclick={() => { fWho = ''; fTag = ''; }}>Clear filter</button>{/if}</small>{/if}
         </div>{/if}
         {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
           {#if picked.length}<b>{picked.length} selected</b>
@@ -309,7 +326,7 @@
         <ul>{#each visibleMsgs as m (m.id)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
           <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
           <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => setRead(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-          <button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b><time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who">👤 {assignee(m)}</i>{/if}</span>{/if}<span class="sum">{m.summary}</span></button>
+          <button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
         </li>{:else}{#if !loading}<li class="muted pad">{searchInfo ? 'No matches.' : unreadOnly ? 'No unread mail.' : 'No messages.'}</li>{/if}{/each}</ul>
         {#if next !== null}<button class="more" onclick={() => loadList(true)} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
       {:else}<p class="muted pad">Pick a shared mailbox.</p>{/if}
@@ -352,19 +369,19 @@
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
   ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
-  .r1{display:flex;justify-content:space-between;gap:6px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
+  .r1{display:flex;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{margin-left:auto;flex:none}.r1 .meta{margin:0 0 0 auto;flex-wrap:nowrap;overflow:hidden}.r1 .meta + time{margin-left:8px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
   .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px}.alt{max-width:0;opacity:0;overflow:hidden;white-space:nowrap;padding-left:0;padding-right:0;border-width:1px 0;pointer-events:none;transition:.15s}.pair:hover>button:first-child,.pair:focus-within>button:first-child{border-radius:7px 0 0 7px}.pair:hover .alt,.pair:focus-within .alt{max-width:120px;opacity:1;padding:5px 10px;border-width:1px;border-left:0;border-radius:0 7px 7px 0;pointer-events:auto}.acts nav{display:flex;gap:4px}.acts button.on{background:#eef1ff;color:#3157de}.find{padding:7px 12px;border-bottom:1px solid #eef0f5}.find input{width:100%;box-sizing:border-box}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
-  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}
+  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av,.tile .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
   .tiles{padding:8px 12px;border-bottom:1px solid #eef0f5;display:grid;gap:6px}.trow{display:flex;flex-wrap:wrap;gap:6px}
   .tile{display:inline-flex;align-items:center;gap:7px;border:1px solid color-mix(in srgb,var(--h) 30%,#fff);background:color-mix(in srgb,var(--h) 9%,#fff);border-radius:11px;padding:5px 10px 5px 6px;cursor:pointer;font-size:12px;font-weight:700;color:#29344c;max-width:220px}
   .tile .tl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile b{font-size:16px;color:var(--h);font-variant-numeric:tabular-nums}.tile:hover{border-color:var(--h)}
-  .tile.on{background:var(--h);border-color:var(--h);color:#fff}.tile.on b{color:#fff}.tile.on .av{background:#ffffff33}
+  .tile.on{background:var(--h);border-color:var(--h);color:#fff}.tile.on b{color:#fff}.tile.on .av{background:#ffffff33}.tile.zero{opacity:.55}.tile.zero.on{opacity:1}
   .tile.tagt{padding-left:10px;text-transform:uppercase;letter-spacing:.3px;font-size:11px}.tnote{font-size:11px}
   .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;position:sticky;top:0;z-index:5;background:#fff}.bulk input{width:16px;height:16px}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
   .atts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-top:1px solid #e4e9f2;background:#fafbfd}.atts b{font-size:12px;color:#53607a;margin-right:4px}
