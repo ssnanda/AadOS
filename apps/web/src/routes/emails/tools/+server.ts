@@ -1,6 +1,6 @@
 import { keyAllowed } from '$lib/server/scope';
 import { json } from '@sveltejs/kit';
-import { createRule, details, prepare, prepareResidential, related, residentialBulk, removeRule, rules, send, thread, threadBody } from '$lib/server/mail-tools';
+import { createRule, details, prepare, prepareResidential, quotedHtml, related, residentialBulk, removeRule, rules, send, thread, threadBody } from '$lib/server/mail-tools';
 import { rateLimited } from '$lib/server/ai/service';
 import type { Mode } from '$lib/server/compose';
 
@@ -15,6 +15,7 @@ export const POST = async ({ request, locals }) => {
     switch (op) {
       case 'details': { const d = await details(key); const { headers: _h, text: _t, ...rest } = d; return json(rest); }
       case 'prepare': return json(await prepare(key, MODES.includes(b.mode) ? b.mode : 'reply'));
+      case 'quoted': return json({ html: await quotedHtml(key, MODES.includes(b.mode) ? b.mode : 'reply') });
       case 'prepareResidential': return json(await prepareResidential(key));
       case 'residentialBulk': {
         // Bulk residential reply (Leads tab). `send: true` only after the owner confirmed the previewed list.

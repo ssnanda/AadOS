@@ -137,6 +137,37 @@ export async function sharedDirectory(state: AadOSState, account: MailAccount, a
   }));
   return sharedPeople(account, address);
 }
+/** Members of the Zoho group behind a shared mailbox (Groups API: GET /organization/{zoid}/groups[/{zgid}],
+ *  data.mailGroupMemberList[] of { memberEmailId, displayName, zuid }). Needs the ZohoMail.organization.groups.READ
+ *  scope (reconnect the account after it was added) and may need org-admin rights; on any failure this returns [] and
+ *  the Assign menu falls back to the people seen in the box. Cached 10 minutes. */
+export type SharedMember = { id: string; name: string; email: string };
+declare global { var __aadosSharedMembers: Map<string, { at: number; list: SharedMember[] }> | undefined; var __aadosZoid: Map<string, string> | undefined; }
+export async function sharedMembers(state: AadOSState, account: MailAccount, address: string): Promise<SharedMember[]> {
+  const cache = (globalThis.__aadosSharedMembers ??= new Map()), key = `${account.id}|${address}`, hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.list;
+  let list: SharedMember[] = [];
+  try {
+    const zoids = (globalThis.__aadosZoid ??= new Map());
+    let zoid = zoids.get(account.id) || '';
+    if (!zoid) { zoid = String(deepFind((await zohoRequest(state, account, 'GET', '/accounts')).data, 'zoid') ?? ''); if (zoid) zoids.set(account.id, zoid); }
+    if (!/^\d+$/.test(zoid)) throw new Error('no organization id');
+    const groups: Raw[] = [];
+    const all = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups`)).data;
+    groups.push(...(Array.isArray(all) ? all : Array.isArray(all?.groups) ? all.groups : []));
+    const mine = groups.find((g) => [g.emailId, g.mailGroupEmailId, ...(Array.isArray(g.mailGroupAliasList) ? g.mailGroupAliasList.map((x: Raw) => x?.aliasEmailId ?? x) : [])].some((e) => String(e || '').toLowerCase() === address));
+    const zgid = String(mine?.zgid ?? '');
+    if (!/^\d+$/.test(zgid)) throw new Error('group not found');
+    const d = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups/${zgid}`)).data;
+    const members: Raw[] = Array.isArray(d?.mailGroupMemberList) ? d.mailGroupMemberList : [];
+    list = members.map((m) => ({ id: String(m.zuid ?? ''), email: String(m.memberEmailId ?? '').toLowerCase(), name: entities(String(m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ') || m.memberEmailId || '')) }))
+      .filter((m) => m.email).sort((a, b) => a.name.localeCompare(b.name));
+  } catch (e) { console.warn('[aados] shared mailbox members unavailable:', address, e instanceof Error ? e.message : e); }
+  cache.set(key, { at: Date.now(), list });
+  if (list.length) { const people = { ...(peopleCache().get(key) || {}) }; for (const m of list) if (m.id) people[m.id] = m.name; peopleCache().set(key, people); }
+  return list;
+}
+
 export async function createSharedTag(state: AadOSState, account: MailAccount, address: string, name: string, color: string): Promise<SharedTag> {
   const r = await zohoRequest(state, account, 'POST', `${box(address)}/tags`, { tagName: name, tagColor: color });
   return { id: String(r.data?.tagId ?? ''), name: String(r.data?.tagName ?? name), color: String(r.data?.tagColor ?? color) };

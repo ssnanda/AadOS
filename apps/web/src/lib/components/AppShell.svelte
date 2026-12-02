@@ -71,6 +71,9 @@
   const here = (path: string) => path === '/' ? page.url.pathname === '/' : page.url.pathname === path;
   const icon = (parser: string) => parser === 'shop' ? '🛍' : parser === 'health' ? '♡' : '✉';
 </script>
+
+<!-- Esc closes the Settings menu (it opens on hover/focus) by moving focus out of it. -->
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') { const a = document.activeElement as HTMLElement | null; if (a?.closest?.('.menuwrap')) a.blur(); } }} />
 <div class="workspace">
   {#if open}<button class="nav-scrim" aria-label="Close navigation" onclick={() => open = false}></button>{/if}
   <aside class:expanded={open} class="sidebar" aria-label="Primary navigation">

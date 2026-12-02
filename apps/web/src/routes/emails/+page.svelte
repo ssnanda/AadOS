@@ -273,7 +273,7 @@
     await act('mark-unread', [current.key]);
   }
 </script>
-<svelte:window onkeydown={undoKey} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && (headerOpen || showFilters)) { headerOpen = false; showFilters = false; } else undoKey(e); }} />
 {#if asanaRow}<AsanaFromEmail emailKey={asanaRow.key} subject={asanaRow.subject} onclose={() => (asanaRow = null)} oncreated={(note) => { notice = note; invalidateAll(); }} />{/if}
 {#if ruleKeys}<RuleBuilder keys={ruleKeys} onclose={() => (ruleKeys = null)} onsaved={(m) => alert(m)} />{/if}
 <svelte:head><title>Emails · AadOS</title></svelte:head>

@@ -50,13 +50,23 @@
     const p = await run('compose', () => call('prepare', { mode }));
     if (!p) return;
     compose = { mode, from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: '', quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: p.signature || '', files: [], showQuoted: false, showBcc: false, attachments: mode === 'forward', provider: p.provider, residential: false, templateTitle: '' };
+    void loadQuoted();
     if (withAi) await aiDraft();
+  }
+  // The form opens from the details already loaded; the quoted conversation with its pictures follows in the background
+  // (also warms the server cache that Send uses).
+  async function loadQuoted() {
+    const c = compose;
+    if (!c) return;
+    const r = await call('quoted', { mode: c.mode }).catch(() => null);
+    if (r?.html && compose === c) c.quotedHtml = r.html;
   }
   async function startResidential() {
     menu = '';
     const p = await run('compose', () => call('prepareResidential'));
     if (!p) return;
     compose = { mode: 'reply', from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: p.template, quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: '', files: [], showQuoted: false, showBcc: false, attachments: false, provider: p.provider, residential: true, templateTitle: p.templateTitle };
+    void loadQuoted();
   }
   async function aiDraft() {
     if (!compose) return;
@@ -106,8 +116,14 @@
   async function sendNow() {
     if (!compose) return;
     const c = compose;
+    // The form closes at once and the email goes out in the background; on failure the draft comes back with the error.
+    const k = item.key;
+    compose = null; note = 'Sending…';
     const r = await run('send', () => call('send', { mode: c.mode, to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, quote: true, signature: c.signature, files: c.files.map(({ name, mime, data }) => ({ name, mime, data })), attachments: c.attachments, residential: c.residential }));
-    if (r) { compose = null; note = r.note ? `Sent. ${r.note}` : 'Sent.'; }
+    const here = item.key === k;
+    if (r) { if (here) note = r.note ? `Sent. ${r.note}` : 'Sent.'; }
+    else if (here) { note = ''; if (!compose) compose = c; }
+    else window.alert(`Your reply “${c.subject}” was not sent: ${error}`); // owner moved on; don't lose the failure
   }
   async function openRules() {
     rulesOpen = !rulesOpen; menu = '';
@@ -127,7 +143,7 @@
     `${Object.entries(f.criteria || {}).map(([k, v]) => `${k}: ${v}`).join(', ')} → ${[...(f.action?.addLabelIds || []).map((l) => `label ${labelName(l)}`), ...(f.action?.removeLabelIds?.includes('UNREAD') ? ['mark read'] : []), ...(f.action?.removeLabelIds?.includes('INBOX') ? ['skip inbox'] : [])].join(', ') || 'no action'}`;
 </script>
 
-<svelte:window onkeydown={(e) => { if (pv && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePreview(); } }} />
+<svelte:window onkeydown={(e) => { if (e.key !== 'Escape') return; if (pv) { e.preventDefault(); e.stopPropagation(); closePreview(); } else if (menu) { e.preventDefault(); menu = ''; } }} onclick={(e) => { if (menu && !(e.target as Element | null)?.closest?.('.menuwrap')) menu = ''; }} />
 
 {#snippet buttons(where: 'top' | 'bottom')}
     {@render lead?.()}

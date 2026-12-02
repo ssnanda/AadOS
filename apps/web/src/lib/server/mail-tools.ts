@@ -23,17 +23,36 @@ export type Details = { from: string; to: string; cc: string; replyTo: string; s
 
 /** Headers + plain text of one message (read-only provider calls; token refreshes are saved). `inlineImages`: embed
  *  pictures shown inside the email (only the reply quote needs them; opening an email does not). */
-export async function details(key: string, inlineImages = false): Promise<Details> {
+// Message content does not change, so a short in-memory cache lets Reply/Send reuse what opening the email already
+// fetched (single replica). Promises are cached so a call made while the first is still running waits for it.
+const DETAILS_TTL = 120_000, SIGNATURES_TTL = 600_000;
+const detailsCache = new Map<string, { at: number; p: Promise<Details> }>();
+const signaturesCache = new Map<string, { at: number; p: Promise<Signature[]> }>();
+function cached<T>(map: Map<string, { at: number; p: Promise<T> }>, k: string, ttl: number, load: () => Promise<T>): Promise<T> {
+  const now = Date.now(), hit = map.get(k);
+  if (hit && now - hit.at < ttl) return hit.p;
+  for (const [x, v] of map) if (now - v.at >= ttl) map.delete(x);
+  if (map.size > 40) map.delete(map.keys().next().value!);
+  const p = load();
+  map.set(k, { at: now, p });
+  p.catch(() => { if (map.get(k)?.p === p) map.delete(k); });
+  return p;
+}
+
+export function details(key: string, inlineImages = false): Promise<Details> {
+  return cached(detailsCache, `${key}|${inlineImages ? 1 : 0}`, DETAILS_TTL, () => loadDetails(key, inlineImages));
+}
+async function loadDetails(key: string, inlineImages: boolean): Promise<Details> {
   let out: Details | null = null;
   await updateStateDetached(async (s) => {
     const { item, pipeline, account } = locate(s, key);
     let headers: Headers = {}, threadId = '', html = '', text = '';
     if (account.provider === 'gmail') {
-      const h = await gmailHeaders(s, account, item.messageId); headers = h.headers; threadId = h.threadId;
-      const b = await fetchGmailBody(s, account, item, { inlineImages }); html = b.html; text = b.text;
+      const [h, b] = await Promise.all([gmailHeaders(s, account, item.messageId), fetchGmailBody(s, account, item, { inlineImages })]);
+      headers = h.headers; threadId = h.threadId; html = b.html; text = b.text;
     } else {
-      headers = await zohoHeaders(s, account, item.folderId || '', item.messageId).catch(() => ({}));
-      const b = await fetchZohoBody(s, account, pipeline, item, { inlineImages }); html = b.html; text = b.text;
+      const [h, b] = await Promise.all([zohoHeaders(s, account, item.folderId || '', item.messageId).catch((): Headers => ({})), fetchZohoBody(s, account, pipeline, item, { inlineImages })]);
+      headers = h; html = b.html; text = b.text;
     }
     const unsub = unsubscribeFromHeader(headers['list-unsubscribe']);
     if (!unsub.url && html) unsub.url = unsubscribeFromHtml(html);
@@ -43,9 +62,10 @@ export async function details(key: string, inlineImages = false): Promise<Detail
   return out!;
 }
 
-/** Defaults for the compose form. */
+/** Defaults for the compose form. Uses the details already loaded when the email was opened (no pictures), so the
+ *  form opens at once; the quoted text with its pictures comes from quotedHtml() when the owner opens it. */
 export async function prepare(key: string, mode: Mode) {
-  const d = await details(key, true); // pictures embedded, so the quoted preview shows them
+  const [d, sigs] = await Promise.all([details(key), signatures(key).catch((): Signature[] => [])]);
   const r = recipients(mode, d.headers.from ? d.headers : { ...d.headers, from: d.from }, d.account);
   // Rent.com lead notices come from mail@e.rent.com; the prospect's own address is labelled in the body ("Email:").
   // Replies go to the prospect instead of the notice sender.
@@ -54,14 +74,24 @@ export async function prepare(key: string, mode: Mode) {
     if (prospect) r.to = [prospect, ...r.to.filter((a) => !/@([\w-]+\.)*rent\.com$/i.test(a.replace(/^.*</, '').replace(/>$/, '')))];
   }
   const h = { ...d.headers, from: d.from, subject: d.subject, date: d.date };
-  const sigs = await signatures(key).catch(() => []);
   return { mode, from: d.account, to: r.to.join(', '), cc: r.cc.join(', '), subject: subjectFor(mode, d.subject), quoted: quote(mode, h, d.text), quotedHtml: quoteHtml(mode, h, d.html, d.text),
     signatures: sigs, signature: sigs[0]?.id || '', canSend: d.canSend, provider: d.provider };
+}
+
+/** The earlier conversation as quoted under a reply, with its pictures embedded (shown and sent as in Zoho). */
+export async function quotedHtml(key: string, mode: Mode) {
+  const d = await details(key, true);
+  return quoteHtml(mode, { ...d.headers, from: d.from, subject: d.subject, date: d.date }, d.html, d.text);
 }
 
 export type Signature = { id: string; name: string; html: string };
 /** The account's own signatures (Zoho: user signatures; Gmail: send-as signatures, default first). Read-only. */
 export async function signatures(key: string): Promise<Signature[]> {
+  const st = await readState();
+  const { account } = locate(st, key);
+  return cached(signaturesCache, account.id, SIGNATURES_TTL, () => loadSignatures(key));
+}
+async function loadSignatures(key: string): Promise<Signature[]> {
   let out: Signature[] = [];
   await updateStateDetached(async (s) => {
     const { account } = locate(s, key);
@@ -160,12 +190,14 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
   if (!list(m.to).length && !list(m.cc).length && !list(m.bcc).length) throw new Error('Add at least one recipient.');
   if (!m.subject.trim()) throw new Error('Add a subject.');
   let note = '';
-  const body = m.quote ? await htmlReply(key, m.mode, m.text, m.signature || '') : { text: m.text, html: '' };
+  // The reply body (cached details/signatures) is built while attachments upload.
+  const bodyP = m.quote ? htmlReply(key, m.mode, m.text, m.signature || '') : Promise.resolve({ text: m.text, html: '' });
+  bodyP.catch(() => undefined);
   await updateStateDetached(async (s) => {
     const { item, account } = locate(s, key);
     if (!account.canSend) throw new Error(`${account.email}: AadOS may not send from this account yet. Settings → Emails → “Allow changes”.`);
     if (account.provider === 'gmail') {
-      const { headers, threadId } = await gmailHeaders(s, account, item.messageId);
+      const { headers, threadId } = await details(key, Boolean(m.quote));
       const files: Attachment[] = [...(m.files || [])];
       if (m.mode === 'forward' && m.attachments) {
         let total = 0;
@@ -175,6 +207,7 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
         }
       }
       const t = m.mode === 'forward' ? { inReplyTo: '', references: '' } : threading(headers);
+      const body = await bodyP;
       const raw = buildMime({ from: account.email, to: list(m.to), cc: list(m.cc), bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, inReplyTo: t.inReplyTo, references: t.references, attachments: files });
       await sendGmail(s, account, raw, m.mode === 'forward' ? '' : threadId);
     } else {
@@ -183,8 +216,7 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
       const cc = list(m.cc);
       if (residential && !cc.some((a) => a.toLowerCase() === RESIDENTIAL_ADDRESS)) cc.push(RESIDENTIAL_ADDRESS);
       // Files the owner picked, and for a forward the original's attachments, are uploaded to Zoho first.
-      const uploaded: ZohoUploaded[] = [];
-      for (const f of m.files || []) uploaded.push(await uploadZohoAttachment(s, account, f.filename, f.data));
+      const uploaded: ZohoUploaded[] = await Promise.all((m.files || []).map((f) => uploadZohoAttachment(s, account, f.filename, f.data)));
       if (m.mode === 'forward' && m.attachments && item.folderId) {
         let total = 0;
         for (const a of await listZohoAttachments(s, account, item.folderId, item.messageId)) {
@@ -192,6 +224,7 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
           uploaded.push(await uploadZohoAttachment(s, account, a.name, await fetchZohoAttachment(s, account, item.folderId, item.messageId, a.id)));
         }
       }
+      const body = await bodyP;
       const out = { from: residential ? RESIDENTIAL_ADDRESS : account.email, to: list(m.to), cc, bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, attachments: uploaded };
       if (m.mode === 'forward') await sendZoho(s, account, out);
       else await replyZoho(s, account, item.messageId, out);
