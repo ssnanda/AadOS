@@ -66,22 +66,26 @@
     out.push({ day: addMonth(today), label: 'Next Mo' });
     return out.map((c) => ({ ...c, md: `${Number(c.day.slice(5, 7))}/${Number(c.day.slice(8))}` }));
   });
-  // A subtask opened from the detail panel isn't in My Tasks; keep it alongside.
-  let opened = $state<Task | null>(null);
-  const detail = $derived(tasks.find((t) => t.gid === detailGid) ?? (opened?.gid === detailGid ? opened : undefined));
+  // Subtasks opened from the panel aren't in My Tasks; keep them alongside. `trail` holds the tasks above the one
+  // shown (parent, grandparent …) so Back returns to them.
+  let opened = $state<Record<string, Task>>({}), trail = $state<Task[]>([]);
+  const detail = $derived(tasks.find((t) => t.gid === detailGid) ?? opened[detailGid]);
+  const openSub = (t: Task) => { if (detail) trail = [...trail, detail]; opened = { ...opened, [t.gid]: t }; detailGid = t.gid; };
+  const closeDetail = () => { detailGid = ''; trail = []; };
+  const back = () => { const p = trail.at(-1); if (!p) return closeDetail(); trail = trail.slice(0, -1); if (!tasks.some((t) => t.gid === p.gid)) opened = { ...opened, [p.gid]: p }; detailGid = p.gid; };
   const hhmm = (t: Task) => t.dueAt ? new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t.dueAt)) : '';
   const clock = (iso: string) => { const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000)); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
   const stageTitle = (s: Stage) => STAGES.find((x) => x.id === s)?.title || '';
 
   const patch = (gid: string, fields: Partial<Task>) => (tasks = tasks.map((t) => (t.gid === gid ? { ...t, ...fields } : t)));
-  const replace = (t: Task) => { tasks = tasks.map((x) => (x.gid === t.gid ? t : x)); if (opened?.gid === t.gid) opened = t; };
+  const replace = (t: Task) => { tasks = tasks.map((x) => (x.gid === t.gid ? t : x)); if (opened[t.gid]) opened = { ...opened, [t.gid]: t }; };
   const fail = (e: unknown) => (notice = e instanceof Error ? e.message : 'Asana request failed.');
 
   async function complete(gids: string[]) {
     const done = tasks.filter((t) => gids.includes(t.gid));
     if (!done.length) return;
     tasks = tasks.filter((t) => !gids.includes(t.gid)); selected = selected.filter((g) => !gids.includes(g));
-    if (gids.includes(detailGid)) detailGid = '';
+    if (gids.includes(detailGid)) closeDetail();
     const nextTimers = { ...timers }; for (const g of gids) delete nextTimers[g]; timers = nextTimers;
     undo = { label: done.length === 1 ? `Completed “${done[0].name}”` : `Completed ${done.length} tasks`, tasks: done };
     clearTimeout(undoTimer); undoTimer = setTimeout(() => (undo = null), 10_000);
@@ -166,7 +170,8 @@
 
 <svelte:head><title>Asana · AadOS</title></svelte:head>
 <AppShell title="Asana">
-<main class:withDetail={Boolean(detail)}>
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && detail && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) closeDetail(); }} />
+<main>
   {#if !data.connected}
     <section class="connect">
       <h1>Connect Asana</h1>
@@ -264,8 +269,11 @@
       </li>{:else}<li class="muted">No repeating tasks.</li>{/each}</ul>
   {/if}
   </div>
-  {#if detail}<TaskDetail task={detail} onopen={(t) => { opened = t; detailGid = t.gid; }} {sections} timeZone={tz} timer={timers[detail.gid]} {now} aiAvailable={data.aiAvailable} onchange={replace} onremove={(g) => { tasks = tasks.filter((t) => t.gid !== g); detailGid = ''; }} onclose={() => (detailGid = '')} ontimer={(g, tm) => { const nt = { ...timers }; if (tm) nt[g] = tm; else delete nt[g]; timers = nt; }} />{/if}
   </div>
+  <!-- The task opens as a wide slide-over on top of the page, so the list, board and calendar keep their full width. -->
+  {#if detail}<div class="drawer" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeDetail(); }}>
+    <TaskDetail task={detail} parent={trail.at(-1)?.name} onback={back} onopen={openSub} {sections} timeZone={tz} timer={timers[detail.gid]} {now} aiAvailable={data.aiAvailable} onchange={replace} onremove={(g) => { tasks = tasks.filter((t) => t.gid !== g); if (trail.length) back(); else closeDetail(); }} onclose={closeDetail} ontimer={(g, tm) => { const nt = { ...timers }; if (tm) nt[g] = tm; else delete nt[g]; timers = nt; }} />
+  </div>{/if}
   {/if}
   {#if undo}<div class="toast">{undo.label}<button onclick={reopen}>Undo</button></div>{/if}
   {#if creating && data.connected}<NewTask projects={projects} {today} oncreated={(t) => (tasks = [...tasks, t])} onclose={() => (creating = false)} />{/if}
@@ -294,8 +302,9 @@
   .alert{background:#fff3f3;border:1px solid #f3c9cf;color:#a5414d;border-radius:10px;padding:8px 12px;margin-bottom:8px}
   .aibox{background:#faf7ff;border:1px solid #ece3ff;border-radius:12px;padding:10px 14px;margin-bottom:10px}.aibox header{display:flex;justify-content:space-between}.aibox pre{white-space:pre-wrap;font:13px/1.5 system-ui,sans-serif;margin:6px 0 0}
   .bulk{position:sticky;top:0;z-index:10;display:flex;gap:6px;align-items:center;flex-wrap:wrap;background:#eef1ff;border:1px solid #cfd8ff;border-radius:10px;padding:7px 10px;margin-bottom:8px}
-  .split{display:block}main.withDetail .split{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:14px;align-items:start}
-  @media(max-width:1000px){main.withDetail .split{display:block}main.withDetail .split > :global(.detail){position:fixed;inset:0;z-index:50;max-height:none;border-radius:0}}
+  .drawer{position:fixed;inset:0;z-index:60;background:#1f2a4433;display:flex;justify-content:flex-end}
+  .drawer > :global(.detail){position:relative;top:0;width:min(760px,100vw);height:100vh;max-height:none;box-sizing:border-box;border-radius:14px 0 0 14px;align-content:start;box-shadow:-12px 0 40px #1f2a4433}
+  @media(max-width:760px){.drawer > :global(.detail){border-radius:0}}
   .group h2{display:flex;gap:10px;align-items:baseline;font-size:13px;letter-spacing:.5px;margin:16px 0 8px}.group h2 small{color:#8a95a8;font-weight:500;letter-spacing:0}.group h2 .selall{margin-left:auto;font-size:13px}
   h2.incoming{color:#e8862a}h2.overdue{color:#d9534f}h2.today{color:#2a9d5c}h2.upcoming,h2.nodate{color:#6b7690}.empty{margin:0 0 6px}
   .rows{list-style:none;margin:0;padding:0;display:grid;gap:8px}

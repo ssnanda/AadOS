@@ -18,7 +18,7 @@ import 'email/inbox_screen.dart';
 import 'email/mail_api.dart';
 import 'email/models.dart';
 import 'more/more_screen.dart';
-import 'shared/shared_screen.dart' show SharedApi;
+import 'shared/shared_screen.dart' show SharedApi, SharedBoxesScreen;
 import 'core/ui.dart' show maps, numOf;
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -78,8 +78,8 @@ class _AadOSAppState extends State<AadOSApp> {
   }
 }
 
-/// Bottom navigation: Dashboard, Mail, Calendar (with Conference Room), Asana and More (Messages, Finance,
-/// Shared mailboxes, other sections, settings, sign out). Calendar and Asana show only with their permission.
+/// Bottom navigation: Dashboard, Mail, Asana, Shared mailboxes, Calendar (with Conference Room) and More (Messages,
+/// Finance, other sections, settings, sign out). Asana, Shared and Calendar show only with their permission.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.session});
   final Session session;
@@ -94,6 +94,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   late final CalendarApi _calendar = CalendarApi(widget.session.api);
   late final AsanaApi _asana = AsanaApi(widget.session.api);
   final _dashboard = GlobalKey<DashboardScreenState>();
+  final _asanaTab = GlobalKey<AsanaScreenState>();
   final _asanaDue = ValueNotifier<int>(0);
   final _sharedUnread = ValueNotifier<int>(0); // unread in Zoho shared mailboxes
   Timer? _sharedTimer;
@@ -104,7 +105,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   bool get _canCalendar => widget.session.user?.can('calendar') ?? true;
   bool get _canAsana => widget.session.user?.can('asana') ?? true;
-  List<String> get _tabs => ['dashboard', 'mail', if (_canCalendar) 'calendar', if (_canAsana) 'asana', 'more'];
+  bool get _canShared => widget.session.user?.can('emails') ?? true;
+  List<String> get _tabs => ['dashboard', 'mail', if (_canAsana) 'asana', if (_canShared) 'shared', if (_canCalendar) 'calendar', 'more'];
 
   void _select(String t) {
     setState(() {
@@ -112,6 +114,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       _opened.add(t);
     });
     if (t == 'dashboard') _dashboard.currentState?.reload();
+    if (t == 'asana') _asanaTab.currentState?.reload();
+    if (t == 'dashboard' || t == 'shared') _loadShared();
   }
 
   /// A Dashboard metric, view or inbox: open it in Mail.
@@ -188,7 +192,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     // Live sync pauses in the background and runs again when the app comes back (like the web's visibility check).
     // It keeps running on every tab so the icon and Mail badges stay current.
     _inbox.setVisible(state == AppLifecycleState.resumed);
-    if (state == AppLifecycleState.resumed) { _shake.start(); _loadShared(); } else { _shake.stop(); }
+    if (state == AppLifecycleState.resumed) {
+      _shake.start();
+      _loadShared();
+      _asanaTab.currentState?.reload(); // keeps the Asana badge and list current
+    } else {
+      _shake.stop();
+    }
   }
 
   @override
@@ -208,33 +218,24 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Widget _screen(String t) => switch (t) {
         'mail' => InboxScreen(inbox: _inbox),
         'calendar' => CalendarTab(api: _calendar),
-        'asana' => AsanaScreen(api: _asana, onCount: (n) => _asanaDue.value = n),
+        'asana' => AsanaScreen(key: _asanaTab, api: _asana, onCount: (n) => _asanaDue.value = n),
+        'shared' => SharedBoxesScreen(api: widget.session.api),
         'more' => const MoreScreen(),
-        _ => DashboardScreen(key: _dashboard, mail: _mail, onOpen: _openInMail),
+        _ => DashboardScreen(key: _dashboard, mail: _mail, onOpen: _openInMail, onTab: _select, asanaDue: _asanaDue, sharedUnread: _sharedUnread),
       };
 
   @override
   Widget build(BuildContext context) {
     final tabs = _tabs;
     final index = tabs.indexOf(_tab).clamp(0, tabs.length - 1);
-    Widget count(int n, Widget icon) => Badge(isLabelVisible: n > 0, label: Text(n > 999 ? '999+' : '$n'), child: icon);
+    Widget count(int n, Widget icon, {Color? color}) => Badge(isLabelVisible: n > 0, label: Text(n > 999 ? '999+' : '$n'), backgroundColor: color, textColor: color == null ? null : Colors.white, child: icon);
     return Scaffold(
       body: IndexedStack(index: index, children: [for (final t in tabs) KeyedSubtree(key: ValueKey(t), child: _opened.contains(t) ? _screen(t) : const SizedBox())]),
       bottomNavigationBar: ListenableBuilder(
         listenable: Listenable.merge([_inbox, _asanaDue, _sharedUnread]),
         builder: (context, _) {
+          // Six tabs: short labels so they fit on a phone. Shared mailboxes have their own tab and badge now.
           final unread = _inbox.unreadAll, shared = _sharedUnread.value;
-          // Mail: shared mailboxes on the left (blue), all unread mail on the right (red); each grows outward, no overlap.
-          String n(int v) => v > 999 ? '999+' : '$v';
-          Widget mail(Widget icon) => SizedBox(
-                width: 64,
-                height: 32,
-                child: Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
-                  icon,
-                  if (shared > 0) Positioned(right: 38, top: -4, child: Badge(label: Text(n(shared)), backgroundColor: Colors.blue.shade600, textColor: Colors.white)),
-                  if (unread > 0) Positioned(left: 38, top: -4, child: Badge(label: Text(n(unread)))),
-                ]),
-              );
           return NavigationBar(
             height: 64,
             selectedIndex: index,
@@ -243,7 +244,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             destinations: [
               for (final t in tabs)
                 switch (t) {
-                  'mail' => NavigationDestination(icon: mail(const Icon(Icons.mail_outline)), selectedIcon: mail(const Icon(Icons.mail)), label: 'Mail', tooltip: 'Unread: $unread mail, $shared shared'),
+                  'mail' => NavigationDestination(icon: count(unread, const Icon(Icons.mail_outline)), selectedIcon: count(unread, const Icon(Icons.mail)), label: 'Mail'),
+                  'shared' => NavigationDestination(icon: count(shared, const Icon(Icons.move_to_inbox_outlined), color: Colors.blue.shade600), selectedIcon: count(shared, const Icon(Icons.move_to_inbox), color: Colors.blue.shade600), label: 'Shared'),
                   'calendar' => const NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Calendar'),
                   'asana' => NavigationDestination(icon: count(_asanaDue.value, const Icon(Icons.task_alt_outlined)), selectedIcon: count(_asanaDue.value, const Icon(Icons.task_alt)), label: 'Asana'),
                   'more' => const NavigationDestination(icon: Icon(Icons.apps_outlined), selectedIcon: Icon(Icons.apps), label: 'More'),

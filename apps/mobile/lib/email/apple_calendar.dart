@@ -22,29 +22,23 @@ class CalendarEventDraft {
   final DateTime start, end;
   final bool allDay;
 
-  static CalendarEventDraft? fromEmail(EmailRow row, MessageBody body) {
+  static CalendarEventDraft fromEmail(EmailRow row, MessageBody body) =>
+      fromMessage(subject: row.subject, sender: row.sender, body: body, due: row.due);
+
+  /// A draft for any email (Gmail, Zoho, shared mailboxes). Always returns one: the dialog lets the user fix
+  /// the date, time and place, so when nothing is found it starts at the next whole hour today.
+  static CalendarEventDraft fromMessage({required String subject, required String sender, required MessageBody body, String due = ''}) {
     final plain = _ownText(_plain(body));
     final text = plain.replaceAll(RegExp(r'\s+'), ' ').trim();
-    final eventWords = RegExp(
-      r'\b(event|appointment|meeting|reservation|interview|showing|webinar|conference|ceremony|class|call|zoom|teams)\b',
-      caseSensitive: false,
-    );
     final found = _findDate(text);
-    final date = _dateIn(row.due) ?? found?.$1;
-    if (date == null ||
-        (row.action != 'appointment' &&
-            !eventWords.hasMatch('${row.subject} $text')))
-      return null;
+    final date = _dateIn(due) ?? found?.$1;
 
     // The time that belongs to that date: the nearest one around it, not the first one anywhere in the email.
     final time = found == null ? null : _timeIn(text.substring((found.$2 - 60).clamp(0, text.length), (found.$3 + 120).clamp(0, text.length)));
-    final start = DateTime(
-      date.year,
-      date.month,
-      date.day,
-      time?.$1 ?? 9,
-      time?.$2 ?? 0,
-    );
+    final now = DateTime.now();
+    final start = date == null
+        ? DateTime(now.year, now.month, now.day, now.hour + 1)
+        : DateTime(date.year, date.month, date.day, time?.$1 ?? 9, time?.$2 ?? 0);
     final location =
         RegExp(
           r'\b(?:location|where|address)\s*:\s*([^\n\r|]{3,120})',
@@ -54,15 +48,13 @@ class CalendarEventDraft {
     final link = _meetingLink('${body.html} $plain');
     return CalendarEventDraft(
       url: link,
-      title: row.subject.trim().isEmpty
-          ? 'Event from email'
-          : row.subject.trim(),
+      title: subject.trim().isEmpty ? 'Event from email' : subject.trim(),
       start: start,
       end: start.add(const Duration(hours: 1)),
-      allDay: time == null,
+      allDay: date != null && time == null,
       location: location.isEmpty ? link : location,
       notes:
-          '${link.isEmpty ? '' : 'Join: $link\n\n'}From: ${row.sender}\n\n${text.length > 1200 ? '${text.substring(0, 1200)}…' : text}',
+          '${link.isEmpty ? '' : 'Join: $link\n\n'}From: $sender\n\n${text.length > 1200 ? '${text.substring(0, 1200)}…' : text}',
     );
   }
 

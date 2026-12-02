@@ -17,10 +17,10 @@ class AsanaScreen extends StatefulWidget {
   /// Due/overdue count for the tab badge.
   final ValueChanged<int>? onCount;
   @override
-  State<AsanaScreen> createState() => _AsanaScreenState();
+  State<AsanaScreen> createState() => AsanaScreenState();
 }
 
-class _AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientMixin {
+class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientMixin {
   AsanaData? _data;
   String _error = '', _filter = 'due', _q = '';
   bool _loading = false, _searching = false;
@@ -33,6 +33,10 @@ class _AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClient
     super.initState();
     _load();
   }
+
+  /// Fresh tasks from Asana. The shell calls this when the tab is shown and when the app comes back to the front;
+  /// before, the tab loaded once at start and kept that list until pull-to-refresh.
+  Future<void> reload() => _load(quiet: _data != null);
 
   Future<void> _load({bool quiet = false}) async {
     if (!quiet) setState(() => _loading = true);
@@ -212,8 +216,9 @@ class _AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClient
                       onRefresh: () => _load(quiet: true),
                       child: Builder(builder: (context) {
                         final list = _visible(d);
-                        if (list.isEmpty) return ListView(children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_filter == 'due' && _q.isEmpty ? 'Nothing due. 🎉' : 'No tasks.')))]);
+                        if (list.isEmpty) return ListView(physics: const AlwaysScrollableScrollPhysics(), children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_filter == 'due' && _q.isEmpty ? 'Nothing due. 🎉' : 'No tasks.')))]);
                         return ListView.separated(
+                          physics: const AlwaysScrollableScrollPhysics(),
                           padding: const EdgeInsets.only(bottom: 88),
                           itemCount: list.length,
                           separatorBuilder: (_, _) => Divider(height: 1, indent: 52, color: cs.outlineVariant.withValues(alpha: 0.5)),
@@ -353,6 +358,17 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
     return true;
   }
 
+  Future<void> _openSub(String gid) async {
+    final r = await guarded(context, () => widget.api.op('task', {'gid': gid}));
+    if (r == null || r['task'] is! Map || !mounted) return;
+    final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => AsanaTaskScreen(api: widget.api, task: AsanaTask(mapOf(r['task'])), data: widget.data)));
+    // A subtask edited, completed or deleted there: refresh this task's list.
+    if (changed == true && mounted) {
+      _changed = true;
+      _loadDetail();
+    }
+  }
+
   Future<void> _saveText() async {
     final name = _name.text.trim(), notes = _notes.text;
     if (name == t.name && notes == t.notes) return;
@@ -461,18 +477,29 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
           if (_detail?['error'] != null) Padding(padding: const EdgeInsets.all(8), child: Text(str(_detail!['error']), style: TextStyle(color: cs.error))),
           if (subs.isNotEmpty) ...[
             const SectionLabel('Subtasks'),
+            // The checkbox completes a subtask; tapping the row opens it as its own task page (it has its own
+            // subtasks, notes and comments). Before, the whole row was a checkbox, so a subtask could not be opened.
             for (final s in subs)
-              CheckboxListTile(
+              ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: s['completed'] == true,
-                title: Text(str(s['name'])),
-                onChanged: (v) async {
-                  setState(() => s['completed'] = v == true);
-                  final ok = await guarded(context, () => widget.api.op('complete', {'gid': str(s['gid']), 'completed': v == true}));
-                  if (ok == null && mounted) setState(() => s['completed'] = v != true);
-                },
+                leading: Checkbox(
+                  value: s['completed'] == true,
+                  onChanged: (v) async {
+                    setState(() => s['completed'] = v == true);
+                    final ok = await guarded(context, () => widget.api.op('complete', {'gid': str(s['gid']), 'completed': v == true}));
+                    if (ok == null && mounted) setState(() => s['completed'] = v != true);
+                  },
+                ),
+                title: Text(
+                  str(s['name']),
+                  style: s['completed'] == true ? TextStyle(decoration: TextDecoration.lineThrough, color: cs.onSurfaceVariant) : null,
+                ),
+                subtitle: [str(s['dueOn']), str(s['assignee']).split(' ').first].where((x) => x.isNotEmpty).isEmpty
+                    ? null
+                    : Text([str(s['dueOn']), str(s['assignee']).split(' ').first].where((x) => x.isNotEmpty).join(' · ')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openSub(str(s['gid'])),
               ),
           ],
           const SectionLabel('Comments'),

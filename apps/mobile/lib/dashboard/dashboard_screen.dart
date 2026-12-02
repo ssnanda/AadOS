@@ -1,17 +1,26 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/format.dart';
+import '../core/scope.dart';
 import '../core/theme.dart';
+import '../core/ui.dart' show maps, mapOf, str;
+import '../messages/messages_screen.dart';
+import '../more/web_section_screen.dart';
 import '../email/mail_api.dart';
 import '../email/models.dart';
 import '../email/widgets.dart';
 
-/// Home: mail metrics, then Views, then Email (All inboxes and each account). Tapping anything opens it in Mail.
+/// Home: Views, mail metrics, then the other sections with their counts (Asana due, Shared mailboxes unread,
+/// Messages unread, AJMCP activity). Mail tiles open Mail; section tiles open their tab or page.
 /// Uses the inbox API with no account picked, so its counts cover every mailbox (the "recent" list keeps the call small).
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key, required this.mail, required this.onOpen});
+  const DashboardScreen({super.key, required this.mail, required this.onOpen, required this.onTab, required this.asanaDue, required this.sharedUnread});
   final MailApi mail;
   final void Function(InboxQuery) onOpen;
+  /// Switch to a bottom tab ('asana', 'shared' …).
+  final void Function(String) onTab;
+  final ValueListenable<int> asanaDue, sharedUnread;
 
   @override
   State<DashboardScreen> createState() => DashboardScreenState();
@@ -22,6 +31,7 @@ class DashboardScreenState extends State<DashboardScreen> {
   InboxPage? _data;
   String _error = '';
   bool _loading = false;
+  int? _messages, _ajmcp, _ajmcpProblems; // null = not loaded / not available
 
   @override
   void initState() {
@@ -33,6 +43,7 @@ class DashboardScreenState extends State<DashboardScreen> {
   Future<void> reload({bool sync = false}) async {
     if (_loading) return;
     setState(() => _loading = true);
+    _loadSections();
     try {
       if (sync) await widget.mail.liveSync(const InboxQuery(), force: true);
       final d = await widget.mail.list(_query);
@@ -45,6 +56,26 @@ class DashboardScreenState extends State<DashboardScreen> {
   }
 
   int _count(String key) => _data?.counts[key] ?? 0;
+
+  /// Messages unread and AJMCP activity, each on its own (slow or missing ones never hold up the mail counts).
+  void _loadSections() {
+    final s = SessionScope.read(context);
+    final user = s.user;
+    if (user?.can('messages') ?? true) {
+      s.api.get('/messages/data', timeout: const Duration(seconds: 60)).then((r) {
+        if (mounted) setState(() => _messages = ((mapOf(r)['unread'] as List?) ?? const []).length);
+      }).catchError((_) {});
+    }
+    if (user?.owner ?? false) {
+      s.api.post('/ajmcp/api', {'op': 'activity'}).then((r) {
+        final entries = maps(mapOf(mapOf(r)['activity'])['entries']);
+        bool bad(Map<String, dynamic> e) => e['running'] != true && ((num.tryParse(str(e['status'])) ?? 0) >= 400 || str(e['error']).isNotEmpty);
+        if (mounted) setState(() { _ajmcp = entries.length; _ajmcpProblems = entries.where(bad).length; });
+      }).catchError((_) {});
+    }
+  }
+
+  void _push(Widget Function() page) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page()));
 
   @override
   Widget build(BuildContext context) {
@@ -118,27 +149,38 @@ class DashboardScreenState extends State<DashboardScreen> {
                 ],
               ),
             ),
-            if (d != null) ...[
-              header('EMAIL'),
-              ListTile(
-                leading: const Icon(Icons.all_inbox_outlined),
-                title: const Text('All inboxes'),
-                trailing: _Badge(_count('unread')),
-                onTap: () => widget.onOpen(const InboxQuery()),
+            header('SECTIONS'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([widget.asanaDue, widget.sharedUnread]),
+                builder: (context, _) {
+                  final s = SessionScope.of(context), user = s.user, owner = user?.owner ?? false;
+                  final tiles = <Widget>[
+                    if (user?.can('asana') ?? true) _Section(icon: Icons.task_alt_outlined, label: 'Asana due', count: widget.asanaDue.value, color: AppColors.action, onTap: () => widget.onTab('asana')),
+                    if (user?.can('emails') ?? true) _Section(icon: Icons.move_to_inbox_outlined, label: 'Shared mailboxes', count: widget.sharedUnread.value, color: Colors.blue.shade600, onTap: () => widget.onTab('shared')),
+                    if (user?.can('messages') ?? true) _Section(icon: Icons.sms_outlined, label: 'Messages', count: _messages ?? 0, color: AppColors.accent, onTap: () => _push(() => MessagesScreen(api: s.api))),
+                    if (owner)
+                      _Section(
+                        icon: Icons.hub_outlined,
+                        label: (_ajmcpProblems ?? 0) > 0 ? 'AJMCP · $_ajmcpProblems problem${_ajmcpProblems == 1 ? '' : 's'}' : 'AJMCP activity',
+                        count: _ajmcp ?? 0,
+                        color: (_ajmcpProblems ?? 0) > 0 ? AppColors.danger : AppColors.ai,
+                        onTap: () => _push(() => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp')),
+                      ),
+                  ];
+                  return GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: 2.4,
+                    children: tiles,
+                  );
+                },
               ),
-              for (final a in d.accounts)
-                ListTile(
-                  leading: CircleAvatar(
-                    radius: 13,
-                    backgroundColor: AppColors.provider(a.provider).withValues(alpha: 0.15),
-                    child: Text(a.provider == 'gmail' ? 'G' : 'Z', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.provider(a.provider))),
-                  ),
-                  title: Text(a.email, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: a.paused ? const Text('Paused') : null,
-                  trailing: _Badge(a.unread),
-                  onTap: () => widget.onOpen(InboxQuery(account: a.id)),
-                ),
-            ],
+            ),
           ],
         ),
       ),
@@ -177,13 +219,42 @@ class _Metric extends StatelessWidget {
   }
 }
 
-class _Badge extends StatelessWidget {
-  const _Badge(this.n);
-  final int n;
+/// A section tile: icon with a count badge, and the name.
+class _Section extends StatelessWidget {
+  const _Section({required this.icon, required this.label, required this.count, required this.color, required this.onTap});
+  final IconData icon;
+  final String label;
+  final int count;
+  final Color color;
+  final VoidCallback onTap;
+
   @override
-  Widget build(BuildContext context) => n > 0
-      ? Text('$n', style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w700))
-      : const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    return Material(
+      color: color.withValues(alpha: 0.07),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: color.withValues(alpha: 0.3))),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(children: [
+            Badge(
+              isLabelVisible: count > 0,
+              label: Text(count > 999 ? '999+' : '$count'),
+              backgroundColor: color,
+              textColor: Colors.white,
+              offset: const Offset(10, -8),
+              child: Icon(icon, color: color, size: 26),
+            ),
+            const SizedBox(width: 14),
+            Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: t.colorScheme.onSurface))),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 class _Notice extends StatelessWidget {

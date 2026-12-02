@@ -5,9 +5,10 @@
   import { dueDay, recurrenceSummary, stageOf, type Task } from '$lib/asana-model';
   import RecurrenceEditor from './RecurrenceEditor.svelte';
   type Timer = { name: string; startedAt: string; note: string };
-  let { task, sections, timeZone, timer, now, aiAvailable = false, onchange, onremove, onclose, ontimer, onopen }: {
+  let { task, sections, timeZone, timer, now, aiAvailable = false, onchange, onremove, onclose, ontimer, onopen, parent, onback }: {
     task: Task; sections: { gid: string; name: string }[]; timeZone: string; timer?: Timer; now: number; aiAvailable?: boolean;
     /** Open a subtask in this panel. */ onopen?: (t: Task) => void;
+    /** Name of the task this subtask was opened from; shows a Back link. */ parent?: string; onback?: () => void;
     onchange: (t: Task) => void; onremove: (gid: string) => void; onclose: () => void; ontimer: (gid: string, timer: Timer | null) => void;
   } = $props();
 
@@ -72,6 +73,7 @@
 </script>
 
 <aside class="detail" aria-label="Task">
+  {#if parent && onback}<button class="link back" onclick={onback}>← {parent}</button>{/if}
   <header><input class="name" bind:value={name} onblur={() => name.trim() && name !== task.name && save({ name })} aria-label="Task name"><button class="x" onclick={onclose} aria-label="Close">✕</button></header>
   {#if error}<p class="err">{error}</p>{/if}
   <div class="grid">
@@ -99,7 +101,7 @@
     <ul class="subs">{#each detail.subtasks as s (s.gid)}<li class:sel={picked.includes(s.gid)}>
       <input type="checkbox" checked={picked.includes(s.gid)} onchange={(e) => pick(s.gid, e.currentTarget.checked)} aria-label="Select">
       <button class="circ" class:on={s.completed} onclick={() => toggleSub(s)} aria-label={s.completed ? 'Mark incomplete' : 'Complete'}>✓</button>
-      <span class="sn" class:doneTxt={s.completed}>{s.name}</span>
+      {#if onopen}<button class="sn open" class:doneTxt={s.completed} onclick={() => openSub(s)}>{s.name}</button>{:else}<span class="sn" class:doneTxt={s.completed}>{s.name}</span>{/if}
       {#if subDue(s)}<small>{subDue(s)}</small>{/if}{#if s.assignee}<small>{s.assignee.split(' ')[0]}</small>{/if}
       <button class="icon del" onclick={() => deleteSub(s)} aria-label="Delete subtask">🗑</button>{#if onopen}<button class="icon" onclick={() => openSub(s)} aria-label="Open subtask">›</button>{/if}
     </li>{/each}</ul>{:else}<small class="muted">Loading…</small>{/if}
@@ -114,6 +116,7 @@
 <style>
   .detail{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 40px);overflow:auto;background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:14px;display:grid;gap:9px;font-size:13px}
   header{display:flex;gap:8px}.name{flex:1;font-size:17px;font-weight:800;border:1px solid transparent;border-radius:7px;padding:4px 6px}.name:hover,.name:focus{border-color:#d9dfeb}
+  .back{justify-self:start;font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .x{border:0;background:none;font-size:15px;cursor:pointer;color:#8a95a8}
   .grid{display:grid;grid-template-columns:70px 1fr;gap:7px 10px;align-items:center}.grid>span{color:#8a95a8;font-size:11px;font-weight:800;text-transform:uppercase}
   .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.rel{position:relative}.pop{position:absolute;top:34px;left:0;z-index:20}
@@ -122,7 +125,7 @@
   .chip{background:#eef3ff;border-color:#cfdcff;color:#3157de}.done{background:#2a9d5c;border-color:#2a9d5c;color:#fff}.danger{color:#b53c50}.ai{background:#f3edff;border-color:#d9c9ff;color:#6a3fd6}
   .link{border:0;background:none;color:#3157de;padding:0}.clock{font-variant-numeric:tabular-nums;color:#3157de}
   .lbl,h4{margin:4px 0 0;font-size:11px;font-weight:800;text-transform:uppercase;color:#8a95a8}
-  ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}.subs li{display:flex;gap:7px;align-items:center;background:#f7f8fb;border-radius:8px;padding:4px 6px}.subs li.sel{background:#eef3ff}.sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.subs small{color:#8a95a8;font-size:11px;flex:none}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}.subs li{display:flex;gap:7px;align-items:center;background:#f7f8fb;border-radius:8px;padding:4px 6px}.subs li.sel{background:#eef3ff}.sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sn.open{border:0;background:none;padding:2px 0;text-align:left;font:inherit;font-weight:500;color:inherit}.sn.open:hover{color:#3157de;text-decoration:underline}.subs small{color:#8a95a8;font-size:11px;flex:none}
   .circ{width:20px;height:20px;border-radius:50%;padding:0;font-size:11px;color:transparent;border:1.5px solid #b6bfd0;flex:none}.circ:hover{color:#2a9d5c;border-color:#2a9d5c}.circ.on{background:#3157de;border-color:#3157de;color:#fff}
   .icon{border:0;background:none;padding:0 3px;font-size:13px;color:#8a95a8;flex:none}.icon.del{opacity:.6}.icon.del:hover{opacity:1}
   .bulk{display:flex;gap:6px;align-items:center;flex-wrap:wrap;background:#eef1ff;border:1px solid #cfd8fb;border-radius:9px;padding:6px 8px}.bulk b{color:#53607a;font-size:12px}.bulk .del{background:#3157de;border-color:#3157de;color:#fff}

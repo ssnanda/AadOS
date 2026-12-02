@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/format.dart';
 import '../core/ui.dart';
+import '../email/apple_calendar.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
 
@@ -462,6 +465,18 @@ class _SharedReaderState extends State<_SharedReader> {
             ]),
           ),
           const Divider(height: 1),
+          if (_body != null && Platform.isIOS)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.event_available_outlined),
+                  label: const Text('Add event to Apple Calendar'),
+                  onPressed: () => AppleCalendar.create(context, CalendarEventDraft.fromMessage(subject: m.subject, sender: m.from, body: _body!)),
+                ),
+              ),
+            ),
           Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.id), body: _body!)),
         ]),
       ),

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -67,6 +69,13 @@ class _EmailBodyViewState extends State<EmailBodyView> {
     if (old.body != widget.body || old.find != widget.find) _web.loadHtmlString(_doc());
   }
 
+  // The body claims vertical drags, so up/down scrolls the email. Without this the enclosing pager (or swipe
+  // detector) won the gesture arena on iOS and a scroll flipped to the next email, marking the last one read.
+  // Horizontal swipes still reach the pager.
+  static final _vertical = <Factory<OneSequenceGestureRecognizer>>{
+    Factory<VerticalDragGestureRecognizer>(VerticalDragGestureRecognizer.new),
+  };
+
   @override
-  Widget build(BuildContext context) => WebViewWidget(controller: _web);
+  Widget build(BuildContext context) => WebViewWidget(controller: _web, gestureRecognizers: _vertical);
 }

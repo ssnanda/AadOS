@@ -18,7 +18,6 @@ import '../settings/general_settings.dart';
 import '../settings/integration_settings.dart';
 import '../settings/settings_api.dart';
 import '../settings/views_settings.dart';
-import '../shared/shared_screen.dart';
 import 'web_section_screen.dart';
 
 /// One More entry. `permission` '' = everyone; `owner` = owner only (the Settings pages).
@@ -35,7 +34,6 @@ class _Entry {
 final _entries = <_Entry>[
   _Entry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true),
   _Entry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
-  _Entry('shared', Icons.move_to_inbox_outlined, 'Shared mailboxes', '', (s) => SharedBoxesScreen(api: s.api), permission: 'emails'),
   _Entry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
   _Entry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
   _Entry('emails', Icons.mail_outline, 'Emails & Calendar', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
