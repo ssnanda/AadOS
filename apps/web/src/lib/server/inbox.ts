@@ -178,12 +178,15 @@ const isScan = (r: InboxRow) => /\bscan(ned)? from\b/i.test(r.subject) || /\bsca
 export const ZELLE_TO = 'mansasinghllc@gmail.com';
 /** P2P tab (id `cashapp`): money received person-to-person that is posted by hand.
  *  Cash App: mail from cash@square.com saying someone paid you (older Zoho rows may hold only the sender name "Cash App").
- *  Zelle: "Money was sent to you with Zelle" sent to ZELLE_TO. */
+ *  Zelle: "Money was sent to you with Zelle" sent to ZELLE_TO.
+ *  Chime: "… sent you $N through Chime" — mail from chime.com, or a Google Voice text-message email carrying it
+ *  (only the "sent you" notice; the later "transfer … has been claimed" text is the same money). */
 const isCashApp = (r: InboxRow) => {
   const sender = addressOf(r.sender);
   const subject = r.subject.trim();
   const fromCashApp = sender === 'cash@square.com' || (!sender.includes('@') && /^cash\s*app\b/i.test(sender));
   if (fromCashApp && /^(payment received)\b|\bsent you \$|^you accepted \$|\bpaid you \$/i.test(subject)) return true;
+  if (/\bsent you \$\s?[\d,.]+ (through|via|with|on) chime\b/i.test(`${subject} ${r.summary}`) && (/^new text message from\b/i.test(subject) || /(^|\.)chime\.com$/.test(sender.split('@')[1] || ''))) return true;
   return /^money was sent to you with zelle\b/i.test(subject) && (r.to.includes(ZELLE_TO) || r.accountEmail.toLowerCase() === ZELLE_TO);
 };
 /** An ACH / payment failure (the only Rentec mail that needs action). */
@@ -209,7 +212,8 @@ export const TAB_BUILTIN: Record<TabId, string[]> = {
   ],
   cashapp: [
     'Cash App: from cash@square.com (or an older sender stored as “Cash App”), subject “Payment received”, “… sent you $”, “You accepted $” or “… paid you $” (not Payment sent / requests / statements / codes)',
-    `Zelle: subject “Money was sent to you with Zelle”, sent to ${ZELLE_TO}`
+    `Zelle: subject “Money was sent to you with Zelle”, sent to ${ZELLE_TO}`,
+    'Chime: “… sent you $ through Chime”, from chime.com or a Google Voice text-message email (not the later “claimed” text)'
   ]
 };
 const BUILTIN: Record<TabId, (r: InboxRow) => boolean> = { leads: (r) => isLead(r), scans: (r) => isScan(r), rentec: (r) => isRentec(r), cashapp: (r) => isCashApp(r) };

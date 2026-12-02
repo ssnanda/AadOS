@@ -60,7 +60,10 @@ export const POST = async ({ request, locals }) => {
         if (!to.length || to.some((x) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x.replace(/^.*<([^>]+)>$/, '$1')))) throw new Error('Add a valid recipient.');
         await withAccount(accountId, async (st, a) => {
           if (!(await sharedBoxes(st, a)).some((box) => box.address === address)) throw new Error('Shared mailbox not found.');
-          await sendZoho(st, a, { from: address, to, cc: [], bcc: [], subject: s(b.subject, 500), text: s(b.text, 100_000) });
+          // From: the shared mailbox itself (default) or the member's own Zoho address.
+          const from = s(b.from, 320).trim().toLowerCase() || address;
+          if (from !== address && from !== a.email.toLowerCase()) throw new Error('Send from the mailbox or your own address.');
+          await sendZoho(st, a, { from, to, cc: [], bcc: [], subject: s(b.subject, 500), text: s(b.text, 100_000) });
         });
         return json({ ok: true });
       }

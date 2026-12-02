@@ -11,7 +11,7 @@ import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from
 
 type Raw = Record<string, any>;
 export type SharedBox = { address: string; name: string; total: number; unread: number };
-export type SharedMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[] };
+export type SharedMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number };
 
 function deepFind(root: unknown, key: string): unknown {
   const queue: unknown[] = [root];
@@ -85,7 +85,7 @@ function rememberPeople(account: MailAccount, address: string, data: Raw | undef
   return people;
 }
 // Requested explicitly: the default field list leaves out ownership/labels. Falls back to the default if Zoho rejects it.
-const LIST_FIELDS = 'messageId,title,fromAddress,toAddress,createdAt,unread,summary,hasAttachments,senderName,tags,labels,ownership';
+const LIST_FIELDS = 'messageId,title,fromAddress,toAddress,createdAt,unread,summary,hasAttachments,senderName,tags,labels,ownership,threadId,threadCount';
 
 export async function sharedMessages(state: AadOSState, account: MailAccount, address: string, unreadOnly: boolean, start = 0, limit = 50): Promise<{ messages: SharedMessage[]; next: number | null; people: Record<string, string> }> {
   const base = `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${unreadOnly ? 'unread' : 'all'}?start=${start}&limit=${limit}`;
@@ -100,7 +100,8 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
 }
 const toMsg = (i: Raw): SharedMessage => ({
     id: deepStr(i, ['messageId']), subject: entities(deepStr(i, ['title', 'subject']) || '(no subject)'), from: entities(deepStr(i, ['fromAddress', 'senderName'])), to: entities(deepStr(i, ['toAddress'])),
-    summary: entities(deepStr(i, ['summary'])), at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments')),
+    // Zoho pads summaries from HTML tables with runs of spaces: collapse them.
+    summary: entities(deepStr(i, ['summary'])).replace(/\s+/g, ' ').trim(), threadCount: Number(deepFind(i, 'threadCount') ?? 0) || 0, at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments')),
     // The page shows only tag IDs that match the mailbox's tag list.
     tags: appliedMeta(i).tags ?? [], assignees: appliedMeta(i).assignees ?? []
   });
@@ -110,8 +111,10 @@ const toMsg = (i: Raw): SharedMessage => ({
 // per-assignee and unassigned lists: GET {box}/tags/{tagId}/messages, {box}/assigned/{assignee}/messages,
 // {box}/messages/unassigned (and /messages/assigned when the member list is unknown). Up to 1000 per list, cached 60s.
 export type Facet = { id: string; messages: SharedMessage[] };
-export type Facets = { tags: Facet[]; members: Facet[]; assigned: SharedMessage[] | null; unassigned: SharedMessage[] };
-const FACET_FIELDS = 'messageId,title,summary,fromAddress,toAddress,createdAt,unread,hasAttachments,senderName';
+// `unread`: IDs from the box's own Unread view. The per-tag/assignee lists don't carry a trustworthy read state, so
+// clients take read/unread from this list (otherwise e.g. every DONE email counted as unread).
+export type Facets = { tags: Facet[]; members: Facet[]; assigned: SharedMessage[] | null; unassigned: SharedMessage[]; unread: string[] };
+const FACET_FIELDS = 'messageId,title,summary,fromAddress,toAddress,createdAt,unread,hasAttachments,senderName,threadId,threadCount';
 async function pages(state: AadOSState, account: MailAccount, path: string, cap = 1000): Promise<SharedMessage[]> {
   const out: SharedMessage[] = [];
   for (let start = 0; start < cap; start += 200) {
@@ -140,8 +143,10 @@ export function sharedFacets(state: AadOSState, account: MailAccount, address: s
     const b = box(address);
     const tagFacets = await limited(tags, 4, async (t) => ({ id: t.id, messages: await pages(state, account, `${b}/tags/${encodeURIComponent(t.id)}/messages`).catch(() => []) }));
     const memberFacets = await limited(members, 4, async (m) => ({ id: m.id || m.email, messages: await pages(state, account, `${b}/assigned/${encodeURIComponent(m.email)}/messages`).catch(() => []) }));
-    const [unassigned, assigned] = await Promise.all([pages(state, account, `${b}/messages/unassigned`).catch(() => []), members.length ? Promise.resolve(null) : pages(state, account, `${b}/messages/assigned`).catch(() => [])]);
-    return { tags: tagFacets, members: memberFacets, assigned, unassigned };
+    const [unassigned, assigned, unreadList] = await Promise.all([pages(state, account, `${b}/messages/unassigned`).catch(() => []), members.length ? Promise.resolve(null) : pages(state, account, `${b}/messages/assigned`).catch(() => []), pages(state, account, `${b}/messages/unread`).catch(() => null)]);
+    const unread = new Set((unreadList || []).map((m) => m.id));
+    if (unreadList) for (const list of [...tagFacets.map((f) => f.messages), ...memberFacets.map((f) => f.messages), assigned || [], unassigned]) for (const m of list) m.unread = unread.has(m.id);
+    return { tags: tagFacets, members: memberFacets, assigned, unassigned, unread: [...unread] };
   })();
   cache.set(key, { at: Date.now(), p });
   p.catch(() => { if (cache.get(key)?.p === p) cache.delete(key); });
@@ -194,7 +199,14 @@ export async function sharedMembers(state: AadOSState, account: MailAccount, add
   try {
     const zoids = (globalThis.__aadosZoid ??= new Map());
     let zoid = zoids.get(account.id) || '';
-    if (!zoid) { zoid = String(deepFind((await zohoRequest(state, account, 'GET', '/accounts')).data, 'zoid') ?? ''); if (zoid) zoids.set(account.id, zoid); }
+    if (!zoid) {
+      // /accounts returns data as an ARRAY of accounts; deepFind does not walk arrays, so pick this account first.
+      const d = (await zohoRequest(state, account, 'GET', '/accounts')).data;
+      const list: Raw[] = Array.isArray(d) ? d : d ? [d] : [];
+      const me = list.find((a) => String(a?.accountId ?? '') === account.remoteId) || list[0];
+      zoid = String(deepFind(me, 'zoid') ?? deepFind(me, 'organizationId') ?? '');
+      if (zoid) zoids.set(account.id, zoid);
+    }
     if (!/^\d+$/.test(zoid)) throw new Error('no organization id');
     const groups: Raw[] = [];
     const all = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups`)).data;

@@ -9,6 +9,7 @@ import '../email/apple_calendar.dart';
 import '../email/attachments.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
+import '../email/widgets.dart' show SenderAvatar, Tag;
 
 /// Zoho shared mailboxes (hoa@, leads@ …), live from Zoho through /emails/shared/api — never stored.
 class SharedApi {
@@ -86,6 +87,7 @@ class SharedMsg {
   bool get unread => j['unread'] == true;
   set unread(bool v) => j['unread'] = v;
   bool get attachments => j['attachments'] == true;
+  int get threadCount => numOf(j['threadCount']).toInt();
   List<String> get tags => [for (final t in (j['tags'] as List? ?? const [])) '$t'];
   set tags(List<String> v) => j['tags'] = v;
   List<String> get assignees => [for (final t in (j['assignees'] as List? ?? const [])) '$t'];
@@ -243,6 +245,7 @@ class _SharedListScreenState extends State<SharedListScreen> {
       for (final e in byId.entries) { e.value.tags = [...?tagsOf[e.key]]; e.value.assignees = [...?whoOf[e.key]]; }
       setState(() {
         _pool..clear()..addAll(byId);
+        if (r['unread'] is List) _unreadCount = (r['unread'] as List).length;
         _facetsReady = true;
         _facetError = '';
       });
@@ -490,7 +493,10 @@ class _SharedListScreenState extends State<SharedListScreen> {
       return e.message;
     }
   }
-  bool _unreadOnly = true, _loading = false;
+  void _bumpUnread(int d) { if (mounted) setState(() => _unreadCount = (_unreadCount + d).clamp(0, 1 << 30)); }
+  bool _unreadOnly = true, _loading = false, _searchOpen = false;
+  /// Live unread count for the Unread chip: the box list's count, then the box's Unread view (facets), then ±1 per change.
+  late int _unreadCount = widget.box.unread;
   int? _next = 0;
   String _error = '';
   final _scroll = ScrollController();
@@ -593,12 +599,14 @@ class _SharedListScreenState extends State<SharedListScreen> {
   Future<bool> setRead(SharedMsg m, bool read) async {
     final was = m.unread;
     setState(() {
+      if (was == read) _unreadCount = (_unreadCount + (read ? -1 : 1)).clamp(0, 1 << 30);
       m.unread = !read;
       if (_unreadOnly && read) _msgs.remove(m);
     });
     final ok = await guarded(context, () => widget.api.op('read', {..._where, 'id': m.id, 'read': read}));
     if (ok == null && mounted) {
       setState(() {
+        if (was == read) _unreadCount = (_unreadCount + (read ? 1 : -1)).clamp(0, 1 << 30);
         m.unread = was;
         if (!_msgs.contains(m)) _msgs.add(m);
       });
@@ -635,6 +643,52 @@ class _SharedListScreenState extends State<SharedListScreen> {
       ]);
 
   /// Tags row (every tag, 0 included), then members with Unassigned last. Counts follow the Unread / All tab.
+  /// One email, laid out like Mail's EmailTile: unread dot + highlight, sender avatar, bold/blue time when unread,
+  /// subject, muted preview, then tags / assignee / thread count underneath.
+  Widget _row(SharedMsg m, int i, ColorScheme cs) {
+    final t = Theme.of(context), muted = cs.onSurfaceVariant, picked = _picked.contains(m.id), selecting = _picked.isNotEmpty;
+    final chips = <Widget>[
+      for (final tag in m.tags.map(tagById).whereType<SharedTag>()) TagPill(tag),
+      if (m.assignees.isNotEmpty) _assigneeChip(m, cs),
+      if (m.threadCount > 1) Tag('${m.threadCount}', icon: Icons.forum_outlined),
+    ];
+    return Material(
+      color: picked ? cs.primaryContainer.withValues(alpha: 0.55) : (m.unread ? cs.surface : Colors.transparent),
+      child: InkWell(
+        onTap: () => selecting ? _togglePick(m) : _open(i),
+        onLongPress: () => _togglePick(m),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 10, child: m.unread ? Padding(padding: const EdgeInsets.only(top: 16), child: CircleAvatar(radius: 4, backgroundColor: cs.primary)) : null),
+            const SizedBox(width: 2),
+            GestureDetector(
+              onTap: () => _togglePick(m),
+              child: selecting
+                  ? SizedBox(width: 40, height: 40, child: Icon(picked ? Icons.check_circle : Icons.radio_button_unchecked, color: picked ? cs.primary : muted))
+                  : SenderAvatar(sender: m.from, provider: 'zoho'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text(displayName(m.from), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.titleSmall?.copyWith(fontWeight: m.unread ? FontWeight.w800 : FontWeight.w500, fontSize: 15.5))),
+                  if (m.attachments) Padding(padding: const EdgeInsets.only(left: 4), child: Icon(Icons.attach_file, size: 14, color: muted)),
+                  const SizedBox(width: 8),
+                  Text(shortTime(m.at), style: t.textTheme.labelSmall?.copyWith(color: m.unread ? cs.primary : muted, fontWeight: m.unread ? FontWeight.w700 : FontWeight.w400)),
+                ]),
+                const SizedBox(height: 2),
+                Text(m.subject.isEmpty ? '(no subject)' : m.subject, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.bodyMedium?.copyWith(fontWeight: m.unread ? FontWeight.w700 : FontWeight.w500)),
+                if (m.summary.isNotEmpty) Text(m.summary.replaceAll(RegExp(r'\s+'), ' ').trim(), maxLines: 2, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall?.copyWith(color: muted, height: 1.3)),
+                if (chips.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 5), child: Wrap(spacing: 5, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: chips)),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Widget _tiles(ColorScheme cs) {
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, any = 0;
@@ -689,39 +743,56 @@ class _SharedListScreenState extends State<SharedListScreen> {
                 IconButton(tooltip: 'Assign', icon: const Icon(Icons.person_add_alt_outlined), onPressed: () => assignSheet(context, _pickedMsgs)),
               ],
             )
-          : AppBar(
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.box.name), Text(widget.box.address, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))]),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              segments: const [ButtonSegment(value: true, label: Text('Unread')), ButtonSegment(value: false, label: Text('All'))],
-              selected: {_unreadOnly},
-              onSelectionChanged: (s) {
-                setState(() => _unreadOnly = s.first);
-                _filtered ? _applyFilter() : _search.text.trim().length > 1 ? _runSearch() : _load();
-              },
-            ),
-          ),
-        ],
-      ),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: TextField(
-            controller: _search,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _runSearch(),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: 'Search subject, sender, preview…',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _search.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () { _search.clear(); _load(); }),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onChanged: (_) => setState(() {}),
+          : _searchOpen
+              ? AppBar(
+                  leading: IconButton(
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: () {
+                      final had = _search.text.trim().isNotEmpty;
+                      setState(() => _searchOpen = false);
+                      if (had) { _search.clear(); _load(); }
+                    },
+                  ),
+                  title: TextField(
+                    controller: _search,
+                    autofocus: true,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _runSearch(),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Search ${widget.box.name}',
+                      border: InputBorder.none,
+                      suffixIcon: _search.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () { _search.clear(); _load(); }),
+                    ),
+                  ),
+                )
+              : AppBar(
+                  title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.box.name), Text(widget.box.address, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))]),
+                  actions: [IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: () => setState(() => _searchOpen = true))],
+                ),
+      body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // Unread / All as chips, like Mail.
+        SizedBox(
+          height: 46,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+            children: [
+              for (final unread in [true, false])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    avatar: Icon(unread ? Icons.mark_email_unread_outlined : Icons.all_inbox_outlined, size: 16),
+                    label: Text(unread ? 'Unread $_unreadCount' : 'All'),
+                    selected: _unreadOnly == unread,
+                    onSelected: (_) {
+                      if (_unreadOnly == unread) return;
+                      setState(() => _unreadOnly = unread);
+                      _filtered ? _applyFilter() : _search.text.trim().length > 1 ? _runSearch() : _load();
+                    },
+                  ),
+                ),
+            ],
           ),
         ),
         if (tags.isNotEmpty || _facetsReady) _tiles(cs),
@@ -738,7 +809,7 @@ class _SharedListScreenState extends State<SharedListScreen> {
                 : ListView.separated(
                     controller: _scroll,
                     itemCount: _msgs.length,
-                    separatorBuilder: (_, _) => Divider(height: 1, color: cs.outlineVariant.withValues(alpha: 0.5)),
+                    separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
                     itemBuilder: (context, i) {
                       final m = _msgs[i];
                       return Dismissible(
@@ -753,36 +824,7 @@ class _SharedListScreenState extends State<SharedListScreen> {
                           }
                           return false;
                         },
-                        child: ListTile(
-                          selected: _picked.contains(m.id),
-                          selectedTileColor: cs.primary.withValues(alpha: 0.07),
-                          onTap: () => _picked.isNotEmpty ? _togglePick(m) : _open(i),
-                          onLongPress: () => _togglePick(m),
-                          leading: GestureDetector(
-                            onTap: () => _togglePick(m),
-                            child: _picked.contains(m.id)
-                                ? CircleAvatar(radius: 18, backgroundColor: cs.primary, child: const Icon(Icons.check, color: Colors.white, size: 20))
-                                : CircleAvatar(radius: 18, backgroundColor: cs.primary.withValues(alpha: 0.12), child: Text(initials(m.from), style: TextStyle(color: cs.primary, fontWeight: FontWeight.w700, fontSize: 13))),
-                          ),
-                          title: Row(children: [
-                            Expanded(child: Text(displayName(m.from), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: m.unread ? FontWeight.w800 : FontWeight.w500))),
-                            if (m.attachments) Icon(Icons.attach_file, size: 14, color: cs.onSurfaceVariant),
-                            Text(' ${shortTime(m.at)}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                          ]),
-                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text(m.subject, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: m.unread ? FontWeight.w700 : FontWeight.w400, color: cs.onSurface)),
-                            // Tags and assignee in line, like Zoho.
-                            if (m.tags.any((t) => tagById(t) != null) || m.assignees.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 2),
-                                child: Wrap(spacing: 4, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                                  for (final t in m.tags.map(tagById).whereType<SharedTag>()) TagPill(t),
-                                  if (m.assignees.isNotEmpty) _assigneeChip(m, cs),
-                                ]),
-                              ),
-                            Text(m.summary, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          ]),
-                        ),
+                        child: _row(m, i, cs),
                       );
                     },
                   ),
@@ -849,10 +891,12 @@ class _SharedReaderState extends State<_SharedReader> {
     // Opening marks it read (in Zoho too), like the web; it stays in this list while the reader is open.
     if (m.unread && mounted) {
       m.unread = false;
+      widget.list._bumpUnread(-1);
       try {
         await widget.list.widget.api.op('read', {...widget.list._where, 'id': m.id, 'read': true});
       } on ApiException {
         m.unread = true;
+        widget.list._bumpUnread(1);
       }
     }
   }
@@ -902,11 +946,11 @@ class _SharedReaderState extends State<_SharedReader> {
     final to = emailAddress(m.from) ?? m.from;
     final subject = RegExp(r'^\s*re:', caseSensitive: false).hasMatch(m.subject) ? m.subject : 'Re: ${m.subject}';
     final quoted = (_body?.text.isNotEmpty ?? false ? _body!.text : (_body?.html ?? '').replaceAll(RegExp(r'<[^>]*>'), ' ').replaceAll(RegExp(r'\s+'), ' ')).trim();
-    final sent = await Navigator.of(context).push<bool>(MaterialPageRoute(
+    final sent = await Navigator.of(context).push<String>(MaterialPageRoute(
       fullscreenDialog: true,
       builder: (_) => _SharedCompose(list: widget.list, to: to, subject: subject, quote: '\n\n— On ${longTime(m.at)}, ${m.from} wrote:\n${quoted.length > 4000 ? quoted.substring(0, 4000) : quoted}'),
     ));
-    if (sent == true && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reply sent from ${widget.list.widget.box.address}.')));
+    if (sent != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reply sent from $sent.')));
   }
 
   @override
@@ -1003,6 +1047,12 @@ class _SharedComposeState extends State<_SharedCompose> {
   late final _subject = TextEditingController(text: widget.subject);
   late final _text = TextEditingController(text: widget.quote);
   bool _busy = false;
+  /// From: the shared mailbox (default) or the member's own Zoho address.
+  late String _from = widget.list.widget.box.address;
+  List<String> get _fromChoices {
+    final box = widget.list.widget.box;
+    return [box.address, if (box.account.isNotEmpty && box.account.toLowerCase() != box.address.toLowerCase()) box.account];
+  }
 
   @override
   void dispose() {
@@ -1014,10 +1064,10 @@ class _SharedComposeState extends State<_SharedCompose> {
 
   Future<void> _send() async {
     setState(() => _busy = true);
-    final r = await guarded(context, () => widget.list.widget.api.op('send', {...widget.list._where, 'to': _to.text, 'subject': _subject.text, 'text': _text.text}, timeout: const Duration(seconds: 90)));
+    final r = await guarded(context, () => widget.list.widget.api.op('send', {...widget.list._where, 'from': _from, 'to': _to.text, 'subject': _subject.text, 'text': _text.text}, timeout: const Duration(seconds: 90)));
     if (!mounted) return;
     setState(() => _busy = false);
-    if (r != null) Navigator.of(context).pop(true);
+    if (r != null) Navigator.of(context).pop(_from);
   }
 
   @override
@@ -1026,7 +1076,16 @@ class _SharedComposeState extends State<_SharedCompose> {
           Padding(padding: const EdgeInsets.only(right: 8), child: FilledButton.icon(onPressed: _busy ? null : _send, icon: const Icon(Icons.send, size: 18), label: const Text('Send'))),
         ]),
         body: ListView(padding: const EdgeInsets.all(16), children: [
-          Text('From ${widget.list.widget.box.address}', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          DropdownButtonFormField<String>(
+            initialValue: _from,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'From'),
+            items: [
+              for (final a in _fromChoices)
+                DropdownMenuItem(value: a, child: Text(a == widget.list.widget.box.address ? '${widget.list.widget.box.name} <$a>' : '$a (you)', overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: (v) => setState(() => _from = v ?? _from),
+          ),
           TextField(controller: _to, decoration: const InputDecoration(labelText: 'To')),
           TextField(controller: _subject, decoration: const InputDecoration(labelText: 'Subject')),
           const SizedBox(height: 8),
