@@ -169,8 +169,8 @@
 </script>
 
 <svelte:head><title>Asana · AadOS</title></svelte:head>
-<AppShell title="Asana">
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape' && detail && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) closeDetail(); }} />
+<AppShell title="Asana">
 <main>
   {#if !data.connected}
     <section class="connect">
