@@ -27,7 +27,12 @@ export const POST = async ({ request, locals }) => {
       case 'send': {
         if (rateLimited('send', 20)) return json({ error: 'Too many messages in a minute.' }, { status: 429 });
         const mode: Mode = MODES.includes(b.mode) ? b.mode : 'reply';
-        return json(await send(key, { mode, to: String(b.to || '').slice(0, 2000), cc: String(b.cc || '').slice(0, 2000), bcc: String(b.bcc || '').slice(0, 2000), subject: String(b.subject || '').slice(0, 500), text: String(b.text || '').slice(0, 100_000), attachments: b.attachments === true, residential: b.residential === true, quote: b.quote === true, signature: String(b.signature || '').slice(0, 320) }));
+        // Picked files arrive base64 in the JSON (BODY_SIZE_LIMIT is 27M): at most 10 files, 18 MB in all.
+        const files = (Array.isArray(b.files) ? b.files : []).slice(0, 10).map((f: { name?: unknown; mime?: unknown; data?: unknown }) => ({
+          filename: String(f?.name || 'attachment').replace(/[\\/\r\n]/g, '_').slice(0, 200), mime: String(f?.mime || 'application/octet-stream').slice(0, 100), data: new Uint8Array(Buffer.from(String(f?.data || ''), 'base64'))
+        })).filter((f: { data: Uint8Array }) => f.data.length);
+        if (files.reduce((n: number, f: { data: Uint8Array }) => n + f.data.length, 0) > 18 * 1024 * 1024) return json({ error: 'Attachments are over 18 MB in all.' }, { status: 400 });
+        return json(await send(key, { mode, to: String(b.to || '').slice(0, 2000), cc: String(b.cc || '').slice(0, 2000), bcc: String(b.bcc || '').slice(0, 2000), subject: String(b.subject || '').slice(0, 500), text: String(b.text || '').slice(0, 100_000), attachments: b.attachments === true, residential: b.residential === true, quote: b.quote === true, signature: String(b.signature || '').slice(0, 320), files }));
       }
       case 'related': return json(await related(key, b.scope === 'domain' ? 'domain' : 'sender', b.sameSubject === true));
       case 'rules': return json(await rules(String(b.accountId || '')));

@@ -20,7 +20,7 @@
   let note = $state('');
   let menu = $state<'' | 'top' | 'bottom'>(''); // which Reply dropdown is open
   let busy = $state('');
-  let compose = $state<{ mode: 'reply' | 'replyAll' | 'forward'; from: string; to: string; cc: string; bcc: string; subject: string; text: string; quoted: string; quotedHtml: string; signatures: { id: string; name: string; html: string }[]; signature: string; showQuoted: boolean; showBcc: boolean; attachments: boolean; provider: string; residential: boolean; templateTitle: string } | null>(null);
+  let compose = $state<{ mode: 'reply' | 'replyAll' | 'forward'; from: string; to: string; cc: string; bcc: string; subject: string; text: string; quoted: string; quotedHtml: string; signatures: { id: string; name: string; html: string }[]; signature: string; files: { name: string; mime: string; size: number; data: string }[]; showQuoted: boolean; showBcc: boolean; attachments: boolean; provider: string; residential: boolean; templateTitle: string } | null>(null);
   let findOpen = $state(false);
   let term = $state('');
   let rulesOpen = $state(false);
@@ -49,14 +49,14 @@
     menu = '';
     const p = await run('compose', () => call('prepare', { mode }));
     if (!p) return;
-    compose = { mode, from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: '', quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: p.signature || '', showQuoted: true, showBcc: false, attachments: mode === 'forward', provider: p.provider, residential: false, templateTitle: '' };
+    compose = { mode, from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: '', quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: p.signature || '', files: [], showQuoted: false, showBcc: false, attachments: mode === 'forward', provider: p.provider, residential: false, templateTitle: '' };
     if (withAi) await aiDraft();
   }
   async function startResidential() {
     menu = '';
     const p = await run('compose', () => call('prepareResidential'));
     if (!p) return;
-    compose = { mode: 'reply', from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: p.template, quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: '', showQuoted: true, showBcc: false, attachments: false, provider: p.provider, residential: true, templateTitle: p.templateTitle };
+    compose = { mode: 'reply', from: p.from, to: p.to, cc: p.cc, bcc: '', subject: p.subject, text: p.template, quoted: p.quoted, quotedHtml: p.quotedHtml || '', signatures: p.signatures || [], signature: '', files: [], showQuoted: false, showBcc: false, attachments: false, provider: p.provider, residential: true, templateTitle: p.templateTitle };
   }
   async function aiDraft() {
     if (!compose) return;
@@ -66,10 +66,27 @@
     if (r && compose) compose.text = r.draft.content;
   }
   const sigHtml = $derived(compose ? compose.signatures.find((g) => g.id === compose?.signature)?.html || '' : '');
+  // Picked files are read as base64 and sent with the message (server limit: 10 files, 18 MB in all).
+  let fileInput = $state<HTMLInputElement>();
+  const MAX_FILES_BYTES = 18 * 1024 * 1024;
+  async function addFiles(list: FileList | null) {
+    if (!compose || !list) return;
+    const c = compose;
+    for (const f of Array.from(list)) {
+      if (c.files.length >= 10) { error = 'At most 10 attachments.'; break; }
+      if (c.files.reduce((n, x) => n + x.size, 0) + f.size > MAX_FILES_BYTES) { error = `${f.name}: attachments are limited to 18 MB in all.`; continue; }
+      const data = await new Promise<string>((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, '')); r.onerror = () => fail(r.error); r.readAsDataURL(f); });
+      c.files = [...c.files, { name: f.name, mime: f.type || 'application/octet-stream', size: f.size, data }];
+    }
+    if (fileInput) fileInput.value = '';
+  }
+  const frame = (html: string) => `<base target="_blank"><style>body{margin:8px;font:13px/1.45 Verdana,Arial,sans-serif;color:#222}img{max-width:100%}</style>${html}`;
+  const fit = (e: Event) => { const f = e.currentTarget as HTMLIFrameElement; const h = f.contentDocument?.body?.scrollHeight; if (h) f.style.height = `${Math.min(h + 24, 360)}px`; };
+  const kb = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   async function sendNow() {
     if (!compose) return;
     const c = compose;
-    const r = await run('send', () => call('send', { mode: c.mode, to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, quote: true, signature: c.signature, attachments: c.attachments, residential: c.residential }));
+    const r = await run('send', () => call('send', { mode: c.mode, to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, quote: true, signature: c.signature, files: c.files.map(({ name, mime, data }) => ({ name, mime, data })), attachments: c.attachments, residential: c.residential }));
     if (r) { compose = null; note = r.note ? `Sent. ${r.note}` : 'Sent.'; }
   }
   async function openRules() {
@@ -133,22 +150,26 @@
 
   {#if compose}
     <form class="compose" onsubmit={(e) => { e.preventDefault(); sendNow(); }}>
+      <div class="actions">
+        <button class="send" disabled={busy === 'send'}>Send</button>
+        {#if aiAvailable}<button type="button" onclick={aiDraft} disabled={!!busy}>✦ {compose.text.trim() ? 'Polish with AI' : 'Draft with AI'}</button>{/if}
+        <button type="button" onclick={() => fileInput?.click()} disabled={!!busy}>📎 Attach</button><input type="file" multiple hidden bind:this={fileInput} onchange={(e) => addFiles(e.currentTarget.files)}>
+        {#if compose.mode === 'forward'}<label class="chk"><input type="checkbox" bind:checked={compose.attachments}> Include original attachments</label>{/if}
+        <span class="sp"></span><button type="button" onclick={() => (compose = null)}>Discard</button>
+      </div>
       <div class="row"><label>From</label><strong>{compose.from}</strong>{#if compose.residential}<small>{compose.templateTitle}</small>{/if}</div>
       <div class="row"><label for="c-to">To</label><input id="c-to" bind:value={compose.to} placeholder="name@example.com, …">{#if !compose.showBcc}<button type="button" class="link" onclick={() => compose && (compose.showBcc = true)}>Bcc</button>{/if}</div>
       <div class="row"><label for="c-cc">Cc</label><input id="c-cc" bind:value={compose.cc}></div>
       {#if compose.showBcc}<div class="row"><label for="c-bcc">Bcc</label><input id="c-bcc" bind:value={compose.bcc}></div>{/if}
       <div class="row"><label for="c-subj">Subject</label><input id="c-subj" bind:value={compose.subject}></div>
-      <textarea bind:value={compose.text} rows="7" placeholder="Write your message…" aria-label="Message"></textarea>
-      <button type="button" class="link" onclick={() => compose && (compose.showQuoted = !compose.showQuoted)}>{compose.showQuoted ? 'Hide' : 'Show'} {compose.mode === 'forward' ? 'forwarded message' : 'quoted text'}</button>
+      <textarea bind:value={compose.text} rows="7" placeholder="Write your message…" aria-label="Message" ondragover={(e) => e.preventDefault()} ondrop={(e) => { if (e.dataTransfer?.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } }}></textarea>
+      {#if compose.files.length}<div class="files">{#each compose.files as f, i (i)}<span class="file">📎 {f.name} <small>{kb(f.size)}</small><button type="button" class="link" aria-label={`Remove ${f.name}`} onclick={() => compose && (compose.files = compose.files.filter((_, j) => j !== i))}>×</button></span>{/each}</div>{/if}
       {#if compose.signatures.length}<div class="row"><label for="c-sig">Signature</label><select id="c-sig" bind:value={compose.signature}><option value="">No signature</option>{#each compose.signatures as g (g.id)}<option value={g.id}>{g.name}</option>{/each}</select></div>{/if}
-      <!-- What goes under the typed text, as it will be sent: signature, then the original (sandboxed, no scripts). -->
-      {#if sigHtml || compose.showQuoted}<iframe class="quoted" title="Signature and quoted message" sandbox="allow-same-origin" srcdoc={`<base target="_blank"><style>body{margin:8px;font:13px/1.45 Verdana,Arial,sans-serif;color:#222}img{max-width:100%}</style>${sigHtml ? `<div>${sigHtml}</div>` : ''}${compose.showQuoted ? compose.quotedHtml || `<pre>${compose.quoted.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>` : ''}`} onload={(e) => { const f = e.currentTarget as HTMLIFrameElement; const h = f.contentDocument?.documentElement.scrollHeight; if (h) f.style.height = `${Math.min(h + 4, 520)}px`; }}></iframe>{/if}
-      <div class="actions">
-        <button class="send" disabled={busy === 'send'}>Send</button>
-        {#if aiAvailable}<button type="button" onclick={aiDraft} disabled={!!busy}>✦ {compose.text.trim() ? 'Polish with AI' : 'Draft with AI'}</button>{/if}
-        {#if compose.mode === 'forward'}<label class="chk"><input type="checkbox" bind:checked={compose.attachments}> Include attachments{compose.provider === 'zoho' ? ' (Gmail only)' : ''}</label>{/if}
-        <span class="sp"></span><button type="button" onclick={() => (compose = null)}>Discard</button>
-      </div>
+      <!-- Previews of what goes under the typed text, as sent (sandboxed, no scripts): the signature, then behind the
+           toggle the whole earlier conversation (the original with everything it quotes). -->
+      {#if sigHtml}<iframe class="quoted" title="Signature" sandbox="allow-same-origin" srcdoc={frame(sigHtml)} onload={fit}></iframe>{/if}
+      <button type="button" class="link" onclick={() => compose && (compose.showQuoted = !compose.showQuoted)}>{compose.showQuoted ? 'Hide' : 'Show'} {compose.mode === 'forward' ? 'forwarded message' : 'quoted text (earlier emails)'}</button>
+      {#if compose.showQuoted}<iframe class="quoted" title="Quoted earlier emails" sandbox="allow-same-origin" srcdoc={frame(compose.quotedHtml || `<pre>${compose.quoted.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`)} onload={fit}></iframe>{/if}
     </form>
   {/if}
 
@@ -180,10 +201,14 @@
   .busy{color:#8a95a8}.ok{color:#0f7f74}.err{color:#a5414d;margin:6px 0 0}.err a{color:#a5414d;font-weight:700}.muted{color:#8a95a8}
   .link{border:0;background:none;padding:0;color:#3157de}.all{margin-left:auto;color:#3157de;font-weight:700;text-decoration:none}.x{color:#a5414d}
   .find{margin-top:6px}.find input{width:100%;box-sizing:border-box;border:1px solid #e4e9f2;border-radius:8px;padding:6px 9px;font-size:12px}
-  .compose{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:10px;display:grid;gap:6px;background:#fbfcff}
+  /* The reader panel is window-high and does not scroll: the form scrolls inside it; Send/Attach/Discard sit at its top
+     (as in Zoho) and stay pinned there. */
+  .compose{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:10px;display:grid;gap:6px;background:#fbfcff;max-height:calc(100vh - 290px);overflow:auto}
+  .files{display:flex;flex-wrap:wrap;gap:6px}.file{display:inline-flex;align-items:center;gap:5px;border:1px solid #e4e9f2;border-radius:6px;padding:3px 7px;font-size:12px;background:#fff}.file small{color:#8a95a8}.file .link{font-size:14px;padding:0 2px}
+  .compose .actions{position:sticky;top:0;background:#fbfcff;padding:2px 0 8px;border-bottom:1px solid #eef0f5;z-index:1}
   .compose .row{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center}.compose label{color:#8a95a8;font-weight:700}
   .compose input,.compose textarea,.compose select{border:1px solid #e4e9f2;border-radius:7px;padding:6px 8px;font:inherit;font-size:13px;min-width:0}.compose textarea{resize:vertical}
-  .quoted{display:block;width:100%;height:220px;background:#fff;border:1px solid #eef0f5;border-radius:7px;margin:0}
+  .quoted{display:block;width:100%;height:120px;background:#fff;border:1px solid #eef0f5;border-radius:7px;margin:0}
   .actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.send{background:#3157de;border-color:#3157de;color:#fff}.send:hover{color:#fff}.sp{flex:1}.chk{display:inline-flex;gap:4px;align-items:center;color:#53607a;font-weight:600}
   .panel{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:9px 11px;max-height:260px;overflow:auto}.panel h4{margin:0 0 6px;font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.panel h4 small{font-weight:400;color:#8a95a8}
   .rule{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:6px}.rule input,.rule select{border:1px solid #e4e9f2;border-radius:6px;padding:4px 6px;font-size:12px}

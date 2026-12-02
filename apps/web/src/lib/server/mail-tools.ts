@@ -3,7 +3,7 @@
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from './aados-store';
 import { buildRows, type InboxRow } from './inbox';
 import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, gmailSignatures, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
-import { fetchZohoBody, replyZoho, sendZoho, zohoHeaders, zohoRequest, zohoSignatures } from './zoho';
+import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, replyZoho, sendZoho, uploadZohoAttachment, zohoHeaders, zohoRequest, zohoSignatures, type ZohoUploaded } from './zoho';
 import { addresses, buildMime, quote, quoteHtml, recipients, textToHtml, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
 import { extractContact } from './lead-contacts';
@@ -155,7 +155,7 @@ const MAX_FORWARD_BYTES = 20 * 1024 * 1024;
 /** Send what the owner wrote. Reply/reply-all stay in the original thread; Gmail forwards can carry the attachments. */
 /** `quote: true` (current clients): `text` is only what the owner typed; the server adds the signature and the original
  *  as HTML. Older clients send the plain quoted text inside `text` and get a plain-text message. */
-export async function send(key: string, m: { mode: Mode; to: string; cc: string; bcc: string; subject: string; text: string; attachments: boolean; residential?: boolean; quote?: boolean; signature?: string }) {
+export async function send(key: string, m: { mode: Mode; to: string; cc: string; bcc: string; subject: string; text: string; attachments: boolean; residential?: boolean; quote?: boolean; signature?: string; files?: Attachment[] }) {
   for (const [label, v] of [['To', m.to], ['Cc', m.cc], ['Bcc', m.bcc]] as const) if (v.trim() && !validAddressList(v)) throw new Error(`${label} contains an invalid address.`);
   if (!list(m.to).length && !list(m.cc).length && !list(m.bcc).length) throw new Error('Add at least one recipient.');
   if (!m.subject.trim()) throw new Error('Add a subject.');
@@ -166,7 +166,7 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
     if (!account.canSend) throw new Error(`${account.email}: AadOS may not send from this account yet. Settings → Emails → “Allow changes”.`);
     if (account.provider === 'gmail') {
       const { headers, threadId } = await gmailHeaders(s, account, item.messageId);
-      const files: Attachment[] = [];
+      const files: Attachment[] = [...(m.files || [])];
       if (m.mode === 'forward' && m.attachments) {
         let total = 0;
         for (const a of await listGmailAttachments(s, account, item.messageId)) {
@@ -182,8 +182,18 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
       if (residential && !account.email.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord mailboxes.');
       const cc = list(m.cc);
       if (residential && !cc.some((a) => a.toLowerCase() === RESIDENTIAL_ADDRESS)) cc.push(RESIDENTIAL_ADDRESS);
-      const out = { from: residential ? RESIDENTIAL_ADDRESS : account.email, to: list(m.to), cc, bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined };
-      if (m.mode === 'forward') { await sendZoho(s, account, out); if (m.attachments) note = 'Zoho forwards are sent without the original attachments.'; }
+      // Files the owner picked, and for a forward the original's attachments, are uploaded to Zoho first.
+      const uploaded: ZohoUploaded[] = [];
+      for (const f of m.files || []) uploaded.push(await uploadZohoAttachment(s, account, f.filename, f.data));
+      if (m.mode === 'forward' && m.attachments && item.folderId) {
+        let total = 0;
+        for (const a of await listZohoAttachments(s, account, item.folderId, item.messageId)) {
+          if ((total += a.size) > MAX_FORWARD_BYTES) { note = 'Some attachments were too large to forward.'; break; }
+          uploaded.push(await uploadZohoAttachment(s, account, a.name, await fetchZohoAttachment(s, account, item.folderId, item.messageId, a.id)));
+        }
+      }
+      const out = { from: residential ? RESIDENTIAL_ADDRESS : account.email, to: list(m.to), cc, bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, attachments: uploaded };
+      if (m.mode === 'forward') await sendZoho(s, account, out);
       else await replyZoho(s, account, item.messageId, out);
     }
   });

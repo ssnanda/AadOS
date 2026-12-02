@@ -427,8 +427,21 @@ export async function zohoHeaders(state: AadOSState, account: MailAccount, folde
   return out;
 }
 /** `html` set = sent as HTML (mailFormat "html"); otherwise plain text. */
-type ZohoOutgoing = { from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; text: string; html?: string };
-const zohoBody = (m: ZohoOutgoing) => ({ fromAddress: m.from, toAddress: m.to.join(','), ...(m.cc.length ? { ccAddress: m.cc.join(',') } : {}), ...(m.bcc.length ? { bccAddress: m.bcc.join(',') } : {}), subject: m.subject, content: m.html || m.text, mailFormat: m.html ? 'html' : 'plaintext' });
+type ZohoOutgoing = { from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; text: string; html?: string; attachments?: ZohoUploaded[] };
+export type ZohoUploaded = { storeName: string; attachmentPath: string; attachmentName: string };
+/** Documented "Upload attachment": POST /accounts/{id}/messages/attachments?fileName=… with the raw bytes; the returned
+ *  storeName/attachmentPath/attachmentName go in the send call's `attachments`. */
+export async function uploadZohoAttachment(state: AadOSState, account: MailAccount, name: string, data: Uint8Array): Promise<ZohoUploaded> {
+  const call = async () => fetchRetry(`${mailHost(state.zoho.dataCenter)}/api/accounts/${encodeURIComponent(account.remoteId)}/messages/attachments?fileName=${encodeURIComponent(name)}`,
+    { method: 'POST', headers: { Authorization: `Zoho-oauthtoken ${await accessToken(state, account)}`, Accept: 'application/json', 'Content-Type': 'application/octet-stream' }, body: Buffer.from(data) }, { attempts: 1 });
+  let res = await call();
+  if (res.status === 401 && account.refreshToken) { account.expiresAt = 0; res = await call(); }
+  const r = await jsonResponse(res);
+  const d = Array.isArray(r.data) ? r.data[0] : r.data;
+  if (!d?.storeName || !d?.attachmentPath) throw new Error(`Zoho did not accept the attachment ${name}.`);
+  return { storeName: String(d.storeName), attachmentPath: String(d.attachmentPath), attachmentName: String(d.attachmentName || name) };
+}
+const zohoBody = (m: ZohoOutgoing) => ({ ...(m.attachments?.length ? { attachments: m.attachments } : {}), fromAddress: m.from, toAddress: m.to.join(','), ...(m.cc.length ? { ccAddress: m.cc.join(',') } : {}), ...(m.bcc.length ? { bccAddress: m.bcc.join(',') } : {}), subject: m.subject, content: m.html || m.text, mailFormat: m.html ? 'html' : 'plaintext' });
 /** Documented "Get user signatures": GET /accounts/signature → data[] of { id, name, content (HTML) }. Needs only accounts.READ. */
 export async function zohoSignatures(state: AadOSState, account: MailAccount): Promise<{ id: string; name: string; html: string }[]> {
   const r = await api(state, account, '/accounts/signature');
