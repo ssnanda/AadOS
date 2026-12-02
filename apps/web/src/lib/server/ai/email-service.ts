@@ -3,7 +3,7 @@
 import { readState, updateState, updateStateDetached, database, hasDatabase, type AadOSState } from '../aados-store';
 import { buildRows, type InboxRow } from '../inbox';
 import { fetchGmailBody, fetchGmailAttachment, listGmailAttachments } from '../gmail';
-import { fetchZohoBody, fetchZohoAttachment, listZohoAttachments, zohoInlineIds } from '../zoho';
+import { fetchZohoBody, fetchZohoAttachment, inlineKeys, listZohoAttachments, zohoInlineIds } from '../zoho';
 import { AiError, describeError } from './ajmcp';
 import { aiConfigured, chat, tzOf } from './service';
 import { askPrompt, cleanDraft, draftPrompt, fingerprint, htmlToText, insightPrompt, parseInsight, type Ask, type EmailInput, type Tone } from './email-ai';
@@ -91,7 +91,7 @@ export async function attachments(key: string) {
     if (account.provider === 'gmail') { list = await listGmailAttachments(s, account, item.messageId); return; }
     // Pictures shown inside the email are part of the body, not attachments (as for Gmail).
     const [all, inline] = await Promise.all([listZohoAttachments(s, account, item.folderId || '', item.messageId), zohoInlineIds(s, account, item.folderId || '', item.messageId).catch((e) => { console.warn('[aados] Zoho inline lookup failed:', item.messageId, e instanceof Error ? e.message : e); return new Set<string>(); })]);
-    list = all.filter((a) => !inline.has(a.id) && !inline.has(`name:${a.name.toLowerCase()}`));
+    list = all.filter((a) => !inlineKeys(a).some((k) => inline.has(k)));
   });
   return list;
 }

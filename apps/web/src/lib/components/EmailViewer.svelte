@@ -42,7 +42,7 @@
   });
   // Conversation: the other stored emails of this thread, collapsed to one line each; a line expands in place (its body
   // is fetched with ?prefetch=1, so expanding never marks it read). "Open" shows it in this viewer.
-  type Conv = { key: string; subject: string; summary: string; sender: string; receivedAt: string; unread: boolean; pipelineId: string; messageId: string };
+  type Conv = { key: string; subject: string; summary: string; sender: string; receivedAt: string; unread: boolean; pipelineId: string; messageId: string; folderId?: string };
   let conv = $state<Conv[]>([]);
   let convOpen = $state<Record<string, { html: string; text: string } | 'loading' | string>>({});
   $effect(() => {
@@ -55,7 +55,10 @@
     if (convOpen[c.key]) { const { [c.key]: _, ...rest } = convOpen; convOpen = rest; return; }
     convOpen = { ...convOpen, [c.key]: 'loading' };
     try {
-      const r = await fetch(`/pipelines/${c.pipelineId}/message/${encodeURIComponent(c.messageId)}?prefetch=1`);
+      // Stored emails: the normal reader endpoint; Zoho emails AadOS does not store (e.g. Sent): read through this email's account.
+      const r = c.folderId
+        ? await fetch('/emails/tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'threadBody', key: item.key, folderId: c.folderId, messageId: c.messageId }) })
+        : await fetch(`/pipelines/${c.pipelineId}/message/${encodeURIComponent(c.messageId)}?prefetch=1`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       convOpen = { ...convOpen, [c.key]: await r.json() };
     } catch (e) { convOpen = { ...convOpen, [c.key]: e instanceof Error ? e.message : 'Could not load this email.' }; }
@@ -66,8 +69,17 @@
   function fit(e: Event) {
     const f = e.currentTarget as HTMLIFrameElement, d = f.contentDocument;
     if (!d) return;
-    const set = () => { f.style.height = `${Math.max(80, d.documentElement.offsetHeight + 4)}px`; };
+    // Content height: the larger of the page box and the body's own scroll height (+ its 16px margins), so floats or
+    // overflowing tables are not cut; re-measured whenever the content resizes (pictures, fonts).
+    // Guard: an email whose body is height:100% grows with the frame, so tiny changes are ignored and resizing stops
+    // after 20 adjustments.
+    let left = 20;
+    const set = () => {
+      const h = Math.max(80, d.documentElement.offsetHeight, (d.body?.scrollHeight || 0) + 32) + 4, now = parseFloat(f.style.height) || 0;
+      if (Math.abs(h - now) > 6 && left-- > 0) f.style.height = `${Math.min(h, 30000)}px`;
+    };
     set();
+    if (d.body) new ResizeObserver(set).observe(d.body);
     for (const img of Array.from(d.images)) if (!img.complete) img.addEventListener('load', set, { once: true });
   }
   const attUrl = (a: Att, dl = false) => `/emails/attachment?key=${encodeURIComponent(item.key || '')}&id=${encodeURIComponent(a.id)}&name=${encodeURIComponent(a.name)}${dl ? '&dl=1' : ''}`;
@@ -120,7 +132,7 @@
               <button type="button" class="crow" onclick={() => toggleConv(c)} aria-expanded={!!o}><b class:unread={c.unread}>{c.sender.replace(/\s*<[^>]+>$/, '') || c.sender}</b><span class="csum">{c.summary || c.subject}</span><time>{when(c.receivedAt)}</time></button>
               {#if o === 'loading'}<div class="msg">Loading…</div>
               {:else if typeof o === 'string'}<div class="msg err">{o}</div>
-              {:else if o}<iframe title={`Email from ${c.sender}`} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(o, images)} onload={fit}></iframe>{#if onopen}<button type="button" class="link copen" onclick={() => onopen?.(c)}>Open this email →</button>{/if}{/if}
+              {:else if o}<iframe title={`Email from ${c.sender}`} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(o, images)} onload={fit}></iframe>{#if onopen && c.pipelineId}<button type="button" class="link copen" onclick={() => onopen?.(c)}>Open this email →</button>{/if}{/if}
             </div>
           {/each}
         </section>
@@ -142,6 +154,8 @@
   /* Preview pane next to the list (desktop); full screen on small screens. */
   /* The reader scrolls as one page (reply form, email at full height, attachments, conversation, footer), like Zoho. */
   .viewer{overflow-y:auto}
+  /* In a scrolling column nothing may shrink (the AI tools bar and the header were squashed to a sliver). */
+  .viewer > :global(*){flex-shrink:0}
   .viewer.embedded{position:sticky;top:12px;inset:auto;z-index:1;height:calc(100vh - 110px);border:1px solid #e4e9f2;border-radius:12px}
   @media(max-width:900px){.viewer.embedded{position:fixed;inset:0;top:0;height:auto;border:0;border-radius:0;z-index:41}}
   header{display:flex;gap:10px;align-items:flex-start;padding:14px 18px;border-bottom:1px solid #e4e9f2}.bar{display:flex;gap:5px;flex-wrap:wrap;margin-left:auto}

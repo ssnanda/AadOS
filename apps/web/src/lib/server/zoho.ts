@@ -150,7 +150,7 @@ async function zohoItem(state: AadOSState, account: MailAccount, pipeline: Pipel
   const parsed = parseMessage(pipeline.parser, { subject, sender, summary, body });
   const rawReceived = Number(row.receivedTime || row.receivedDate || Date.now());
   const receivedAt = new Date(Number.isFinite(rawReceived) ? rawReceived : Date.now()).toISOString();
-  return { id: `${pipeline.id}:${messageId}`, pipelineId: pipeline.id, messageId, subject, sender, to: zohoTo(row) || undefined, receivedAt, summary, kind: parsed.kind, stage: 'new', unread: String(row.status) === '0', folderId, facts: parsed.facts };
+  return { id: `${pipeline.id}:${messageId}`, pipelineId: pipeline.id, messageId, subject, sender, to: zohoTo(row) || undefined, receivedAt, summary, kind: parsed.kind, stage: 'new', unread: String(row.status) === '0', folderId, facts: parsed.facts, ...(row.threadId ? { threadId: String(row.threadId) } : {}) };
 }
 
 /** Fetch one page of a folder (cursor = page number, newest first) and store unknown messages. */
@@ -300,11 +300,9 @@ export async function fetchZohoBody(state: AadOSState, account: MailAccount, pip
   let last: unknown = new Error('Message not found');
   for (const folderId of folders) {
     try {
-      const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(item.messageId)}/content`);
-      const raw = String(content.data?.content ?? content.data?.htmlContent ?? '');
+      const body = await zohoContent(state, account, folderId, item.messageId, opts);
       item.folderId = folderId;
-      if (!/<[a-z][\s\S]*>/i.test(raw)) return { html: '', text: raw };
-      return { html: opts.inlineImages === false ? raw : await embedZohoInline(state, account, folderId, item.messageId, raw), text: '' };
+      return body;
     } catch (cause) { last = cause; }
   }
   throw last;
@@ -364,7 +362,37 @@ async function embedZohoInline(state: AadOSState, account: MailAccount, folderId
 export async function zohoInlineIds(state: AadOSState, account: MailAccount, folderId: string, messageId: string): Promise<Set<string>> {
   const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`);
   const html = String(content.data?.content ?? content.data?.htmlContent ?? '');
-  return new Set((await inlineMatches(state, account, folderId, messageId, html)).flatMap((m) => [m.part.id, `name:${m.part.name.toLowerCase()}`]));
+  return new Set((await inlineMatches(state, account, folderId, messageId, html)).flatMap((m) => inlineKeys(m.part)));
+}
+/** Keys an attachment is recognised by as an inline picture: its id, its name without extensions ("x.png.png" → "x"),
+ *  and its exact size (the inline and plain listings can differ in id and in how the name is spelled). */
+export function inlineKeys(a: { id: string; name: string; size: number }): string[] {
+  return [a.id, `name:${a.name.toLowerCase().replace(/(\.[a-z0-9]{1,5})+$/i, '')}`, ...(a.size > 0 ? [`size:${a.size}`] : [])];
+}
+
+/** One message's body by folder + id (documented …/content), inline pictures embedded unless `inlineImages: false`. */
+export async function zohoContent(state: AadOSState, account: MailAccount, folderId: string, messageId: string, opts: { inlineImages?: boolean } = {}): Promise<{ html: string; text: string }> {
+  const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`);
+  const raw = String(content.data?.content ?? content.data?.htmlContent ?? '');
+  if (!/<[a-z][\s\S]*>/i.test(raw)) return { html: '', text: raw };
+  return { html: opts.inlineImages === false ? raw : await embedZohoInline(state, account, folderId, messageId, raw), text: '' };
+}
+
+export type ZohoThreadRow = { messageId: string; folderId: string; sender: string; subject: string; summary: string; receivedAt: string; unread: boolean };
+/** The whole conversation from Zoho, Sent and Archive included (documented list call GET /messages/view?threadId=…).
+ *  The thread id comes from the stored item, else from the message's documented …/details. Rows whose threadId differs
+ *  are dropped, so a server that ignored the filter can never list the whole mailbox as one conversation. */
+export async function zohoThread(state: AadOSState, account: MailAccount, folderId: string, messageId: string, threadId = ''): Promise<ZohoThreadRow[]> {
+  const base = `/accounts/${encodeURIComponent(account.remoteId)}`;
+  if (!threadId && folderId) threadId = String((await api(state, account, `${base}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/details`)).data?.threadId || '');
+  if (!threadId) return [];
+  const q = `threadId=${encodeURIComponent(threadId)}&includesent=true&includearchive=true&limit=100`;
+  const r = await api(state, account, `${base}/messages/view?${q}`).catch(() => api(state, account, `${base}/messages/view?${q}&folderId=${encodeURIComponent(folderId)}`));
+  const rows: Record<string, unknown>[] = Array.isArray(r.data) ? r.data : [];
+  return rows.filter((m) => String(m.threadId || '') === threadId || String(m.messageId || '') === threadId).map((m) => ({
+    messageId: String(m.messageId || ''), folderId: String(m.folderId || ''), sender: String(m.sender || m.fromAddress || ''), subject: String(m.subject || ''), summary: String(m.summary || ''),
+    receivedAt: new Date(Number(m.receivedTime || m.sentDateInGMT || 0)).toISOString(), unread: String(m.status) === '0'
+  })).filter((m) => m.messageId && m.folderId);
 }
 
 /** Read-only (documented): GET .../messages/{messageId}/attachmentinfo -> data.attachments[{attachmentId, attachmentName, attachmentSize}]. */

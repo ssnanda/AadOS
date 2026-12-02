@@ -3,7 +3,7 @@
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from './aados-store';
 import { buildRows, type InboxRow } from './inbox';
 import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, gmailSignatures, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
-import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, replyZoho, sendZoho, uploadZohoAttachment, zohoHeaders, zohoRequest, zohoSignatures, type ZohoUploaded } from './zoho';
+import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, zohoContent, zohoThread, replyZoho, sendZoho, uploadZohoAttachment, zohoHeaders, zohoRequest, zohoSignatures, type ZohoUploaded } from './zoho';
 import { addresses, buildMime, quote, quoteHtml, recipients, textToHtml, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
 import { extractContact } from './lead-contacts';
@@ -202,16 +202,42 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
 
 /** The other stored emails of this one's conversation (same account and provider thread id), newest first. Only mail
  *  in folders AadOS syncs is known; nothing is fetched from the provider. */
-export async function thread(key: string) {
+// Zoho: the conversation is read from Zoho itself (Sent and Archive included), because AadOS stores only the folders it
+// syncs; rows AadOS also stores keep their key (opened through the normal reader), the rest carry `folderId` and their
+// body comes from threadBody(). Gmail: stored rows with the same threadId.
+export type ThreadRow = { key: string; subject: string; summary: string; sender: string; receivedAt: string; unread: boolean; pipelineId: string; messageId: string; folderId?: string };
+export async function thread(key: string): Promise<{ rows: ThreadRow[] }> {
   const s = await readState();
   const rows = rowsOf(s);
   const me = rows.find((r) => r.key === key);
-  if (!me?.threadId) return { rows: [] };
-  const seen = new Set([me.messageId]);
-  const out = rows.filter((r) => r.accountId === me.accountId && r.threadId === me.threadId && !seen.has(r.messageId) && seen.add(r.messageId))
-    .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100)
-    .map((r) => ({ key: r.key, subject: r.subject, summary: r.summary, sender: r.sender, receivedAt: r.receivedAt, unread: r.unread, pipelineId: r.pipelineId, messageId: r.messageId, accountEmail: r.accountEmail, provider: r.provider }));
-  return { rows: out };
+  if (!me) return { rows: [] };
+  const stored = rows.filter((r) => r.accountId === me.accountId);
+  const toRow = (r: InboxRow): ThreadRow => ({ key: r.key, subject: r.subject, summary: r.summary, sender: r.sender, receivedAt: r.receivedAt, unread: r.unread, pipelineId: r.pipelineId, messageId: r.messageId });
+  let out: ThreadRow[] = [];
+  if (me.provider === 'zoho') {
+    await updateStateDetached(async (st) => {
+      const { item, account } = locate(st, key);
+      const live = await zohoThread(st, account, item.folderId || me.folders[0] || '', item.messageId, item.threadId || '');
+      out = live.filter((m) => m.messageId !== me.messageId).map((m) => {
+        const known = stored.find((r) => r.messageId === m.messageId);
+        return known ? toRow(known) : { key: `zoho:${m.folderId}:${m.messageId}`, subject: m.subject, summary: m.summary, sender: m.sender, receivedAt: m.receivedAt, unread: m.unread, pipelineId: '', messageId: m.messageId, folderId: m.folderId };
+      });
+    }).catch((e) => console.warn('[aados] Zoho thread failed:', me.messageId, e instanceof Error ? e.message : e));
+  }
+  if (!out.length && me.threadId) out = stored.filter((r) => r.threadId === me.threadId && r.messageId !== me.messageId).map(toRow);
+  const seen = new Set<string>();
+  return { rows: out.filter((r) => !seen.has(r.messageId) && seen.add(r.messageId)).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100) };
+}
+/** Body of a conversation email AadOS does not store (Zoho), read through the account of the email being viewed. */
+export async function threadBody(key: string, folderId: string, messageId: string): Promise<{ html: string; text: string }> {
+  if (!/^\d{1,20}$/.test(folderId) || !/^\d{1,20}$/.test(messageId)) throw new Error('Unknown email.');
+  let out = { html: '', text: '' };
+  await updateStateDetached(async (st) => {
+    const { account } = locate(st, key);
+    if (account.provider !== 'zoho') throw new Error('Unknown email.');
+    out = await zohoContent(st, account, folderId, messageId);
+  });
+  return out;
 }
 
 const normSubject = (s: string) => s.toLowerCase().replace(/^\s*((re|fwd?|fw|aw|wg)\s*:\s*)+/i, '').replace(/\s+/g, ' ').trim();
