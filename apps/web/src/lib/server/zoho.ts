@@ -317,41 +317,53 @@ export async function fetchZohoBody(state: AadOSState, account: MailAccount, pip
 const IMAGE_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml' };
 const imageMime = (name: string) => IMAGE_EXT[(name.split('.').pop() || '').toLowerCase()] || '';
 const MAX_INLINE_BYTES = 8 * 1024 * 1024;
-async function embedZohoInline(state: AadOSState, account: MailAccount, folderId: string, messageId: string, html: string): Promise<string> {
-  const srcs = [...new Set([...html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]))]
-    .filter((src) => /^cid:/i.test(src) || (!/^(https?:|data:)/i.test(src) && !src.startsWith('//')) || /ImageDisplay|\/zm\/|mail\.zoho\.|zohomail/i.test(src)).slice(0, 40);
-  if (!srcs.length) return html;
-  type Part = { id: string; name: string; cid: string; size: number };
-  let parts: Part[] = [];
+type InlinePart = { id: string; name: string; cid: string; size: number };
+/** Shape of an image address for logs: scheme/host/path start only (no query, which can carry tokens). */
+const srcShape = (src: string) => src.replace(/[?#].*$/, '').slice(0, 80);
+/** Which image attachment each not-loadable <img> in the content HTML shows (see the comment above). */
+async function inlineMatches(state: AadOSState, account: MailAccount, folderId: string, messageId: string, html: string): Promise<{ src: string; part: InlinePart }[]> {
+  const all = [...new Set([...html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]))];
+  const srcs = all.filter((src) => /^cid:/i.test(src) || (!/^(https?:|data:)/i.test(src) && !src.startsWith('//')) || /ImageDisplay|\/zm\/|mail\.zoho\.|zohomail|zohocdn|zmdownload/i.test(src)).slice(0, 40);
+  if (!srcs.length) return [];
+  let parts: InlinePart[] = [];
   try {
     const base = `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo`;
     const r = await api(state, account, `${base}?includeInline=true`).catch(() => api(state, account, base));
     const list = [...(Array.isArray(r.data?.inline) ? r.data.inline : []), ...(Array.isArray(r.data?.attachments) ? r.data.attachments : [])] as Record<string, unknown>[];
     parts = list.map((a) => ({ id: String(a.attachmentId || ''), name: String(a.attachmentName || ''), cid: String(a.cid || a.contentId || '').replace(/^<|>$/g, ''), size: Number(a.attachmentSize) || 0 }))
-      .filter((p, i, all) => p.id && imageMime(p.name) && p.size <= MAX_INLINE_BYTES && all.findIndex((x) => x.id === p.id) === i);
-  } catch { return html; }
-  if (!parts.length) return html;
+      .filter((p, i, arr) => p.id && imageMime(p.name) && p.size <= MAX_INLINE_BYTES && arr.findIndex((x) => x.id === p.id) === i);
+  } catch (cause) { console.warn('[aados] Zoho inline images: attachment list failed:', messageId, cause instanceof Error ? cause.message : cause); return []; }
+  if (!parts.length) { console.warn('[aados] Zoho inline images: no image attachments for', messageId, '| srcs:', srcs.map(srcShape).join(' , ')); return []; }
   const used = new Set<string>();
   const decode = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
-  const pick = (src: string): Part | undefined => {
-    const s = decode(src).toLowerCase(), cid = s.replace(/^cid:/, '');
-    const free = parts.filter((p) => !used.has(p.id));
-    return free.find((p) => p.cid && p.cid.toLowerCase() === cid)
-      || free.find((p) => s.includes(p.name.toLowerCase()) || (p.name.includes('.') && s.includes(p.name.toLowerCase().replace(/\.[^.]+$/, ''))))
-      || free[0];
-  };
-  let out = html;
+  const out: { src: string; part: InlinePart }[] = [];
   for (const src of srcs) {
-    const p = pick(src);
-    if (!p) break;
-    used.add(p.id);
-    try {
-      const bytes = await fetchZohoAttachment(state, account, folderId, messageId, p.id);
-      const uri = `data:${imageMime(p.name)};base64,${Buffer.from(bytes).toString('base64')}`;
-      out = out.split(src).join(uri);
-    } catch (cause) { console.warn('[aados] Zoho inline image not embedded:', messageId, p.name, cause instanceof Error ? cause.message : cause); }
+    const low = decode(src).toLowerCase(), cid = low.replace(/^cid:/, '');
+    const free = parts.filter((p) => !used.has(p.id));
+    const part = free.find((p) => p.cid && p.cid.toLowerCase() === cid)
+      || free.find((p) => low.includes(p.name.toLowerCase()) || (p.name.includes('.') && low.includes(p.name.toLowerCase().replace(/\.[^.]+$/, ''))))
+      || free[0];
+    if (!part) break;
+    used.add(part.id);
+    out.push({ src, part });
   }
   return out;
+}
+async function embedZohoInline(state: AadOSState, account: MailAccount, folderId: string, messageId: string, html: string): Promise<string> {
+  let out = html;
+  for (const { src, part } of await inlineMatches(state, account, folderId, messageId, html)) {
+    try {
+      const bytes = await fetchZohoAttachment(state, account, folderId, messageId, part.id);
+      out = out.split(src).join(`data:${imageMime(part.name)};base64,${Buffer.from(bytes).toString('base64')}`);
+    } catch (cause) { console.warn('[aados] Zoho inline image not embedded:', messageId, part.name, cause instanceof Error ? cause.message : cause); }
+  }
+  return out;
+}
+/** Attachment IDs the email shows inline (pictures in the body), so attachment lists can leave them out, as Gmail does. */
+export async function zohoInlineIds(state: AadOSState, account: MailAccount, folderId: string, messageId: string): Promise<Set<string>> {
+  const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`);
+  const html = String(content.data?.content ?? content.data?.htmlContent ?? '');
+  return new Set((await inlineMatches(state, account, folderId, messageId, html)).map((m) => m.part.id));
 }
 
 /** Read-only (documented): GET .../messages/{messageId}/attachmentinfo -> data.attachments[{attachmentId, attachmentName, attachmentSize}]. */

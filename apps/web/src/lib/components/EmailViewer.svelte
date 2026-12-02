@@ -107,8 +107,9 @@
   .content{flex:1;display:flex;min-height:0}.body{flex:1;display:flex;flex-direction:column;min-width:0}
   @media(max-width:900px){.content{flex-direction:column}.content :global(.related){width:auto;max-height:45%;border-left:0;border-top:1px solid #e4e9f2}}
   iframe{flex:1;border:0;width:100%;background:#fff}
-  /* Do not let an empty/short message body push its attachments to the bottom of the screen. */
-  .body>iframe.withAttachments{flex:0 0 clamp(150px,28vh,300px);height:clamp(150px,28vh,300px)}
+  /* With attachments the body gets up to 60% of the window (shrinking first when space is short), so pictures in the
+     email are not cut to a small box, while the attachment list stays right under it instead of at the bottom. */
+  .body>iframe.withAttachments{flex:0 1 60vh;min-height:150px}
   .atts{border-top:1px solid #e4e9f2;padding:8px 18px 10px;max-height:40%;overflow:auto}.atts h4{margin:0 0 6px;font-size:12px;color:#29344c}
   .atts ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}.att{display:flex;align-items:center;gap:6px;background:#f3f5f9;border-radius:8px;padding:4px 8px 4px 4px;max-width:100%}
   .att .open{display:flex;align-items:center;gap:8px;border:0;background:none;padding:0;min-width:0;text-align:left}.ico{flex:none;width:38px;height:38px;border-radius:6px;display:grid;place-items:center;font-size:9px;font-weight:800;color:#fff;background:#8792a6}.ico.pdf{background:#de7b5e}.ico.image{background:#5b8def}
