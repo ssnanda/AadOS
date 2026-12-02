@@ -8,13 +8,13 @@
   let { task, sections, timeZone, timer, now, aiAvailable = false, onchange, onremove, onclose, ontimer, onopen, parent, onback }: {
     task: Task; sections: { gid: string; name: string }[]; timeZone: string; timer?: Timer; now: number; aiAvailable?: boolean;
     /** Open a subtask in this panel. */ onopen?: (t: Task) => void;
-    /** Name of the task this subtask was opened from; shows a Back link. */ parent?: string; onback?: () => void;
+    /** Name of the task this subtask was opened from (Back returns to it; without one Back returns to the list). */ parent?: string; onback?: () => void;
     onchange: (t: Task) => void; onremove: (gid: string) => void; onclose: () => void; ontimer: (gid: string, timer: Timer | null) => void;
   } = $props();
 
   let name = $state(''), notes = $state(''), day = $state(''), time = $state('');
   type Sub = { gid: string; name: string; completed: boolean; dueOn?: string | null; dueAt?: string | null; assignee?: string };
-  let detail = $state<{ subtasks: Sub[]; comments: { gid: string; text: string; at: string; by: string }[]; attachments: { gid: string; name: string; url: string }[] } | null>(null);
+  let detail = $state<{ subtasks: Sub[]; comments: { gid: string; text: string; html?: string; at: string; by: string }[]; attachments: { gid: string; name: string; url: string }[] } | null>(null);
   let newSub = $state(''), newComment = $state(''), error = $state(''), editingRepeat = $state(false), help = $state(''), helping = $state(false), timerNote = $state('');
   $effect(() => {
     const t = task;
@@ -73,7 +73,7 @@
 </script>
 
 <aside class="detail" aria-label="Task">
-  {#if parent && onback}<button class="link back" onclick={onback}>← {parent}</button>{/if}
+  {#if onback}<button class="link back" onclick={onback} title="Esc">← {parent ? `Back to ${parent}` : 'Back to tasks'}</button>{/if}
   <header><input class="name" bind:value={name} onblur={() => name.trim() && name !== task.name && save({ name })} aria-label="Task name"><button class="x" onclick={onclose} aria-label="Close">✕</button></header>
   {#if error}<p class="err">{error}</p>{/if}
   <div class="grid">
@@ -108,7 +108,7 @@
   <form class="row" onsubmit={(e) => { e.preventDefault(); addSub(); }}><input bind:value={newSub} placeholder="Add subtask"><button>Add</button></form>
   {#if detail?.attachments.length}<h4>Attachments</h4><ul class="atts">{#each detail.attachments as a (a.gid)}<li><a href={a.url} target="_blank" rel="noopener noreferrer">📎 {a.name}</a></li>{/each}</ul>{/if}
   <h4>Comments</h4>
-  {#if detail}<ul class="comments">{#each detail.comments as c (c.gid)}<li><small>{c.by} · {when(c.at)}</small><p>{c.text}</p></li>{:else}<li class="muted">No comments.</li>{/each}</ul>{/if}
+  {#if detail}<ul class="comments">{#each detail.comments as c (c.gid)}<li><small>{c.by} · {when(c.at)}</small>{#if c.html}<!-- Whitelisted on the server (safeRichText): tables, lists, bold, links. --><div class="rich">{@html c.html}</div>{:else}<p>{c.text}</p>{/if}</li>{:else}<li class="muted">No comments.</li>{/each}</ul>{/if}
   <form class="row" onsubmit={(e) => { e.preventDefault(); addComment(); }}><input bind:value={newComment} placeholder="Add a comment"><button>Post</button></form>
   <footer>{#if task.permalink}<a href={task.permalink} target="_blank" rel="noopener noreferrer">Open in Asana ↗</a>{/if}<span class="sp"></span><button class="danger" onclick={remove}>Delete task</button></footer>
 </aside>
@@ -116,11 +116,14 @@
 <style>
   .detail{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 40px);overflow:auto;background:#fff;border:1px solid #e4e9f2;border-radius:12px;padding:14px;display:grid;gap:9px;font-size:13px}
   header{display:flex;gap:8px}.name{flex:1;font-size:17px;font-weight:800;border:1px solid transparent;border-radius:7px;padding:4px 6px}.name:hover,.name:focus{border-color:#d9dfeb}
-  .back{justify-self:start;font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .back{justify-self:start;font-size:13px;font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .x{border:0;background:none;font-size:15px;cursor:pointer;color:#8a95a8}
   .grid{display:grid;grid-template-columns:70px 1fr;gap:7px 10px;align-items:center}.grid>span{color:#8a95a8;font-size:11px;font-weight:800;text-transform:uppercase}
   .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.rel{position:relative}.pop{position:absolute;top:34px;left:0;z-index:20}
-  input,select,textarea{border:1px solid #d9dfeb;border-radius:7px;padding:5px 7px;font:inherit;font-size:13px;min-width:0}textarea{width:100%;box-sizing:border-box;resize:vertical}form.row input{flex:1}
+  input,select,textarea{border:1px solid #d9dfeb;border-radius:7px;padding:5px 7px;font:inherit;font-size:13px;min-width:0}textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:3.2em;flex:none}
+  /* The description grows with its text and never collapses (in the old fixed-height panel it shrank to one thin line, so a
+     description like "ADD HOURS IN COMMENTS" looked empty). */
+  #notes{min-height:7em;field-sizing:content;max-height:60vh}form.row input{flex:1}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-size:12px;font-weight:700;color:#43516c;cursor:pointer}button:hover{border-color:#8da2f0;color:#3157de}
   .chip{background:#eef3ff;border-color:#cfdcff;color:#3157de}.done{background:#2a9d5c;border-color:#2a9d5c;color:#fff}.danger{color:#b53c50}.ai{background:#f3edff;border-color:#d9c9ff;color:#6a3fd6}
   .link{border:0;background:none;color:#3157de;padding:0}.clock{font-variant-numeric:tabular-nums;color:#3157de}
@@ -132,6 +135,7 @@
   .movepop{position:absolute;right:0;top:32px;z-index:30;width:280px;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:10px;display:grid;gap:5px}.movepop input{width:100%;box-sizing:border-box}
   .hit{border:0;text-align:left;font-weight:500;padding:6px 7px;border-radius:7px}.hit:hover{background:#eef3ff}.doneTxt{text-decoration:line-through;color:#8a95a8}
   .comments li{background:#f7f8fb;border-radius:8px;padding:6px 8px}.comments small{color:#8a95a8}.comments p{margin:2px 0 0;white-space:pre-wrap}
+  .rich{margin:2px 0 0;white-space:pre-wrap;overflow-x:auto}.rich :global(table){border-collapse:collapse;margin:6px 0;white-space:normal;background:#fff}.rich :global(td),.rich :global(th){border:1px solid #d9dfeb;padding:3px 8px;text-align:left;vertical-align:top}.rich :global(tr:first-child td){font-weight:700;background:#f2f4f9}.rich :global(ul),.rich :global(ol){padding-left:20px;margin:4px 0;white-space:normal}.rich :global(a){color:#3157de}
   .help{white-space:pre-wrap;font:12px/1.5 system-ui,sans-serif;background:#faf7ff;border:1px solid #ece3ff;border-radius:8px;padding:8px;margin:0}
   .err{color:#a5414d;margin:0}.muted{color:#8a95a8}footer{display:flex;align-items:center;gap:8px;border-top:1px solid #eef0f5;padding-top:8px}footer a{color:#3157de;font-weight:700;text-decoration:none}.sp{flex:1}
 </style>

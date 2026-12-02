@@ -122,8 +122,23 @@ export async function searchTasks(c: Conn, query: string) {
   const r = await call(c.token, 'GET', `/workspaces/${c.workspace}/typeahead`, { query: { resource_type: 'task', query, count: '15', opt_fields: 'name,completed' } });
   return ((r.data || []) as any[]).filter((x) => !x.completed).map((x) => ({ gid: String(x.gid), name: String(x.name) }));
 }
+// Asana rich text (html_text) is XML with a small tag set; keep only these tags, no attributes except a safe link href.
+// Text between tags is already entity-escaped by Asana, and anything not on the list is dropped (its text stays).
+const RICH_TAGS = new Set(['body', 'strong', 'b', 'em', 'i', 'u', 's', 'code', 'pre', 'blockquote', 'ol', 'ul', 'li', 'h1', 'h2', 'h3', 'hr', 'br', 'p', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'a']);
+export function safeRichText(xml: string): string {
+  return xml.replace(/<(\/?)([a-zA-Z0-9]+)([^>]*)>/g, (_, close: string, raw: string, attrs: string) => {
+    const tag = raw.toLowerCase();
+    if (!RICH_TAGS.has(tag) || tag === 'body') return '';
+    if (close) return tag === 'hr' || tag === 'br' ? '' : `</${tag}>`;
+    if (tag === 'a') {
+      const href = /\shref\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] || '';
+      return /^(https?:|mailto:)/i.test(href) ? `<a href="${href.replace(/[<>"']/g, '')}" target="_blank" rel="noopener noreferrer">` : '<a>';
+    }
+    return `<${tag}>`;
+  }).replace(/<(?![a-z/])/gi, '&lt;');
+}
 export async function comments(c: Conn, gid: string) {
-  return (await all(c.token, `/tasks/${gid}/stories`, { opt_fields: 'type,text,created_at,created_by.name' })).filter((x) => x.type === 'comment').map((x) => ({ gid: String(x.gid), text: String(x.text || ''), at: String(x.created_at), by: String(x.created_by?.name || '') }));
+  return (await all(c.token, `/tasks/${gid}/stories`, { opt_fields: 'type,text,html_text,created_at,created_by.name' })).filter((x) => x.type === 'comment').map((x) => ({ gid: String(x.gid), text: String(x.text || ''), html: x.html_text ? safeRichText(String(x.html_text)) : '', at: String(x.created_at), by: String(x.created_by?.name || '') }));
 }
 export async function addComment(c: Conn, gid: string, text: string) { await call(c.token, 'POST', `/tasks/${gid}/stories`, { body: { text } }); }
 export async function attachments(c: Conn, gid: string) { return (await all(c.token, '/attachments', { parent: gid, opt_fields: 'name,download_url,permanent_url' })).map((x) => ({ gid: String(x.gid), name: String(x.name), url: String(x.permanent_url || x.download_url || '') })); }

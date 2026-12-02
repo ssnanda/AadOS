@@ -70,8 +70,12 @@
   // shown (parent, grandparent …) so Back returns to them.
   let opened = $state<Record<string, Task>>({}), trail = $state<Task[]>([]);
   const detail = $derived(tasks.find((t) => t.gid === detailGid) ?? opened[detailGid]);
+  const openTask = (gid: string) => { listScroll = window.scrollY; trail = []; detailGid = gid; };
   const openSub = (t: Task) => { if (detail) trail = [...trail, detail]; opened = { ...opened, [t.gid]: t }; detailGid = t.gid; };
-  const closeDetail = () => { detailGid = ''; trail = []; };
+  // The task opens full page; the list scroll position comes back when it closes.
+  let listScroll = 0;
+  $effect(() => { if (detailGid) untrack(() => window.scrollTo({ top: 0 })); });
+  const closeDetail = () => { detailGid = ''; trail = []; requestAnimationFrame(() => window.scrollTo({ top: listScroll })); };
   const back = () => { const p = trail.at(-1); if (!p) return closeDetail(); trail = trail.slice(0, -1); if (!tasks.some((t) => t.gid === p.gid)) opened = { ...opened, [p.gid]: p }; detailGid = p.gid; };
   const hhmm = (t: Task) => t.dueAt ? new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t.dueAt)) : '';
   const clock = (iso: string) => { const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000)); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
@@ -169,7 +173,12 @@
 </script>
 
 <svelte:head><title>Asana · AadOS</title></svelte:head>
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && detail && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) closeDetail(); }} />
+<svelte:window onkeydown={(e) => {
+  if (e.key !== 'Escape' || !detail || creating) return;
+  const el = e.target;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) { el.blur(); return; }
+  back();
+}} />
 <AppShell title="Asana">
 <main>
   {#if !data.connected}
@@ -180,6 +189,8 @@
       {#if notice}<p class="err">{notice}</p>{/if}
     </section>
   {:else}
+  <!-- The list stays mounted (hidden) while a task is open, so filters, selection and scroll come back on Back/Esc. -->
+  <div class="listpage" hidden={Boolean(detail)}>
   <div class="topline"><label class="chk"><input type="checkbox" bind:checked={dueOnly} onchange={() => asanaApi('prefs', { dashboardDueOnly: dueOnly }).catch(fail)}> Dashboard due tasks only</label><label class="chk" title="New and recurring tasks move from Incoming to To do automatically"><input type="checkbox" bind:checked={autoAck} onchange={() => asanaApi('prefs', { autoAck }).then(() => { if (autoAck) void invalidateAll(); }).catch(fail)}> Auto-acknowledge</label><span class="sp"></span><small class="muted">{data.workspace}{data.user ? ` · ${data.user}` : ''}</small><button class="ghost" onclick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button><button class="ghost" onclick={disconnect}>Disconnect</button></div>
   <header class="head">
     <h1>Asana — {VIEWS.find(([v]) => v === view)?.[1]}</h1>
@@ -213,7 +224,7 @@
             <span class="badge {b.tone}">{b.text}</span>
             <span class="relw">{#if dueDay(t, tz)}<button class="timebtn" class:has={Boolean(t.dueAt)} onclick={() => (timePick = timePick?.gid === t.gid ? null : { gid: t.gid, value: hhmm(t) || '09:00' })}>◷ {t.dueAt ? 'Edit time' : 'Add time'}</button>{/if}
               {#if timePick?.gid === t.gid}<span class="pop timepop"><input type="time" bind:value={timePick.value}><button onclick={() => { const v = timePick?.value || ''; timePick = null; setDue([t], dueDay(t, tz), v); }}>Set</button>{#if t.dueAt}<button onclick={() => { timePick = null; setDue([t], dueDay(t, tz), ''); }}>Remove</button>{/if}<button onclick={() => (timePick = null)}>✕</button></span>{/if}</span>
-            <button class="tname" onclick={() => (detailGid = t.gid)}><strong>{t.name}</strong>{#if t.projects[0]}<small>{t.projects.map((p) => p.name).join(', ')}</small>{/if}</button>
+            <button class="tname" onclick={() => (openTask(t.gid))}><strong>{t.name}</strong>{#if t.projects[0]}<small>{t.projects.map((p) => p.name).join(', ')}</small>{/if}</button>
             {#if st}<span class="stage {st}">{stageTitle(st).toUpperCase()}</span>{/if}
             {#if nx}<button class="next {st}" onclick={() => toStage([t], nx.to)}>{st === 'incoming' ? '👍' : st === 'todo' ? '▶' : '✓'} {nx.label}</button>{/if}
             {#if timers[t.gid]}<button class="tick" onclick={() => timerToggle(t)} title="Stop and log the time">⏸ {clock(timers[t.gid].startedAt)}</button>{/if}
@@ -230,7 +241,7 @@
         <header><strong>{s.name}</strong><i>{col.length}</i><button class="chev" onclick={() => (collapsed = shut ? collapsed.filter((x) => x !== s.gid) : [...collapsed, s.gid])} aria-label={shut ? 'Expand' : 'Collapse'}>{shut ? '›' : '‹'}</button></header>
         {#if !shut}{#each col as t (t.gid)}{@const ds = dueShort(t, today, tz)}
           <article class="card" class:active={detailGid === t.gid} draggable="true" ondragstart={() => (dragGid = t.gid)} role="listitem">
-            <div class="ctop"><input type="checkbox" checked={selected.includes(t.gid)} onchange={(e) => toggle(t.gid, e.currentTarget.checked)} aria-label="Select"><button class="circle" onclick={() => complete([t.gid])} aria-label="Complete">✓</button><button class="tname" onclick={() => (detailGid = t.gid)}>{t.name}</button></div>
+            <div class="ctop"><input type="checkbox" checked={selected.includes(t.gid)} onchange={(e) => toggle(t.gid, e.currentTarget.checked)} aria-label="Select"><button class="circle" onclick={() => complete([t.gid])} aria-label="Complete">✓</button><button class="tname" onclick={() => (openTask(t.gid))}>{t.name}</button></div>
             {#if t.projects[0]}<span class="ptag">{t.projects[0].name}</span>{/if}
             <div class="cfoot"><span class="due {ds.tone}">{ds.text}</span>{#if isRecurring(t.recurrence)}<span class="muted" title={recurrenceSummary(t.recurrence)}>⟳</span>{/if}<span class="sp"></span>
               {#if st === 'incoming'}<button class="next incoming" onclick={() => toStage([t], 'todo')}>👍 Acknowledge</button>
@@ -244,7 +255,7 @@
       {#each calDays as d (d)}{@const list = tasks.filter((t) => dueDay(t, tz) === d).sort(byDue)}
         <div class="cell" class:other={!d.startsWith(month)} class:today={d === today} role="list" ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); const t = tasks.find((x) => x.gid === dragGid); if (t) setDue([t], d); dragGid = ''; }}>
           <span class="dn">{Number(d.slice(8))}</span>
-          {#each list as t (t.gid)}<button class="ctask" class:over={d < today} draggable="true" ondragstart={() => (dragGid = t.gid)} onclick={() => (detailGid = t.gid)} title={t.name}>{t.dueAt ? `${new Date(t.dueAt).toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' })} ` : ''}{t.name}</button>{/each}
+          {#each list as t (t.gid)}<button class="ctask" class:over={d < today} draggable="true" ondragstart={() => (dragGid = t.gid)} onclick={() => (openTask(t.gid))} title={t.name}>{t.dueAt ? `${new Date(t.dueAt).toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' })} ` : ''}{t.name}</button>{/each}
         </div>{/each}</div>
   {:else if view === 'people'}
     {#if peopleBusy}<p class="muted">Loading people and their tasks…</p>{:else if people}
@@ -262,7 +273,7 @@
     <ul class="rows">{#each tasks.filter((t) => isRecurring(t.recurrence)).sort((a, b) => a.name.localeCompare(b.name)) as t (t.gid)}{@const ds = dueShort(t, today, tz)}
       <li class="trow rec">
         <button class="circle" onclick={() => complete([t.gid])} aria-label="Complete">✓</button>
-        <button class="tname" onclick={() => (detailGid = t.gid)}><strong>{t.name}</strong>{#if t.projects[0]}<small>{t.projects[0].name}</small>{/if}</button>
+        <button class="tname" onclick={() => (openTask(t.gid))}><strong>{t.name}</strong>{#if t.projects[0]}<small>{t.projects[0].name}</small>{/if}</button>
         <span class="due {ds.tone}">Next: {ds.text || '—'}</span>
         <span class="relw"><button class="rep" onclick={() => (repeatEdit = repeatEdit === t.gid ? '' : t.gid)}>⟳ {recurrenceSummary(t.recurrence)} ✎</button>
           {#if repeatEdit === t.gid}<div class="pop"><RecurrenceEditor value={t.recurrence} oncancel={() => (repeatEdit = '')} onsave={(r) => saveRepeat(t, r)} /></div>{/if}</span>
@@ -270,9 +281,9 @@
   {/if}
   </div>
   </div>
-  <!-- The task opens as a wide slide-over on top of the page, so the list, board and calendar keep their full width. -->
-  {#if detail}<div class="drawer" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeDetail(); }}>
-    <TaskDetail task={detail} parent={trail.at(-1)?.name} onback={back} onopen={openSub} {sections} timeZone={tz} timer={timers[detail.gid]} {now} aiAvailable={data.aiAvailable} onchange={replace} onremove={(g) => { tasks = tasks.filter((t) => t.gid !== g); if (trail.length) back(); else closeDetail(); }} onclose={closeDetail} ontimer={(g, tm) => { const nt = { ...timers }; if (tm) nt[g] = tm; else delete nt[g]; timers = nt; }} />
+  </div>
+  {#if detail}<div class="taskpage">
+    <TaskDetail task={detail} parent={trail.at(-1)?.name} onback={back} onopen={openSub} {sections} timeZone={tz} timer={timers[detail.gid]} {now} aiAvailable={data.aiAvailable} onchange={replace} onremove={(g) => { tasks = tasks.filter((t) => t.gid !== g); back(); }} onclose={closeDetail} ontimer={(g, tm) => { const nt = { ...timers }; if (tm) nt[g] = tm; else delete nt[g]; timers = nt; }} />
   </div>{/if}
   {/if}
   {#if undo}<div class="toast">{undo.label}<button onclick={reopen}>Undo</button></div>{/if}
@@ -302,9 +313,8 @@
   .alert{background:#fff3f3;border:1px solid #f3c9cf;color:#a5414d;border-radius:10px;padding:8px 12px;margin-bottom:8px}
   .aibox{background:#faf7ff;border:1px solid #ece3ff;border-radius:12px;padding:10px 14px;margin-bottom:10px}.aibox header{display:flex;justify-content:space-between}.aibox pre{white-space:pre-wrap;font:13px/1.5 system-ui,sans-serif;margin:6px 0 0}
   .bulk{position:sticky;top:0;z-index:10;display:flex;gap:6px;align-items:center;flex-wrap:wrap;background:#eef1ff;border:1px solid #cfd8ff;border-radius:10px;padding:7px 10px;margin-bottom:8px}
-  .drawer{position:fixed;inset:0;z-index:60;background:#1f2a4433;display:flex;justify-content:flex-end}
-  .drawer > :global(.detail){position:relative;top:0;width:min(760px,100vw);height:100vh;max-height:none;box-sizing:border-box;border-radius:14px 0 0 14px;align-content:start;box-shadow:-12px 0 40px #1f2a4433}
-  @media(max-width:760px){.drawer > :global(.detail){border-radius:0}}
+  .listpage[hidden]{display:none}
+  .taskpage > :global(.detail){position:static;max-height:none;overflow:visible;max-width:1100px;font-size:14px;padding:18px 22px}
   .group h2{display:flex;gap:10px;align-items:baseline;font-size:13px;letter-spacing:.5px;margin:16px 0 8px}.group h2 small{color:#8a95a8;font-weight:500;letter-spacing:0}.group h2 .selall{margin-left:auto;font-size:13px}
   h2.incoming{color:#e8862a}h2.overdue{color:#d9534f}h2.today{color:#2a9d5c}h2.upcoming,h2.nodate{color:#6b7690}.empty{margin:0 0 6px}
   .rows{list-style:none;margin:0;padding:0;display:grid;gap:8px}
