@@ -361,12 +361,12 @@
 </main>
 </AppShell>
 <style>
-  main{max-width:1100px}main.previewing{max-width:none}main.previewing.scoped .acct{display:none} /* one account on screen: its pill is redundant */
+  main.previewing.scoped .acct{display:none} /* one account on screen: its pill is redundant */
   /* List + preview side by side; the list becomes compact while an email is open. */
   .split{display:block}main.previewing .split{display:grid;grid-template-columns:minmax(260px,24%) minmax(0,1fr);gap:14px;align-items:start}
   main.previewing .row{grid-template-columns:minmax(0,1fr) 60px;gap:2px 10px}main.previewing .subj{grid-column:1/-1;grid-row:2}main.previewing .meta .ops,main.previewing .meta .tag:not(.act),main.previewing .aitag{display:none}
   li{cursor:pointer}li.active{background:#eef3ff;box-shadow:inset 3px 0 0 #3157de}
-  @media(max-width:900px){main.previewing .split{display:block}}header{display:flex;gap:16px;align-items:flex-start;margin-bottom:8px}header>div{flex:1}h1{margin:0 0 3px;font-size:22px}header p{margin:0;color:#8a95a8;font-size:12px}
+  @media(max-width:900px){main.previewing .split{display:block}}header{display:flex;gap:16px;align-items:flex-start;margin-bottom:8px}header>div{flex:1}header p{margin:0;color:#8a95a8;font-size:12px}
   /* One compact top row: search, then Accounts / Undo / Rules (the shell bar already says "Emails"). */
   .title-row{display:flex;align-items:center;gap:8px}.title-row{flex-wrap:wrap}.title-row .find{flex:1 1 240px;margin:0}.title-row .header-toggle{margin-left:0}
   .navrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.navrow .scopebar,.navrow .tabs{margin-bottom:0}.header-toggle{display:inline-flex;gap:6px;align-items:center;margin-left:auto;border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 10px;color:#43516c;font-size:12px;font-weight:700}.header-details{display:none;padding-top:6px}header.open .header-details{display:block}
