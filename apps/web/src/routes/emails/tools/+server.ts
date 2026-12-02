@@ -1,6 +1,6 @@
 import { keyAllowed } from '$lib/server/scope';
 import { json } from '@sveltejs/kit';
-import { createRule, details, prepare, prepareResidential, related, residentialBulk, removeRule, rules, send } from '$lib/server/mail-tools';
+import { createRule, details, prepare, prepareResidential, related, residentialBulk, removeRule, rules, send, thread } from '$lib/server/mail-tools';
 import { rateLimited } from '$lib/server/ai/service';
 import type { Mode } from '$lib/server/compose';
 
@@ -34,6 +34,7 @@ export const POST = async ({ request, locals }) => {
         if (files.reduce((n: number, f: { data: Uint8Array }) => n + f.data.length, 0) > 18 * 1024 * 1024) return json({ error: 'Attachments are over 18 MB in all.' }, { status: 400 });
         return json(await send(key, { mode, to: String(b.to || '').slice(0, 2000), cc: String(b.cc || '').slice(0, 2000), bcc: String(b.bcc || '').slice(0, 2000), subject: String(b.subject || '').slice(0, 500), text: String(b.text || '').slice(0, 100_000), attachments: b.attachments === true, residential: b.residential === true, quote: b.quote === true, signature: String(b.signature || '').slice(0, 320), files }));
       }
+      case 'thread': return json(await thread(key));
       case 'related': return json(await related(key, b.scope === 'domain' ? 'domain' : 'sender', b.sameSubject === true));
       case 'rules': return json(await rules(String(b.accountId || '')));
       case 'createRule': return json({ filter: await createRule(String(b.accountId || ''), { field: b.field === 'subject' ? 'subject' : 'from', text: String(b.text || ''), labelId: String(b.labelId || ''), markRead: b.markRead === true, archive: b.archive === true }) });

@@ -90,8 +90,8 @@ export async function attachments(key: string) {
     if (!account || !item) throw new Error('Account not connected.');
     if (account.provider === 'gmail') { list = await listGmailAttachments(s, account, item.messageId); return; }
     // Pictures shown inside the email are part of the body, not attachments (as for Gmail).
-    const [all, inline] = await Promise.all([listZohoAttachments(s, account, item.folderId || '', item.messageId), zohoInlineIds(s, account, item.folderId || '', item.messageId).catch(() => new Set<string>())]);
-    list = all.filter((a) => !inline.has(a.id));
+    const [all, inline] = await Promise.all([listZohoAttachments(s, account, item.folderId || '', item.messageId), zohoInlineIds(s, account, item.folderId || '', item.messageId).catch((e) => { console.warn('[aados] Zoho inline lookup failed:', item.messageId, e instanceof Error ? e.message : e); return new Set<string>(); })]);
+    list = all.filter((a) => !inline.has(a.id) && !inline.has(`name:${a.name.toLowerCase()}`));
   });
   return list;
 }

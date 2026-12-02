@@ -201,9 +201,8 @@
   .busy{color:#8a95a8}.ok{color:#0f7f74}.err{color:#a5414d;margin:6px 0 0}.err a{color:#a5414d;font-weight:700}.muted{color:#8a95a8}
   .link{border:0;background:none;padding:0;color:#3157de}.all{margin-left:auto;color:#3157de;font-weight:700;text-decoration:none}.x{color:#a5414d}
   .find{margin-top:6px}.find input{width:100%;box-sizing:border-box;border:1px solid #e4e9f2;border-radius:8px;padding:6px 9px;font-size:12px}
-  /* The reader panel is window-high and does not scroll: the form scrolls inside it; Send/Attach/Discard sit at its top
-     (as in Zoho) and stay pinned there. */
-  .compose{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:10px;display:grid;gap:6px;background:#fbfcff;max-height:calc(100vh - 290px);overflow:auto}
+  /* The reader scrolls as one page; Send/Attach/Discard sit at the form's top (as in Zoho) and stay pinned while scrolling. */
+  .compose{margin-top:8px;border:1px solid #e4e9f2;border-radius:10px;padding:10px;display:grid;gap:6px;background:#fbfcff}
   .files{display:flex;flex-wrap:wrap;gap:6px}.file{display:inline-flex;align-items:center;gap:5px;border:1px solid #e4e9f2;border-radius:6px;padding:3px 7px;font-size:12px;background:#fff}.file small{color:#8a95a8}.file .link{font-size:14px;padding:0 2px}
   .compose .actions{position:sticky;top:0;background:#fbfcff;padding:2px 0 8px;border-bottom:1px solid #eef0f5;z-index:1}
   .compose .row{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center}.compose label{color:#8a95a8;font-weight:700}

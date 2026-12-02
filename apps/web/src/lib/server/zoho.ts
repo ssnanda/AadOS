@@ -359,11 +359,12 @@ async function embedZohoInline(state: AadOSState, account: MailAccount, folderId
   }
   return out;
 }
-/** Attachment IDs the email shows inline (pictures in the body), so attachment lists can leave them out, as Gmail does. */
+/** Attachment IDs and file names the email shows inline (pictures in the body), so attachment lists can leave them out,
+ *  as Gmail does. Names too: the inline listing (includeInline=true) may give a picture another ID than the plain list. */
 export async function zohoInlineIds(state: AadOSState, account: MailAccount, folderId: string, messageId: string): Promise<Set<string>> {
   const content = await api(state, account, `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`);
   const html = String(content.data?.content ?? content.data?.htmlContent ?? '');
-  return new Set((await inlineMatches(state, account, folderId, messageId, html)).map((m) => m.part.id));
+  return new Set((await inlineMatches(state, account, folderId, messageId, html)).flatMap((m) => [m.part.id, `name:${m.part.name.toLowerCase()}`]));
 }
 
 /** Read-only (documented): GET .../messages/{messageId}/attachmentinfo -> data.attachments[{attachmentId, attachmentName, attachmentSize}]. */

@@ -200,6 +200,20 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
   return { sent: true, note };
 }
 
+/** The other stored emails of this one's conversation (same account and provider thread id), newest first. Only mail
+ *  in folders AadOS syncs is known; nothing is fetched from the provider. */
+export async function thread(key: string) {
+  const s = await readState();
+  const rows = rowsOf(s);
+  const me = rows.find((r) => r.key === key);
+  if (!me?.threadId) return { rows: [] };
+  const seen = new Set([me.messageId]);
+  const out = rows.filter((r) => r.accountId === me.accountId && r.threadId === me.threadId && !seen.has(r.messageId) && seen.add(r.messageId))
+    .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100)
+    .map((r) => ({ key: r.key, subject: r.subject, summary: r.summary, sender: r.sender, receivedAt: r.receivedAt, unread: r.unread, pipelineId: r.pipelineId, messageId: r.messageId, accountEmail: r.accountEmail, provider: r.provider }));
+  return { rows: out };
+}
+
 const normSubject = (s: string) => s.toLowerCase().replace(/^\s*((re|fwd?|fw|aw|wg)\s*:\s*)+/i, '').replace(/\s+/g, ' ').trim();
 /** Other messages from the same sender (or domain), optionally only the same conversation subject. */
 export async function related(key: string, scope: 'sender' | 'domain', sameSubject: boolean) {

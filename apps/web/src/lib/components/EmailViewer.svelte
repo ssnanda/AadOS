@@ -40,6 +40,36 @@
     if (!k) return;
     fetch(`/emails/attachment?key=${encodeURIComponent(k)}`).then((r) => (r.ok ? r.json() : { attachments: [] })).then((r) => { if (k === item.key) atts = r.attachments || []; }).catch(() => {});
   });
+  // Conversation: the other stored emails of this thread, collapsed to one line each; a line expands in place (its body
+  // is fetched with ?prefetch=1, so expanding never marks it read). "Open" shows it in this viewer.
+  type Conv = { key: string; subject: string; summary: string; sender: string; receivedAt: string; unread: boolean; pipelineId: string; messageId: string };
+  let conv = $state<Conv[]>([]);
+  let convOpen = $state<Record<string, { html: string; text: string } | 'loading' | string>>({});
+  $effect(() => {
+    const k = item.key; conv = []; convOpen = {};
+    if (!k) return;
+    fetch('/emails/tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'thread', key: k }) })
+      .then((r) => (r.ok ? r.json() : { rows: [] })).then((r) => { if (k === item.key) conv = r.rows || []; }).catch(() => {});
+  });
+  async function toggleConv(c: Conv) {
+    if (convOpen[c.key]) { const { [c.key]: _, ...rest } = convOpen; convOpen = rest; return; }
+    convOpen = { ...convOpen, [c.key]: 'loading' };
+    try {
+      const r = await fetch(`/pipelines/${c.pipelineId}/message/${encodeURIComponent(c.messageId)}?prefetch=1`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      convOpen = { ...convOpen, [c.key]: await r.json() };
+    } catch (e) { convOpen = { ...convOpen, [c.key]: e instanceof Error ? e.message : 'Could not load this email.' }; }
+  }
+  const when = (iso: string) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
+  // Email frames are as tall as their content (the reader scrolls as one page, like Zoho). allow-same-origin only lets
+  // this page measure the frame; scripts stay off (no allow-scripts, CSP default-src 'none').
+  function fit(e: Event) {
+    const f = e.currentTarget as HTMLIFrameElement, d = f.contentDocument;
+    if (!d) return;
+    const set = () => { f.style.height = `${Math.max(80, d.documentElement.offsetHeight + 4)}px`; };
+    set();
+    for (const img of Array.from(d.images)) if (!img.complete) img.addEventListener('load', set, { once: true });
+  }
   const attUrl = (a: Att, dl = false) => `/emails/attachment?key=${encodeURIComponent(item.key || '')}&id=${encodeURIComponent(a.id)}&name=${encodeURIComponent(a.name)}${dl ? '&dl=1' : ''}`;
   const ext = (a: Att) => (a.name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || '').toLowerCase();
   const kindOf = (a: Att) => (/pdf/.test(a.mime) || ext(a) === 'pdf' ? 'pdf' : /^image\/(png|jpe?g)/.test(a.mime) || /^(png|jpe?g)$/.test(ext(a)) ? 'image' : '');
@@ -69,7 +99,7 @@
     <div class="body">
       {#if loading}<div class="msg">Loading…</div>
       {:else if loadError}<div class="msg err">{loadError}</div>
-      {:else if body}<iframe class:withAttachments={atts.length > 0} title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body, images)}></iframe>{/if}
+      {:else if body}<iframe title="Email body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body, images)} onload={fit}></iframe>{/if}
       {#if atts.length}
         <section class="atts" aria-label="Attachments">
           <h4>{atts.length} Attachment{atts.length === 1 ? '' : 's'}</h4>
@@ -80,6 +110,19 @@
             </button>
             <span class="acts">{#if kindOf(a)}<button type="button" onclick={() => (preview = a)}>Preview</button>{/if}<a href={attUrl(a, true)} download={a.name}>Download</a>{#if saved[a.id]}<span class="saved">{saved[a.id]}</span>{:else}<button type="button" onclick={() => saveDoc(a)} title="Import into AadOS Documents">Save to Documents</button>{/if}</span>
           </li>{/each}</ul>
+        </section>
+      {/if}
+      {#if conv.length}
+        <section class="conv" aria-label="Conversation">
+          <h4>{conv.length} more in this conversation</h4>
+          {#each conv as c (c.key)}{@const o = convOpen[c.key]}
+            <div class="ci" class:open={!!o}>
+              <button type="button" class="crow" onclick={() => toggleConv(c)} aria-expanded={!!o}><b class:unread={c.unread}>{c.sender.replace(/\s*<[^>]+>$/, '') || c.sender}</b><span class="csum">{c.summary || c.subject}</span><time>{when(c.receivedAt)}</time></button>
+              {#if o === 'loading'}<div class="msg">Loading…</div>
+              {:else if typeof o === 'string'}<div class="msg err">{o}</div>
+              {:else if o}<iframe title={`Email from ${c.sender}`} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(o, images)} onload={fit}></iframe>{#if onopen}<button type="button" class="link copen" onclick={() => onopen?.(c)}>Open this email →</button>{/if}{/if}
+            </div>
+          {/each}
         </section>
       {/if}
     </div>
@@ -97,24 +140,29 @@
 <style>
   .viewer{position:fixed;inset:0;background:#fff;z-index:41;display:flex;flex-direction:column}
   /* Preview pane next to the list (desktop); full screen on small screens. */
-  .viewer.embedded{position:sticky;top:12px;inset:auto;z-index:1;height:calc(100vh - 110px);border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
+  /* The reader scrolls as one page (reply form, email at full height, attachments, conversation, footer), like Zoho. */
+  .viewer{overflow-y:auto}
+  .viewer.embedded{position:sticky;top:12px;inset:auto;z-index:1;height:calc(100vh - 110px);border:1px solid #e4e9f2;border-radius:12px}
   @media(max-width:900px){.viewer.embedded{position:fixed;inset:0;top:0;height:auto;border:0;border-radius:0;z-index:41}}
   header{display:flex;gap:10px;align-items:flex-start;padding:14px 18px;border-bottom:1px solid #e4e9f2}.bar{display:flex;gap:5px;flex-wrap:wrap;margin-left:auto}
   .ttl{flex:1;min-width:180px}h3{margin:0;font-size:16px}.ttl p{margin:3px 0 0;font-size:12px;color:#8792a6}
   nav{display:flex;gap:4px}button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer}button:hover{border-color:#8da2f0;color:#3157de}button:disabled{opacity:.4;cursor:default}.delete{color:#b53c50}.close{color:#3157de}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}.link{border:0;background:none;padding:0;color:#3157de}.asanaNote{background:#e9f7ef;color:#1e7a47;font-size:12px;font-weight:600;padding:6px 18px;border-bottom:1px solid #d3eedd}
   .action-pair{display:flex}.action-pair>button:first-child:not(:last-child){border-radius:7px 0 0 7px}.close-action{white-space:nowrap;border-left:0;border-radius:0 7px 7px 0}
   .footbar{display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding:8px 18px;border-top:1px solid #e4e9f2}
-  .content{flex:1;display:flex;min-height:0}.body{flex:1;display:flex;flex-direction:column;min-width:0}
+  .content{flex:1 0 auto;display:flex}.body{flex:1;display:flex;flex-direction:column;min-width:0}
   @media(max-width:900px){.content{flex-direction:column}.content :global(.related){width:auto;max-height:45%;border-left:0;border-top:1px solid #e4e9f2}}
-  iframe{flex:1;border:0;width:100%;background:#fff}
-  /* With attachments the body gets up to 60% of the window (shrinking first when space is short), so pictures in the
-     email are not cut to a small box, while the attachment list stays right under it instead of at the bottom. */
-  .body>iframe.withAttachments{flex:0 1 60vh;min-height:150px}
-  .atts{border-top:1px solid #e4e9f2;padding:8px 18px 10px;max-height:40%;overflow:auto}.atts h4{margin:0 0 6px;font-size:12px;color:#29344c}
+  iframe{flex:none;border:0;width:100%;background:#fff;height:60vh}
+  .atts{border-top:1px solid #e4e9f2;padding:8px 18px 10px}
+  .conv{border-top:1px solid #e4e9f2;padding:8px 18px 12px}.conv h4{margin:0 0 6px;font-size:12px;color:#29344c}
+  .ci{border:1px solid #eef0f5;border-radius:8px;margin-bottom:6px;background:#f8f9fc}.ci.open{background:#fff}
+  .crow{display:flex;gap:10px;align-items:baseline;width:100%;border:0;background:none;padding:8px 10px;text-align:left;font-size:12px;font-weight:400;color:#43516c}
+  .crow b{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:#29344c}.crow b.unread{font-weight:800;color:#3157de}
+  .csum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6b7690}.crow time{flex:none;color:#8792a6;font-size:11px}
+  .ci iframe{height:200px;border-top:1px solid #eef0f5}.copen{display:block;margin:4px 10px 8px;font-size:12px}.atts h4{margin:0 0 6px;font-size:12px;color:#29344c}
   .atts ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}.att{display:flex;align-items:center;gap:6px;background:#f3f5f9;border-radius:8px;padding:4px 8px 4px 4px;max-width:100%}
   .att .open{display:flex;align-items:center;gap:8px;border:0;background:none;padding:0;min-width:0;text-align:left}.ico{flex:none;width:38px;height:38px;border-radius:6px;display:grid;place-items:center;font-size:9px;font-weight:800;color:#fff;background:#8792a6}.ico.pdf{background:#de7b5e}.ico.image{background:#5b8def}
   .meta{display:flex;flex-direction:column;min-width:0}.nm{font-size:12px;font-weight:600;color:#29344c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}.sz{font-size:11px;font-weight:400;color:#8792a6}
   .acts{display:flex;gap:4px}.acts a{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-size:11px;font-weight:700;color:#43516c;text-decoration:none}.acts a:hover{border-color:#8da2f0;color:#3157de}.acts{align-items:center}.saved{font-size:11px;color:#1e7a47;font-weight:600}
-  .pv{position:absolute;inset:0;z-index:5;background:#fff;display:flex;flex-direction:column}.pvbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid #e4e9f2;font-size:12px}.pvbar strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pvbar a{color:#3157de;font-weight:700;text-decoration:none}
+  .pv{position:fixed;inset:0;z-index:60;background:#fff;display:flex;flex-direction:column}.pvbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid #e4e9f2;font-size:12px}.pvbar strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pvbar a{color:#3157de;font-weight:700;text-decoration:none}
   .pvimg{flex:1;overflow:auto;display:grid;place-items:center;background:#f3f5f9}.pvimg img{max-width:100%;height:auto}.msg{padding:30px;color:#8792a6}.msg.err{color:#a5414d}
 </style>
