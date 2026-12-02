@@ -61,7 +61,7 @@ export type PipelineItem = {
   categories?: string[];
   importance?: 'high' | 'normal';
   actionState?: 'actionable' | 'dismissed' | 'reviewed';
-  /** Saved value from this email. Coupons require an expiry; gift cards intentionally do not expire. */
+  /** Saved value from this email. Expiry is optional for both kinds. */
   savedValue?: { kind: 'coupon' | 'gift-card'; expiresOn?: string; savedAt: string };
   /** Prevent an automatically detected coupon from reappearing after the owner removes it. */
   savedValueDismissed?: boolean;

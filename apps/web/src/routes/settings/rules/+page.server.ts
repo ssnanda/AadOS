@@ -28,7 +28,7 @@ const BUILT_IN: { group: string; rules: [string, string][] }[] = [
     ['Promotions', '% off, sale, deals, coupon, promo code, free shipping, limited time.'],
     ['Notifications', 'Security alerts, codes, sign-ins; or an automated sender (no-reply, alerts, updates…).'],
     ['Family / Personal', 'Sender matches a family name; person-to-person mail that is not bulk.'],
-    ['Important / Needs Reply', 'Importance and reply detection from sender and wording.']
+    ['Important', 'Importance from sender and wording.']
   ] },
   { group: 'Saved value', rules: [
     ['Coupon', 'Detected only with expiry wording plus a concrete date.'],

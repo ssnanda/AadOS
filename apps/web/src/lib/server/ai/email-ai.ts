@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { clip } from './context.ts';
 
 export const PROMPT_VERSION = 'email-v1';
-export const AI_CATEGORIES = ['Important', 'Personal', 'Family', 'Bills', 'Payments', 'Receipts', 'Shopping', 'Orders and Deliveries', 'Subscriptions', 'Renewals', 'Appointments', 'Travel', 'Newsletters', 'Promotions', 'Notifications', 'Needs Reply', 'Informational', 'Other'] as const;
+export const AI_CATEGORIES = ['Important', 'Personal', 'Family', 'Bills', 'Payments', 'Receipts', 'Shopping', 'Orders and Deliveries', 'Subscriptions', 'Renewals', 'Appointments', 'Travel', 'Newsletters', 'Promotions', 'Notifications', 'Informational', 'Other'] as const;
 export type Insight = {
   summary: string; category: (typeof AI_CATEGORIES)[number]; importance: 'high' | 'normal' | 'low'; needsReply: boolean;
   deadline: string | null; paymentDue: string | null; amount: string | null; renewalDate: string | null; appointment: string | null;

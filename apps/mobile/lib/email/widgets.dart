@@ -62,7 +62,7 @@ class EmailTile extends StatelessWidget {
       if (row.achFailure) const Tag('ACH failure', color: Colors.red),
       if (row.posted) Tag(row.achFailure ? '✓ Handled' : '✓ Posted', color: AppColors.follow),
       if (row.savedKind == 'coupon') Tag(row.savedExpiry.isEmpty ? 'Coupon' : 'Coupon · expires ${row.savedExpiry}', color: AppColors.star),
-      if (row.savedKind == 'gift-card') const Tag('Gift Card · no expiry', color: AppColors.star),
+      if (row.savedKind == 'gift-card') Tag(row.savedExpiry.isEmpty ? 'Gift Card' : 'Gift Card · expires ${row.savedExpiry}', color: AppColors.star),
       if (row.threadCount > 1) Tag('${row.threadCount}', icon: Icons.forum_outlined),
       if (showAccount) Tag(row.accountEmail.split('@').first, color: AppColors.provider(row.provider)),
       if (row.to.isNotEmpty) Tag('To ${row.to.first}${row.to.length > 1 ? ' +${row.to.length - 1}' : ''}', icon: Icons.alternate_email),
@@ -128,13 +128,13 @@ IconData viewIcon(String parser) => switch (parser) {
       _ => Icons.filter_list,
     };
 
-/// Coupon expiry: a date (yyyy-mm-dd), '' for no expiry, or null when cancelled.
-Future<String?> pickCouponExpiry(BuildContext context) async {
+/// Optional expiry for a saved coupon or gift card: a date (yyyy-mm-dd), '' for no expiry, or null when cancelled.
+Future<String?> pickSavedExpiry(BuildContext context, {String what = 'coupon'}) async {
   final choice = await showDialog<String>(
     context: context,
     builder: (d) => AlertDialog(
-      title: const Text('Save as coupon'),
-      content: const Text('Does it expire?'),
+      title: Text('Save as $what'),
+      content: const Text('Expiration date (optional)'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
         TextButton(onPressed: () => Navigator.pop(d, 'none'), child: const Text('No expiry')),

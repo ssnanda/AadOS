@@ -35,7 +35,7 @@
   <div class="tiles">
     {#if data.savedTiles}
       <a class="tile amber" class:on={data.saved === 'coupon'} href={data.saved === 'coupon' ? href('', data.store) : href('', data.store, true, false, 1, 'coupon')} title={data.savedTiles.nextExpiry ? `Next expires ${data.savedTiles.nextExpiry}` : 'No saved coupons'}><span class="ico">🎟</span><b>{data.savedTiles.coupon}</b><small>Coupons</small></a>
-      <a class="tile amber" class:on={data.saved === 'gift-card'} href={data.saved === 'gift-card' ? href('', data.store) : href('', data.store, true, false, 1, 'gift-card')} title="Gift cards do not expire"><span class="ico">🎁</span><b>{data.savedTiles.giftCard}</b><small>Gift Cards</small></a>
+      <a class="tile amber" class:on={data.saved === 'gift-card'} href={data.saved === 'gift-card' ? href('', data.store) : href('', data.store, true, false, 1, 'gift-card')} title={data.savedTiles.nextGiftExpiry ? `Next expires ${data.savedTiles.nextGiftExpiry}` : 'No gift card expiry set'}><span class="ico">🎁</span><b>{data.savedTiles.giftCard}</b><small>Gift Cards</small></a>
     {/if}
     {#if !shop}<a class="tile all" class:on={data.showAll && !data.kind && !data.store} href={href('', '', true, true)} title="List every email in this view (50 at a time)"><span class="ico">▦</span><b>{data.searched}</b><small>Show all</small></a>{/if}
     {#each data.kinds as [kind, n] (kind)}{@const m = meta(kind)}<a class="tile {m.tone}" class:on={data.kind === kind && !data.saved} href={shop && data.kind === kind ? href('', data.store) : href(kind, data.store)}><span class="ico">{m.icon}</span><b>{n}</b><small>{m.label}</small></a>{/each}

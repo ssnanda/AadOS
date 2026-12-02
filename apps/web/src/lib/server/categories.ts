@@ -5,7 +5,7 @@ import { extractDue } from './dates.ts';
 // Pure module: no framework imports, so it can be unit-tested with `node --test`.
 
 export const CATEGORIES = [
-  'Personal', 'Family', 'Important', 'Needs Reply', 'Bills', 'Payments', 'Receipts', 'Shopping',
+  'Personal', 'Family', 'Important', 'Bills', 'Payments', 'Receipts', 'Shopping',
   'Orders and Deliveries', 'Subscriptions', 'Renewals', 'Appointments', 'Travel', 'Newsletters',
   'Promotions', 'Notifications', 'Other'
 ] as const;
@@ -29,7 +29,9 @@ export const isOutgoing = (item: ClassifiableItem, ctx: ClassifyContext) => {
 
 /** Suggested categories from subject, sender and snippet. Returns [] never: falls back to Other. */
 export function classify(item: ClassifiableItem, ctx: ClassifyContext = {}): string[] {
-  if (item.categories?.length) return item.categories;
+  // "Needs Reply" was retired (owner: not useful); stored overrides that still carry it drop it.
+  const stored = (item.categories || []).filter((c) => c !== 'Needs Reply');
+  if (stored.length) return stored;
   const subject = item.subject || '';
   const head = `${subject} ${item.summary || ''}`;
   const from = item.sender || '';
@@ -55,7 +57,6 @@ export function classify(item: ClassifiableItem, ctx: ClassifyContext = {}): str
   if (!bulk && !BULK_SENDER.test(from) && senderAddress(from) && !isOutgoing(item, ctx)) out.add('Personal');
 
   if (importance(item, [...out], ctx) === 'high') out.add('Important');
-  if (detectAction(item, ctx)?.kind === 'reply') out.add('Needs Reply');
   if (out.size === 0) out.add('Other');
   return CATEGORIES.filter((c) => out.has(c));
 }
@@ -86,10 +87,10 @@ const DATE = /\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\
 
 /**
  * Suggest whether a message needs attention. Heuristic only. The owner's local state wins:
- * 'dismissed' and 'reviewed' suppress the suggestion, 'actionable' forces a reply task.
+ * 'dismissed' and 'reviewed' suppress the suggestion, 'actionable' forces a task. No "needs reply" guessing (retired).
  */
 export function detectAction(item: ClassifiableItem, ctx: ClassifyContext = {}): ActionSuggestion | null {
-  if (item.actionState === 'actionable') return { kind: 'reply', reason: 'Marked by you' };
+  if (item.actionState === 'actionable') return { kind: 'task', reason: 'Marked by you' };
   if (item.actionState === 'dismissed' || item.actionState === 'reviewed') return null;
   if (isOutgoing(item, ctx)) return null;
   const subject = item.subject || '';
@@ -101,7 +102,6 @@ export function detectAction(item: ClassifiableItem, ctx: ClassifyContext = {}):
   if (has(head, /\b(payment (due|failed|declined)|amount due|past due|overdue|pay (now|by)|balance due|final notice)\b/i)) return { kind: 'financial', reason: 'Payment or balance due', due };
   if (has(head, /\b(appointment|reservation|rsvp|reschedule|confirm (your )?(appointment|attendance))\b/i) && !bulk) return { kind: 'appointment', reason: 'Appointment-related', due };
   if (bulk) return null;
-  if (has(head, /(\?|\b(please (reply|respond|confirm|let me know|advise|review|send)|can you|could you|would you|let me know|waiting for (your|a) (reply|response)|get back to me|rsvp|your thoughts|need (you|your)|action required|follow(ing)? up)\b)/i)) return { kind: 'reply', reason: has(head, /\?/) ? 'Contains a question or request' : 'Request language', due };
   if (has(head, /\b(deadline|due (date|by|on)|by (end of|eod|friday|monday)|sign (up|and return)|submit|complete (the|your)|to-?do|reminder)\b/i)) return { kind: 'task', reason: 'Mentions a deadline or to-do', due };
   return null;
 }

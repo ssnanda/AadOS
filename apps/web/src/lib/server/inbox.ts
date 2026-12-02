@@ -313,7 +313,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   // Payment tabs hide resolved rows unless read=all; then unresolved first (newest first within each group).
   if ((view === 'rentec' && !searching) || view === 'cashapp') { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
   // Saved coupons: soonest expiry first.
-  if (query.saved === 'coupon') filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
+  if (query.saved) filtered.sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')); // no expiry last
   // Recent is simply the newest messages, no paging.
   if (view === 'recent') { const rows = filtered.slice(0, RECENT_COUNT); return { rows, total: rows.length, page: 1, pageSize: RECENT_COUNT, pages: 1, counts: { ...counts, recent: Math.min(RECENT_COUNT, filtered.length) } }; }
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));

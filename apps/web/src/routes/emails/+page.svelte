@@ -23,6 +23,7 @@
   let ruleKeys = $state<string[] | null>(null); // rule builder for the selection
   // Row → Asana task (replaces local follow-ups; Asana is the task system).
   let asanaRow = $state<{ key: string; subject: string } | null>(null);
+  let saveFor = $state<string | null>(null); // row key whose Save gift card / coupon form is open
   const rows = $derived(data.rows.filter((row) => !hidden.includes(row.key)));
 
   // Auto sync of the open folder/inbox: on open, on folder change, every 2 minutes while visible.
@@ -273,7 +274,7 @@
     await act('mark-unread', [current.key]);
   }
 </script>
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && (headerOpen || showFilters)) { headerOpen = false; showFilters = false; } else undoKey(e); }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && (headerOpen || showFilters || saveFor)) { headerOpen = false; showFilters = false; saveFor = null; } else undoKey(e); }} />
 {#if asanaRow}<AsanaFromEmail emailKey={asanaRow.key} subject={asanaRow.subject} onclose={() => (asanaRow = null)} oncreated={(note) => { notice = note; invalidateAll(); }} />{/if}
 {#if ruleKeys}<RuleBuilder keys={ruleKeys} onclose={() => (ruleKeys = null)} onsaved={(m) => alert(m)} />{/if}
 <svelte:head><title>Emails · AadOS</title></svelte:head>
@@ -340,18 +341,22 @@
         {#each payTab ? [] : r.categories.filter((c) => c !== 'Other' || r.categories.length === 1) as c (c)}<a class="tag" href={href({ view: 'all', category: c })}>{c}</a>{/each}
         {#if r.threadCount > 1}<a class="tag thread" href={href({ thread: r.threadId, view: 'all' })} title="Show conversation">💬 {r.threadCount}</a>{/if}
         {#each r.pipelines as p (p)}<span class="tag view">{p}</span>{/each}
-        {#if r.action && !r.reviewed}<span class="tag act" title={r.actionReason}>{r.action === 'reply' ? 'Needs reply' : r.action === 'financial' ? 'Payment' : r.action === 'appointment' ? 'Appointment' : 'To-do'}{r.due ? ` · ${r.due}` : ''}</span>{/if}
+        {#if r.action && !r.reviewed}<span class="tag act" title={r.actionReason}>{r.action === 'financial' ? 'Payment' : r.action === 'appointment' ? 'Appointment' : 'To-do'}{r.due ? ` · ${r.due}` : ''}</span>{/if}
         {#if r.followUp}<span class="tag follow">Follow-up</span>{/if}
         {#if r.achFailure}{@const f = data.failures?.[r.key]}{#if f?.kind === 'cc'}<span class="tag ccfail" title="Card attempt failed — no fee">CC failure · {f.reason}</span>{:else if f}<span class="tag fail" title={`ACH return${f.code ? ` ${f.code}` : ''}`}>ACH failure · {f.code ? `${f.code}: ` : ''}{f.reason}</span>{#if f.fee}<span class="tag fee" title="Fee to charge the tenant">+${f.fee} fee</span>{/if}{:else}<span class="tag fail" title="Message line not read yet">Payment failure</span>{/if}{/if}
         {#if r.posted}<span class="tag posted" title={`Marked ${new Date(r.posted).toLocaleString()}`}>✓ {r.achFailure ? 'Handled' : 'Posted'}</span>{/if}
-        {#if r.savedKind === 'coupon'}<span class="tag saved">Coupon{r.savedExpiry ? ` · expires ${r.savedExpiry}` : ''}</span>{:else if r.savedKind === 'gift-card'}<span class="tag saved">Gift Card · no expiry</span>{/if}
+        {#if r.savedKind === 'coupon'}<span class="tag saved">Coupon{r.savedExpiry ? ` · expires ${r.savedExpiry}` : ''}</span>{:else if r.savedKind === 'gift-card'}<span class="tag saved">Gift Card{r.savedExpiry ? ` · expires ${r.savedExpiry}` : ''}</span>{/if}
         <form method="POST" action="?/mark" use:enhance class="ops"><input type="hidden" name="key" value={r.key}>
           {#if canPost(r)}{#if r.posted}<button name="op" value="clear-posted">↺ Mark not {postedLabel.toLowerCase()}</button>{:else}<button name="op" value="posted" class="post">Mark {postedLabel.toLowerCase()}</button>{/if}{/if}
           {#if data.query.view !== 'rentec'}<button type="button" onclick={() => (asanaRow = { key: r.key, subject: r.subject })} title="Create an Asana task from this email">→ Asana</button>{/if}
           {#if r.followUp}<button name="op" value="clear-follow-up" title="Older AadOS follow-up">Remove follow-up</button>{/if}
           {#if !payTab && data.query.view !== 'leads' && data.query.view !== 'scans'}{#if r.importance !== 'high'}<button name="op" value="importance-high">★ Important</button>{/if}
-          {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button name="op" value="save-gift-card">Gift card</button>{/if}{/if}
+          {#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button type="button" class:on={saveFor === r.key} onclick={() => (saveFor = saveFor === r.key ? null : r.key)} title="Save as a gift card or coupon">Gift card / Coupon</button>{/if}{/if}
         </form>
+        {#if saveFor === r.key}<form method="POST" action="?/mark" class="ops saveform" use:enhance={() => async ({ update }) => { saveFor = null; await update(); }}><input type="hidden" name="key" value={r.key}>
+          <label>Expires <input type="date" name="value" aria-label="Expiration date (optional)"></label><small>optional</small>
+          <button name="op" value="save-gift-card">🎁 Save gift card</button><button name="op" value="save-coupon">🎟 Save coupon</button><button type="button" onclick={() => (saveFor = null)} aria-label="Cancel">✕</button>
+        </form>{/if}
       </div>
     </li>{/each}</ul></section>
   {#if viewing}<div class="pane"><EmailViewer embedded accountId={viewing.accountId || viewing.key.split(':')[0]} onopen={(r) => openViewing(rows.find((x) => x.key === r.key) ?? r)} item={viewing} unread={viewing.unread} onmarkread={() => viewing && act('mark-read', [viewing.key])} onmarkunread={markViewingUnread} onkeepunread={keepUnreadNext} onchanged={() => invalidateAll()} ai={data.aiAvailable} aiBlocked={data.aiBlocked} onclose={() => viewing = null} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={deleteViewing} ondeleteclose={deleteViewingClose} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < rows.length - 1} residentialPrimary={data.query.view === 'leads'} onallinone={data.query.view === 'leads' && ajops.configured ? () => viewing && previewResidential([viewing.key], 'all') : undefined} /></div>{/if}
@@ -408,7 +413,7 @@
   .tag,.acct{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;background:#f0f2f7;color:#5b6a86;text-decoration:none}.acct{background:#eef1ff;color:#3157de;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.acct.gmail{background:#fff0ee;color:#d94d43}
   .aitag{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;background:#f1ebff;color:#7c4dde;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .tag.act{background:#fff4df;color:#a1752a}.tag.follow{background:#e3f6f3;color:#0f7f74}.tag.fail{background:#fde8e8;color:#b03a3a}.tag.ccfail{background:#fff1e0;color:#a35a12}.tag.fee{background:#b03a3a;color:#fff}.tag.posted{background:#e6f4ea;color:#1f7a3a}.tag.to{background:#eef6ff;color:#245c9e;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}.tag.view{background:#f1ebff;color:#7c4dde}
-  .ops{display:flex;gap:4px;margin:0 0 0 auto}.ops button{border:1px solid #e4e9f2;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;color:#53607a;cursor:pointer}.ops button:hover{border-color:#8da2f0;color:#3157de}.ops button.post{border-color:#b7dfc3;color:#1f7a3a}
+  .ops{display:flex;gap:4px;margin:0 0 0 auto}.ops button{border:1px solid #e4e9f2;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;color:#53607a;cursor:pointer}.ops button:hover{border-color:#8da2f0;color:#3157de}.ops button.post{border-color:#b7dfc3;color:#1f7a3a}.ops button.on{border-color:#8da2f0;color:#3157de}.saveform{flex-basis:100%;align-items:center;justify-content:flex-end;font-size:11px;color:#53607a}.saveform label{display:flex;align-items:center;gap:4px;font-weight:700}.saveform input{font:inherit;padding:1px 4px;border:1px solid #e4e9f2;border-radius:6px}.saveform small{color:#8a94a8}
   .pager{display:flex;gap:16px;align-items:center;justify-content:center;margin:16px 0;font-size:12px;color:#8a95a8}.pager a{color:#3157de;font-weight:700;text-decoration:none}
   .empty{background:#fff;border:1px solid #e4e9f2;border-radius:14px;padding:35px;text-align:center;color:#8c96a8}.empty a{color:#3157de}
   @media(max-width:700px){header{margin-bottom:8px}.bulk{align-items:flex-start;flex-wrap:wrap;padding-left:10px}.bulk-actions{margin-left:0;width:100%}.row{grid-template-columns:1fr 60px}.from,.subj{font-size:16px}.subj{grid-column:1/-1;grid-row:2}.subj em{font-size:14px}.ops{margin:6px 0 0;flex-wrap:wrap}}

@@ -94,7 +94,6 @@
       <p class="pulse">{#if ranked.length}{#if urgent}<b class="hot">{urgent} need{urgent === 1 ? 's' : ''} you now</b> · {/if}{ranked.length} thing{ranked.length === 1 ? '' : 's'} worth your attention{:else if pending.length}Checking {pending.join(', ')}…{:else}<b class="calm">You're all caught up.</b> Nothing needs you right now.{/if}</p>
       <div class="chips">
         {#if data.inbox.unread}<a href="/emails">✉ <b>{data.inbox.unread}</b> unread</a>{/if}
-        {#if data.inbox.needsReply}<a href="/emails?view=needs-reply">↩ <b>{data.inbox.needsReply}</b> to reply</a>{/if}
         {#if msgItems?.length}<a href="/messages">💬 <b>{msgItems.length}</b> texts</a>{/if}
       </div>
       <div class="quick"><a href="/calendar">＋ Event</a><a href="/messages">＋ Text</a></div>

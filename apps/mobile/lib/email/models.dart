@@ -85,7 +85,6 @@ class EmailRow {
   String get actionLabel {
     if (manuallyPending) return 'Pending action';
     return switch (action) {
-      'reply' => 'Needs reply',
       'financial' => 'Payment',
       'appointment' => 'Appointment',
       null => '',

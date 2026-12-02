@@ -82,7 +82,7 @@ class _InboxScreenState extends State<InboxScreen> {
     // Rule from the selection: the server finds what the emails have in common. Selection stays.
     if (op == 'rule') { await RuleScreen.open(context, c.mail, keys); return; }
     if (op == 'save-coupon' || op == 'save-gift-card') {
-      final expiry = op == 'save-coupon' ? await pickCouponExpiry(context) : '';
+      final expiry = await pickSavedExpiry(context, what: op == 'save-coupon' ? 'coupon' : 'gift card');
       if (expiry == null || !mounted) return;
       setState(_selected.clear);
       final msg = await c.saveValues(keys, kind: op == 'save-coupon' ? 'coupon' : 'gift-card', expiry: expiry);

@@ -22,8 +22,9 @@ const savedParam = (value: unknown): Saved => (value === 'coupon' || value === '
 function savedOf(state: AadOSState, pipeline: Pipeline) {
   const rows = pipeline.parser !== 'shop' ? [] : buildRows({ pipelines: state.pipelines, accounts: state.accounts, items: state.items })
     .filter((r) => r.savedKind && r.copyIds.some((id) => id.startsWith(`${pipeline.id}:`)));
-  const coupons = rows.filter((r) => r.savedKind === 'coupon').sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999'));
-  return { coupon: coupons.map((r) => r.key), 'gift-card': rows.filter((r) => r.savedKind === 'gift-card').map((r) => r.key), nextExpiry: coupons[0]?.savedExpiry || '' };
+  const soonest = (kind: Saved) => rows.filter((r) => r.savedKind === kind).sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999'));
+  const coupons = soonest('coupon'), gifts = soonest('gift-card');
+  return { coupon: coupons.map((r) => r.key), 'gift-card': gifts.map((r) => r.key), nextExpiry: coupons[0]?.savedExpiry || '', nextGiftExpiry: gifts[0]?.savedExpiry || '' };
 }
 const keyOf = (item: { accountId?: string; messageId: string }, pipeline: Pipeline) => messageKey(item.accountId || pipeline.accountId, item.messageId);
 
@@ -55,7 +56,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     stores: count(searched.map((item) => String(item.facts.store || ''))).slice(0, 14),
     kind, store, q, showAll, listing, saved,
     // Shopping's saved-value tiles (always shown for Shopping views).
-    savedTiles: pipeline.parser === 'shop' ? { coupon: savedKeys.coupon.length, giftCard: savedKeys['gift-card'].length, nextExpiry: savedKeys.nextExpiry } : null, pages, pageSize: PAGE,
+    savedTiles: pipeline.parser === 'shop' ? { coupon: savedKeys.coupon.length, giftCard: savedKeys['gift-card'].length, nextExpiry: savedKeys.nextExpiry, nextGiftExpiry: savedKeys.nextGiftExpiry } : null, pages, pageSize: PAGE,
     aiAvailable: hasDatabase(),
     aiBlocked: !aiConfigured(state) ? 'Connect the AJMCP gateway in Settings → AI' : !state.ai.enabled ? 'Turn on AI in Settings → AI' : !state.ai.share.email ? 'Allow Email in Settings → AI' : !hasDatabase() ? 'AI drafts need PostgreSQL storage' : '',
     matched: shown.length,

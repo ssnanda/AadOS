@@ -96,13 +96,15 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
 /** Shopping tiles over one view's emails: saved Coupons and Gift Cards always, then each parsed kind present. */
 function shopTiles(rows: InboxRow[], pipelineId: string): ShopTile[] {
   const inView = rows.filter((r) => r.copyIds.some((id) => id.startsWith(`${pipelineId}:`)));
-  const coupons = inView.filter((r) => r.savedKind === 'coupon').map((r) => r.savedExpiry).filter(Boolean).sort();
-  const gifts = inView.filter((r) => r.savedKind === 'gift-card').length;
+  // Expiry is optional for both kinds: count every saved item, show the soonest expiry when any has one.
+  const saved = (kind: string) => { const list = inView.filter((r) => r.savedKind === kind); return { n: list.length, next: list.map((r) => r.savedExpiry).filter(Boolean).sort()[0] || '' }; };
+  const coupons = saved('coupon'), gifts = saved('gift-card');
+  const detail = (x: { n: number; next: string }) => (x.next ? `Next expires ${x.next}` : x.n ? 'No expiry' : 'None saved');
   const kinds = new Map<string, number>();
   for (const r of inView) { const k = r.kinds.find((x) => x.startsWith(`${pipelineId}:`))?.slice(pipelineId.length + 1); if (k) kinds.set(k, (kinds.get(k) || 0) + 1); }
   return [
-    { key: 'saved:coupon', label: 'Coupons', icon: '🎟', tone: 'amber', count: coupons.length, detail: coupons.length ? `Next expires ${coupons[0]}` : 'None saved' },
-    { key: 'saved:gift-card', label: 'Gift Cards', icon: '🎁', tone: 'amber', count: gifts, detail: gifts ? 'No expiry' : 'None saved' },
+    { key: 'saved:coupon', label: 'Coupons', icon: '🎟', tone: 'amber', count: coupons.n, detail: detail(coupons) },
+    { key: 'saved:gift-card', label: 'Gift Cards', icon: '🎁', tone: 'amber', count: gifts.n, detail: detail(gifts) },
     ...[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => { const m = kindMeta(k); return { key: `kind:${k}`, label: m.label, icon: m.icon, tone: m.tone, count: n, detail: '' }; })
   ];
 }
@@ -168,13 +170,12 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         else if (op === 'clear-posted') delete item.posted;
         else if (op === 'importance-high' || op === 'importance-normal') item.importance = op === 'importance-high' ? 'high' : 'normal';
         else if (op === 'clear-importance') delete item.importance;
-        else if (op === 'save-coupon') {
-          // Expiry is optional (rules and quick saves have none): '' = no expiry.
-          if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T12:00:00Z`)))) throw new Error('Choose a valid coupon expiry date.');
-          item.savedValue = { kind: 'coupon', ...(value ? { expiresOn: value } : {}), savedAt: new Date().toISOString() };
+        else if (op === 'save-coupon' || op === 'save-gift-card') {
+          // Expiry is optional for coupons and gift cards (rules and quick saves have none): '' = no expiry.
+          if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T12:00:00Z`)))) throw new Error('Choose a valid expiry date.');
+          item.savedValue = { kind: op === 'save-coupon' ? 'coupon' : 'gift-card', ...(value ? { expiresOn: value } : {}), savedAt: new Date().toISOString() };
           delete item.savedValueDismissed;
         }
-        else if (op === 'save-gift-card') { item.savedValue = { kind: 'gift-card', savedAt: new Date().toISOString() }; delete item.savedValueDismissed; }
         else if (op === 'clear-saved-value') { delete item.savedValue; item.savedValueDismissed = true; }
         else if (op === 'categories') { const list = value.split(',').filter((c) => (CATEGORIES as readonly string[]).includes(c)); if (list.length) item.categories = list; else delete item.categories; }
         else throw new Error('Unknown action.');

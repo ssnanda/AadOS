@@ -14,7 +14,7 @@
   let draftId = $state<number | undefined>(undefined);
   let draftAi = $state(false);
   let controller: AbortController | null = null;
-  const CATS = ['Important', 'Personal', 'Family', 'Bills', 'Payments', 'Receipts', 'Shopping', 'Orders and Deliveries', 'Subscriptions', 'Renewals', 'Appointments', 'Travel', 'Newsletters', 'Promotions', 'Notifications', 'Needs Reply', 'Informational', 'Other'];
+  const CATS = ['Important', 'Personal', 'Family', 'Bills', 'Payments', 'Receipts', 'Shopping', 'Orders and Deliveries', 'Subscriptions', 'Renewals', 'Appointments', 'Travel', 'Newsletters', 'Promotions', 'Notifications', 'Informational', 'Other'];
 
   async function api(payload: Record<string, unknown>, label = '') {
     busy = label || String(payload.op); error = ''; note = '';
@@ -51,7 +51,7 @@
   {#if insight?.insight}{@const i = insight.insight}
     <div class="insight">
       <p><b>{i.summary}</b></p>
-      <div class="tags"><span class="tag">{i.category}</span><span class="tag" class:hi={i.importance === 'high'}>{i.importance} importance</span>{#if i.needsReply}<span class="tag hi">reply suggested</span>{/if}<span class="tag conf {conf(i.confidence)}">{conf(i.confidence)} confidence</span>
+      <div class="tags"><span class="tag">{i.category}</span><span class="tag" class:hi={i.importance === 'high'}>{i.importance} importance</span><span class="tag conf {conf(i.confidence)}">{conf(i.confidence)} confidence</span>
         {#if i.paymentDue}<span class="tag">payment due {i.paymentDue}{i.amount ? ` · ${i.amount}` : ''}</span>{:else if i.amount}<span class="tag">{i.amount}</span>{/if}{#if i.deadline}<span class="tag">deadline {i.deadline}</span>{/if}{#if i.renewalDate}<span class="tag">renews {i.renewalDate}</span>{/if}{#if i.appointment}<span class="tag">appointment {i.appointment}</span>{/if}</div>
       {#if i.reason}<p class="why">Why: {i.reason}</p>{/if}
       {#if i.nextAction}<p class="why">Next: {i.nextAction}</p>{/if}

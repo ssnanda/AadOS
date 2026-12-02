@@ -377,11 +377,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case 'posted':
         _run(() => widget.inbox.setPosted([row.key], !row.posted));
       case 'save-coupon':
-        pickCouponExpiry(context).then((expiry) {
+        pickSavedExpiry(context).then((expiry) {
           if (expiry != null) _run(() => widget.inbox.saveValue(row.key, kind: 'coupon', expiry: expiry));
         });
       case 'save-gift-card':
-        _run(() => widget.inbox.saveValue(row.key, kind: 'gift-card'));
+        pickSavedExpiry(context, what: 'gift card').then((expiry) {
+          if (expiry != null) _run(() => widget.inbox.saveValue(row.key, kind: 'gift-card', expiry: expiry));
+        });
       case 'clear-saved-value':
         _run(() => widget.inbox.saveValue(row.key, kind: ''));
       case 'find':
@@ -748,7 +750,7 @@ class _EmailPage extends StatelessWidget {
               ],
               if (row.savedKind.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Tag(row.savedKind == 'coupon' ? (row.savedExpiry.isEmpty ? 'Coupon' : 'Coupon · expires ${row.savedExpiry}') : 'Gift Card · no expiry', color: AppColors.star),
+                Tag(row.savedKind == 'coupon' ? (row.savedExpiry.isEmpty ? 'Coupon' : 'Coupon · expires ${row.savedExpiry}') : (row.savedExpiry.isEmpty ? 'Gift Card' : 'Gift Card · expires ${row.savedExpiry}'), color: AppColors.star),
               ],
             ],
           ),

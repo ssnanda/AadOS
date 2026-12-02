@@ -88,7 +88,6 @@ class DashboardScreenState extends State<DashboardScreen> {
         );
     final metrics = <(IconData, String, int, InboxQuery, Color)>[
       (Icons.mark_email_unread_outlined, 'Unread', _count('unread'), const InboxQuery(), AppColors.accent),
-      (Icons.reply_outlined, 'Needs reply', _count('needsReply'), const InboxQuery(view: 'needs-reply'), AppColors.action),
       // Property tiles (same views as the inbox's top strip).
       (Icons.home_work_outlined, 'Leads', _count('leads'), const InboxQuery(view: 'leads'), AppColors.follow),
       (Icons.print_outlined, 'Scanned Docs', _count('scans'), const InboxQuery(view: 'scans'), Colors.blueGrey),

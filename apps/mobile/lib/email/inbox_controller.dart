@@ -188,7 +188,7 @@ class InboxController extends ChangeNotifier {
     final touched = [for (final r in rows) if (keys.contains(r.key)) (r, r.action, r.actionReason, r.reviewed)];
     for (final (r, _, _, _) in touched) {
       if (op == 'actionable') {
-        r.action = 'reply';
+        r.action = 'task'; // matches the server ("needs reply" was retired)
         r.actionReason = 'Marked by you';
         r.reviewed = false;
       } else if (op == 'clear-action') {
