@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
-import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedMessages, sharedPeople, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
+import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
 import { sendZoho } from '$lib/server/zoho';
 
 // Zoho shared mailboxes: list boxes, list/search messages, read a body, mark read/unread, move to Trash. Live from Zoho.
@@ -33,8 +33,9 @@ export const POST = async ({ request, locals }) => {
       case 'body': return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id)));
       case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); return json({ ok: true });
       case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); return json({ ok: true });
-      // Tags and assignment. `people` = assignees seen in this box (Zoho has no member list).
-      case 'tags': return json(await withAccount(accountId, async (st, a) => ({ tags: await sharedTags(st, a, address), people: sharedPeople(a, address) })));
+      // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).
+      case 'tags': return json(await withAccount(accountId, async (st, a) => { const [tags, people] = await Promise.all([sharedTags(st, a, address), sharedDirectory(st, a, address)]); return { tags, people }; }));
+      case 'meta': return json(await withAccount(accountId, (st, a) => sharedMeta(st, a, address, id)));
       case 'tag': {
         const tagIds = (Array.isArray(b.tagIds) ? b.tagIds : []).map((x: unknown) => s(x, 20)).filter((x: string) => /^\d+$/.test(x)).slice(0, 50);
         if (!tagIds.length) throw new Error('Pick a tag.');

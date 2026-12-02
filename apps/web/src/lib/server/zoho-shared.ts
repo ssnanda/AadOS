@@ -65,7 +65,25 @@ export async function sharedBoxes(state: AadOSState, account: MailAccount, fresh
 declare global { var __aadosSharedPeople: Map<string, Record<string, string>> | undefined; }
 const peopleCache = () => (globalThis.__aadosSharedPeople ??= new Map());
 export const sharedPeople = (account: MailAccount, address: string) => peopleCache().get(`${account.id}|${address}`) || {};
-const ids = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? String((x as Raw).tagId ?? (x as Raw).labelId ?? (x as Raw).id ?? '') : String(x ?? ''))).filter((x) => /^\d+$/.test(x)) : []);
+const ids = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? String((x as Raw).tagId ?? (x as Raw).labelId ?? (x as Raw).zuid ?? (x as Raw).id ?? '') : String(x ?? ''))).filter((x) => /^\d+$/.test(x)) : []);
+// Applied tags and assignees, wherever they sit in a list item or "Get a message" response. Documented: labels.groupLabels
+// (shared tags) / labels.userLabels, ownership.assigneeList. Top-level `tags` is read only when it holds IDs (in the
+// documented shape labels.tags are text mentions, not tags). `null` = the response doesn't carry the field at all.
+function appliedMeta(i: Raw): { tags: string[] | null; assignees: string[] | null } {
+  const g = deepFind(i, 'groupLabels'), u = deepFind(i, 'userLabels'), a = deepFind(i, 'assigneeList');
+  const top = ids(i.tags);
+  const has = g !== undefined || u !== undefined || top.length > 0;
+  return { tags: has ? [...new Set([...top, ...ids(g), ...ids(u)])] : null, assignees: a !== undefined ? ids(a) : null };
+}
+/** Remember user ID → name pairs from a response's userInfo. */
+function rememberPeople(account: MailAccount, address: string, data: Raw | undefined): Record<string, string> {
+  const info = data?.userInfo && typeof data.userInfo === 'object' ? data.userInfo as Raw : {};
+  const key = `${account.id}|${address}`;
+  const people = { ...(peopleCache().get(key) || {}) };
+  for (const [k, v] of Object.entries(info)) { const name = typeof v === 'string' ? v : String((v as Raw)?.name ?? (v as Raw)?.displayName ?? (v as Raw)?.emailAddress ?? ''); if (name) people[k] = entities(name); }
+  peopleCache().set(key, people);
+  return people;
+}
 // Requested explicitly: the default field list leaves out ownership/labels. Falls back to the default if Zoho rejects it.
 const LIST_FIELDS = 'messageId,title,fromAddress,toAddress,createdAt,unread,summary,hasAttachments,senderName,tags,labels,ownership';
 
@@ -75,18 +93,12 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
   try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(LIST_FIELDS)}`); }
   catch { body = await zohoRequest(state, account, 'GET', base); }
   const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
-  const info = body.data?.userInfo && typeof body.data.userInfo === 'object' ? body.data.userInfo as Raw : {};
-  const key = `${account.id}|${address}`;
-  const people = { ...(peopleCache().get(key) || {}) };
-  for (const [k, v] of Object.entries(info)) { const name = typeof v === 'string' ? v : String((v as Raw)?.name ?? (v as Raw)?.displayName ?? (v as Raw)?.emailAddress ?? ''); if (name) people[k] = entities(name); }
-  peopleCache().set(key, people);
+  const people = rememberPeople(account, address, body.data);
   const messages = items.map((i) => ({
     id: deepStr(i, ['messageId']), subject: entities(deepStr(i, ['title', 'subject']) || '(no subject)'), from: entities(deepStr(i, ['fromAddress', 'senderName'])), to: entities(deepStr(i, ['toAddress'])),
     summary: entities(deepStr(i, ['summary'])), at: time(deepFind(i, 'createdAt')), unread: bool(deepFind(i, 'unread')), attachments: bool(deepFind(i, 'hasAttachments')),
-    // Tag IDs: Zoho doesn't say where applied tags appear; top-level tags and labels.userLabels/groupLabels are read and the
-    // page shows only IDs that match the mailbox's tag list.
-    tags: [...new Set([...ids(i.tags), ...ids(i.labels?.userLabels), ...ids(i.labels?.groupLabels)])],
-    assignees: ids(i.ownership?.assigneeList)
+    // The page shows only tag IDs that match the mailbox's tag list.
+    tags: appliedMeta(i).tags ?? [], assignees: appliedMeta(i).assignees ?? []
   })).filter((m) => m.id);
   for (const m of messages) msgCache().set(`${account.id}|${m.id}`, m);
   return { messages, next: items.length === limit ? start + limit : null, people };
@@ -95,9 +107,35 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
 // ── Tags and assignment (documented v2 endpoints) ──
 export type SharedTag = { id: string; name: string; color: string };
 const box = (address: string) => `/v2/sharedmailbox/${encodeURIComponent(address)}`;
+// Documented: data.tags[] of { tagId, tagName, tagColor }; the endpoint's own `fields` doc uses label* names, so both
+// spellings (and a bare data array) are read.
 export async function sharedTags(state: AadOSState, account: MailAccount, address: string): Promise<SharedTag[]> {
   const r = await zohoRequest(state, account, 'GET', `${box(address)}/tags`);
-  return (Array.isArray(r.data?.tags) ? r.data.tags : []).map((t: Raw) => ({ id: String(t.tagId ?? ''), name: entities(String(t.tagName ?? '')), color: String(t.tagColor || '#8a95a8') })).filter((t: SharedTag) => t.id);
+  const d = r.data;
+  const list: Raw[] = Array.isArray(d) ? d : Array.isArray(d?.tags) ? d.tags : Array.isArray(d?.labels) ? d.labels : [];
+  return list.map((t) => ({ id: String(t.tagId ?? t.labelId ?? t.id ?? ''), name: entities(String(t.tagName ?? t.labelName ?? t.displayName ?? t.name ?? '')), color: String(t.tagColor || t.labelColor || t.color || '#8a95a8') }))
+    .filter((t) => /^\d+$/.test(t.id) && t.name).sort((a, b) => a.name.localeCompare(b.name));
+}
+/** Live tags and assignees of one message (opening a message re-reads them, so the list can't show stale ones). */
+export async function sharedMeta(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ tags: string[] | null; assignees: string[] | null; people: Record<string, string> }> {
+  const path = `${box(address)}/messages/${encodeURIComponent(id)}`;
+  let r: Raw;
+  try { r = await zohoRequest(state, account, 'GET', `${path}?fields=${encodeURIComponent('messageId,labels,ownership,tags')}`); }
+  catch { r = await zohoRequest(state, account, 'GET', path); }
+  const meta = appliedMeta(r.data ?? {});
+  const people = rememberPeople(account, address, r.data);
+  const m = msgCache().get(`${account.id}|${id}`);
+  if (m) { if (meta.tags) m.tags = meta.tags; if (meta.assignees) m.assignees = meta.assignees; }
+  return { ...meta, people };
+}
+/** Everyone the Assign menu can offer. Zoho has no member list for a shared mailbox, so names come from userInfo of
+ *  the box's assigned / all views (newest 200 each): everyone assigned there, plus every sender/commenter Zoho names. */
+export async function sharedDirectory(state: AadOSState, account: MailAccount, address: string): Promise<Record<string, string>> {
+  await Promise.allSettled(['assigned', 'all'].map(async (view) => {
+    const r = await zohoRequest(state, account, 'GET', `${box(address)}/messages/${view}?start=0&limit=200`);
+    rememberPeople(account, address, r.data);
+  }));
+  return sharedPeople(account, address);
 }
 export async function createSharedTag(state: AadOSState, account: MailAccount, address: string, name: string, color: string): Promise<SharedTag> {
   const r = await zohoRequest(state, account, 'POST', `${box(address)}/tags`, { tagName: name, tagColor: color });

@@ -150,9 +150,12 @@ class SharedListScreen extends StatefulWidget {
 
 class _SharedListScreenState extends State<SharedListScreen> {
   final List<SharedMsg> _msgs = [];
-  // Tags and assignees of this box. Zoho has no member list: `people` (user ID → name) is everyone seen as an assignee.
+  // Tags and assignees of this box. Zoho has no member list: `people` (user ID → name) is everyone Zoho names in the
+  // box's assigned/all views. `tagError` = why the tag list failed (shown instead of "no tags").
   List<SharedTag> tags = [];
+  String tagError = '';
   Map<String, String> people = {};
+  List<MapEntry<String, String>> get peopleSorted => people.entries.toList()..sort((a, b) => a.value.toLowerCase().compareTo(b.value.toLowerCase()));
   SharedTag? tagById(String id) => tags.where((t) => t.id == id).firstOrNull;
   String assigneeOf(SharedMsg m) => m.assignees.map((id) => people[id] ?? 'Assigned').join(', ');
 
@@ -162,9 +165,25 @@ class _SharedListScreenState extends State<SharedListScreen> {
       if (!mounted) return;
       setState(() {
         tags = maps(r['tags']).map(SharedTag.new).toList();
+        tagError = '';
         people = {...people, ...mapOf(r['people']).map((k, v) => MapEntry(k, str(v)))};
       });
-    } on ApiException {/* tags are optional */}
+    } on ApiException catch (e) {
+      if (mounted) setState(() => tagError = e.message);
+    }
+  }
+
+  /// Re-reads one message's tags and assignee from Zoho when it is opened (list rows may not carry them).
+  Future<void> loadMeta(SharedMsg m) async {
+    try {
+      final r = await widget.api.op('meta', {..._where, 'id': m.id});
+      if (!mounted) return;
+      setState(() {
+        if (r['tags'] is List) m.tags = [for (final t in r['tags'] as List) '$t'];
+        if (r['assignees'] is List) m.assignees = [for (final t in r['assignees'] as List) '$t'];
+        people = {...people, ...mapOf(r['people']).map((k, v) => MapEntry(k, str(v)))};
+      });
+    } on ApiException {/* keep what the list said */}
   }
 
   Future<String?> toggleTag(SharedMsg m, SharedTag t) async {
@@ -462,6 +481,7 @@ class _SharedReaderState extends State<_SharedReader> {
       _body = null;
       _note = '';
     });
+    widget.list.loadMeta(m).then((_) { if (mounted) setState(() {}); });
     try {
       // The next few are fetched while this one is read.
       widget.list.prefetch(_msgs.skip(i + 1).take(3));
@@ -508,7 +528,7 @@ class _SharedReaderState extends State<_SharedReader> {
           padding: EdgeInsets.fromLTRB(8, 0, 8, MediaQuery.of(c).viewInsets.bottom + 12),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Padding(padding: EdgeInsets.fromLTRB(12, 0, 12, 6), child: Text('Tags', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
-            if (widget.list.tags.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No tags in this mailbox yet.')),
+            if (widget.list.tags.isEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(widget.list.tagError.isNotEmpty ? "Couldn't load tags: ${widget.list.tagError}" : 'No tags in this mailbox yet.')),
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.5),
               child: ListView(shrinkWrap: true, children: [
@@ -575,7 +595,7 @@ class _SharedReaderState extends State<_SharedReader> {
             child: ListView(shrinkWrap: true, children: [
               ListTile(dense: true, leading: const Icon(Icons.person_off_outlined), title: const Text('Unassigned'), selected: m.assignees.isEmpty, onTap: () => pick(c)),
               if (me.contains('@')) ListTile(dense: true, leading: const Icon(Icons.person_outline), title: Text('Me ($me)'), onTap: () => pick(c, mail: me)),
-              for (final e in widget.list.people.entries)
+              for (final e in widget.list.peopleSorted)
                 ListTile(dense: true, leading: const Icon(Icons.groups_outlined), title: Text(e.value), selected: m.assignees.contains(e.key), onTap: () => pick(c, id: e.key)),
             ]),
           ),

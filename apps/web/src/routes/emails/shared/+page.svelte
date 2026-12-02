@@ -43,13 +43,22 @@
   }
   // Tags and assignment (Zoho shared-mailbox tags; assignees seen in this box, plus Me, plus any email).
   type Tag = { id: string; name: string; color: string };
-  let boxTags = $state<Tag[]>([]), people = $state<Record<string, string>>({}), tagMenu = $state(false), assignMenu = $state(false), newTag = $state(''), assignEmail = $state('');
+  let boxTags = $state<Tag[]>([]), tagError = $state(''), people = $state<Record<string, string>>({}), tagMenu = $state(false), assignMenu = $state(false), newTag = $state(''), assignEmail = $state('');
   const tagById = $derived(new Map(boxTags.map((t) => [t.id, t])));
   const myEmail = $derived(accounts.find((a) => a.accountId === sel?.accountId)?.email || '');
   async function loadTags() {
     if (!sel) return;
-    try { const r = await api('tags', { accountId: sel.accountId, address: sel.address }); boxTags = r.tags; people = { ...people, ...r.people }; } catch (e) { notice = (e as Error).message; }
+    try { const r = await api('tags', { accountId: sel.accountId, address: sel.address }); boxTags = r.tags; tagError = ''; people = { ...people, ...r.people }; } catch (e) { tagError = (e as Error).message; }
   }
+  // Opening a message re-reads its tags and assignee from Zoho (list rows may not carry them).
+  async function loadMeta(m: Msg) {
+    if (!sel) return;
+    try {
+      const r = await api('meta', { accountId: sel.accountId, address: sel.address, id: m.id });
+      if (r.tags) m.tags = r.tags; if (r.assignees) m.assignees = r.assignees; if (r.people) people = { ...people, ...r.people };
+    } catch { /* keep what the list said */ }
+  }
+  const peopleSorted = $derived(Object.entries(people).sort((a, b) => a[1].localeCompare(b[1])));
   async function toggleTag(m: Msg, t: Tag) {
     const add = !m.tags.includes(t.id), before = m.tags;
     m.tags = add ? [...m.tags, t.id] : m.tags.filter((x) => x !== t.id);
@@ -107,6 +116,7 @@
   async function show(m: Msg) {
     open = m;
     void loadAtts(m);
+    void loadMeta(m);
     const cached = ready.get(bodyKey(m));
     body = cached ?? null;
     if (m.unread) void markPreviewRead(m);
@@ -213,13 +223,13 @@
     {#if open}<section class="pane">
       <header><button class="back" onclick={() => { open = null; body = null; }}>✕</button><div><h3>{open.subject}</h3><small>{open.from}{open.to ? ` → ${open.to}` : ''} · {new Date(open.at).toLocaleString()}</small></div>
         <div class="acts"><div class="pair"><button class="del" onclick={() => open && trash(open)}>🗑 Delete</button><button class="alt del" onclick={() => open && trashClose(open)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => open && unread(open)}>✉ Unread</button><button class="alt" onclick={() => open && unread(open, true)}>Unread &amp; close</button></div><button onclick={() => open && (compose = { to: open.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(open.subject) ? open.subject : `Re: ${open.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => open && (asanaFor = { name: open.subject, notes: `From: ${open.from}\nTo: ${open.to}\nDate: ${new Date(open.at).toLocaleString()}\nShared mailbox: ${sel?.name}\n\n${body?.text || open.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}<span class="rel"><button class:on={tagMenu} onclick={() => { tagMenu = !tagMenu; assignMenu = false; }}>🏷 Tags{#if open?.tags.some((t) => tagById.has(t))} ({open?.tags.filter((t) => tagById.has(t)).length}){/if}</button>
-          {#if tagMenu && open}{@const o = open}<div class="menu">{#each boxTags as t (t.id)}<label><input type="checkbox" checked={o.tags.includes(t.id)} onchange={() => toggleTag(o, t)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{:else}<small class="muted">No tags in this mailbox yet.</small>{/each}
+          {#if tagMenu && open}{@const o = open}<div class="menu">{#each boxTags as t (t.id)}<label><input type="checkbox" checked={o.tags.includes(t.id)} onchange={() => toggleTag(o, t)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{:else}<small class="muted">{tagError ? `Couldn't load tags: ${tagError}` : 'No tags in this mailbox yet.'}</small>{/each}
             <form class="mrow" onsubmit={(e) => { e.preventDefault(); createTag(o); }}><input bind:value={newTag} placeholder="New tag"><button disabled={!newTag.trim()}>Add</button></form></div>{/if}</span>
         <span class="rel"><button class:on={assignMenu} onclick={() => { assignMenu = !assignMenu; tagMenu = false; }}>👤 {open && assignee(open) ? assignee(open) : 'Assign'}</button>
           {#if assignMenu && open}{@const o = open}<div class="menu">
             <button class="mi" onclick={() => assign(o, {})}>Unassigned</button>
             {#if myEmail}<button class="mi" onclick={() => assign(o, { assigneeEmail: myEmail })}>Me ({myEmail})</button>{/if}
-            {#each Object.entries(people) as [pid, pname] (pid)}<button class="mi" class:cur={o.assignees.includes(pid)} onclick={() => assign(o, { assigneeId: pid })}>{pname}</button>{/each}
+            {#each peopleSorted as [pid, pname] (pid)}<button class="mi" class:cur={o.assignees.includes(pid)} onclick={() => assign(o, { assigneeId: pid })}>{pname}</button>{/each}
             <form class="mrow" onsubmit={(e) => { e.preventDefault(); if (assignEmail.trim()) { assign(o, { assigneeEmail: assignEmail.trim() }); assignEmail = ''; } }}><input type="email" bind:value={assignEmail} placeholder="Assign to email"><button disabled={!assignEmail.trim()}>Assign</button></form></div>{/if}</span>
         <nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
