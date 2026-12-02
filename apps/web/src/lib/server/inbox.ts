@@ -4,9 +4,9 @@ import type { LegacyTabId, MailAccount, Pipeline, PipelineItem, TabId, TabRule, 
 import { classify, couponExpiry, detectAction, importance, type ActionKind } from './categories.ts';
 import { recipients } from '../recipients.ts';
 
-export type InboxView = 'inbox' | 'all' | 'unread' | 'unread-today' | 'unread-week' | 'unread-month' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
+export type InboxView = 'inbox' | 'all' | 'unread' | 'unread-today' | 'unread-week' | 'unread-month' | 'unread-older' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'rent';
 export type InboxQuery = {
-  /** Local midnight today (ms) in the user's time zone, for the unread-today/week/month views. */
+  /** Local midnight today (ms) in the user's time zone, for the unread-today/week/month/older views. */
   dayStart?: number;
   view?: InboxView; account?: string; provider?: string; sender?: string; from?: string; to?: string;
   read?: 'read' | 'unread' | 'all' | ''; category?: string; importance?: 'high' | ''; pipeline?: string; thread?: string; folder?: string;
@@ -33,7 +33,7 @@ export type InboxRow = {
 };
 export type InboxResult = {
   rows: InboxRow[]; total: number; page: number; pageSize: number; pages: number;
-  counts: { inbox: number; all: number; unread: number; unreadToday: number; unreadWeek: number; unreadMonth: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
+  counts: { inbox: number; all: number; unread: number; unreadToday: number; unreadWeek: number; unreadMonth: number; unreadOlder: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
 };
 
 export const RECENT_DAYS = 7;
@@ -252,16 +252,19 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
 
   // Counts reflect the whole (deduplicated) mailbox, narrowed only by account/provider scope.
   const scoped = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider) && (!query.folder || r.folders.includes(query.folder)));
-  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, unreadToday: 0, unreadWeek: 0, unreadMonth: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, rent: 0, categories: {}, accounts: {} };
-  // Unread received today / in the last 7 days / last 30 days (today included), by the user's local midnight.
-  const day0 = query.dayStart ?? now - (now % 86_400_000), since = { 'unread-today': day0, 'unread-week': day0 - 6 * 86_400_000, 'unread-month': day0 - 29 * 86_400_000 } as Record<string, number>;
-  const recentUnread = (r: InboxRow, v: string) => r.unread && Date.parse(r.receivedAt) >= since[v];
+  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, unreadToday: 0, unreadWeek: 0, unreadMonth: 0, unreadOlder: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, rent: 0, categories: {}, accounts: {} };
+  // Unread by age, non-overlapping, from the user's local midnight: Today; Last week = yesterday to 7 days back;
+  // Last month = 8–30 days back; Month before = 31–60 days back. Each view is [start, end).
+  const DAY = 86_400_000, day0 = query.dayStart ?? now - (now % DAY);
+  const since: Record<string, [number, number]> = { 'unread-today': [day0, Infinity], 'unread-week': [day0 - 7 * DAY, day0], 'unread-month': [day0 - 30 * DAY, day0 - 7 * DAY], 'unread-older': [day0 - 60 * DAY, day0 - 30 * DAY] };
+  const recentUnread = (r: InboxRow, v: string) => { const t = Date.parse(r.receivedAt), [a, b] = since[v]; return r.unread && t >= a && t < b; };
   for (const r of scoped) {
     if (r.inInbox) counts.inbox++;
     if (r.unread) counts.unread++;
     if (recentUnread(r, 'unread-today')) counts.unreadToday++;
     if (recentUnread(r, 'unread-week')) counts.unreadWeek++;
     if (recentUnread(r, 'unread-month')) counts.unreadMonth++;
+    if (recentUnread(r, 'unread-older')) counts.unreadOlder++;
     if (r.importance === 'high') counts.important++;
     if (needsReply(r)) counts.needsReply++;
     if (!r.unread) counts.read++;

@@ -244,11 +244,20 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, P2P) and All mail, with counts.
-  // Today / Week / Month: unread only, received today, in the last 7 days, in the last 30 days.
-  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Week', 'unread-month': 'Month', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
+  // Age chips, unread only and non-overlapping: Today; Last week = yesterday–7 days back; Last month = 8–30; Month before = 31–60.
+  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Last week', 'unread-month': 'Last month', 'unread-older': 'Month before', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
   // Same rule as the web: these tabs show only when they have something (or are the one open).
   static const _hideWhenEmpty = {'leads', 'scans', 'rentec', 'cashapp'};
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
+  // Age chips also hide when empty or when they hold every unread message (Unread already shows them).
+  static const _ageViews = {'unread-today', 'unread-week', 'unread-month', 'unread-older'};
+  bool _showView(String v) {
+    if (c.query.view == v) return true;
+    final n = c.count(v);
+    if (_hideWhenEmpty.contains(v)) return n > 0;
+    if (_ageViews.contains(v)) return n > 0 && n != c.count('unread');
+    return true;
+  }
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'unread-older': Icons.history, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(
@@ -257,7 +266,7 @@ class _InboxScreenState extends State<InboxScreen> {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
           children: [
-            for (final e in _viewNames.entries.where((e) => !_hideWhenEmpty.contains(e.key) || c.count(e.key) > 0 || c.query.view == e.key))
+            for (final e in _viewNames.entries.where((e) => _showView(e.key)))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(

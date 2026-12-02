@@ -19,7 +19,7 @@ import { rangeUtc, todayIn } from '../calendar/view';
 export type ShopTile = { key: string; label: string; icon: string; tone: string; count: number; detail: string };
 
 // Tabs: unread, recent, smart views, all. Older views (important, needs-reply, inbox, read) still work for existing links.
-const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
+const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'unread-older', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
 
 /** URL parameters → inbox query (unknown values fall back to the defaults). */
 export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {

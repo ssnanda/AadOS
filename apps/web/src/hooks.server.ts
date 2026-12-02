@@ -45,6 +45,9 @@ export const handle: Handle = async ({ event, resolve }) => {
   const response = await resolve(event);
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'no-referrer');
-  response.headers.set('X-Frame-Options', 'DENY');
+  // The mail viewer embeds attachments through our authenticated, same-origin proxy.
+  // Keep every other AadOS page unframeable, while allowing that one response to
+  // render in the viewer's PDF/image preview iframe.
+  response.headers.set('X-Frame-Options', event.url.pathname === '/emails/attachment' ? 'SAMEORIGIN' : 'DENY');
   return response;
 };
