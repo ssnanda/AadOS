@@ -49,7 +49,13 @@ const listWith = async (e: Record<string, string | undefined>) => {
   if (!probe.config) throw new Error(probe.status.problem);
   return listBucketNames(probe.config);
 };
-const message = (e: unknown) => (e instanceof Error && !('$metadata' in e) && !/fetch failed|ECONN|ENOTFOUND/.test(e.message) ? e.message : storageError(e));
+/** Validator messages name env variables; on this page, name the field instead. */
+const field = (m: string) => m.replace('AADOS_S3_ENDPOINT is not a valid URL', 'Endpoint must be a full URL, e.g. https://files.example.com')
+  .replace('AADOS_S3_BUCKET is missing or invalid', 'Bucket name is missing or invalid (3–63 lowercase letters, digits, dots, hyphens)')
+  .replace('AADOS_S3_ACCESS_KEY / AADOS_S3_SECRET_KEY missing', 'Access key and secret key are both required');
+/** True when the error came from RustFS itself (not from validating the form). */
+const remote = (e: unknown) => !(e instanceof Error) || '$metadata' in e || /fetch failed|ECONN|ENOTFOUND/.test(e.message);
+const message = (e: unknown) => field(!remote(e) ? (e as Error).message : storageError(e));
 
 export const actions: Actions = {
   save: async ({ request }) => {
@@ -63,7 +69,7 @@ export const actions: Actions = {
     // Validate with the same rules the adapter uses (HTTPS, bucket name, both keys) before saving anything.
     // The submitted values must be valid on their own (an environment variable may override them today, but not forever).
     const probe = storageConfigFromEnv({ AADOS_S3_ENDPOINT: next.endpoint, AADOS_S3_BUCKET: next.bucket, AADOS_S3_ACCESS_KEY: next.accessKey, AADOS_S3_SECRET_KEY: next.secretKey, AADOS_S3_PREFIX: next.prefix, AADOS_ALLOW_HTTP_HOSTS: env.AADOS_ALLOW_HTTP_HOSTS });
-    if (!probe.config && probe.status.problem !== 'Not configured' && !(f.get('clearKeys') === 'on' && /ACCESS_KEY/.test(probe.status.problem))) return fail(400, { error: probe.status.problem });
+    if (!probe.config && probe.status.problem !== 'Not configured' && !(f.get('clearKeys') === 'on' && /ACCESS_KEY/.test(probe.status.problem))) return fail(400, { error: field(probe.status.problem) });
     await updateState((s) => { s.integrations.s3 = next; });
     return { message: 'Storage settings saved.' };
   },
@@ -73,7 +79,7 @@ export const actions: Actions = {
     try {
       if (!e.AADOS_S3_BUCKET) { const names = await listWith(e); return { message: `Endpoint and keys work. ${names.length} bucket(s) visible; pick one.`, buckets: names }; }
       const probe = storageConfigFromEnv(e);
-      if (!probe.config) return fail(400, { error: probe.status.problem });
+      if (!probe.config) return fail(400, { error: field(probe.status.problem) });
       await createStorage(probe.config).test();
       const current = storageConfigFromEnv(s3Env(await readState())).config;
       if (current && current.endpoint === probe.config.endpoint && current.bucket === probe.config.bucket) await updateState((s) => { s.storageOk = new Date().toISOString(); });
@@ -84,6 +90,6 @@ export const actions: Actions = {
   buckets: async ({ request }) => {
     const { env: e } = await typed(await request.formData());
     try { const names = await listWith(e); return { message: names.length ? `${names.length} bucket(s) visible to this key.` : 'No buckets visible to this key.', buckets: names }; }
-    catch (err) { return fail(400, { error: `${message(err)}. A key limited to one bucket may not be allowed to list buckets; type the name instead.` }); }
+    catch (err) { return fail(400, { error: remote(err) ? `${message(err)}. A key limited to one bucket may not be allowed to list buckets; type the name instead.` : message(err) }); }
   }
 };
