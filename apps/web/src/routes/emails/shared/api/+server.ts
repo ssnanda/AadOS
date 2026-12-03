@@ -1,10 +1,15 @@
 import { json } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
-import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, forgetFacets, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
+import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
 import { sendZoho } from '$lib/server/zoho';
+import { rangeUtc, todayIn } from '$lib/calendar/view';
+import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
+import * as store from '$lib/server/shared-store';
+import { hasDatabase } from '$lib/server/aados-store';
 
-// Zoho shared mailboxes: list boxes, list/search messages, read a body, mark read/unread, move to Trash. Live from Zoho.
+// Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
+// and changes are written to the stored copy as soon as Zoho accepted them.
 const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
 
 export const POST = async ({ request, locals }) => {
@@ -21,6 +26,10 @@ export const POST = async ({ request, locals }) => {
   try {
     switch (op) {
       case 'boxes': {
+        if (b.fresh !== true && hasDatabase()) {
+          const rows = await sharedDb().then((db) => store.boxes(db, visible.map((a) => a.id))).catch(() => []), { errors } = sharedSyncState();
+          if (rows.length) return json({ accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0 })) })) });
+        }
         const out: { accountId: string; email: string; boxes: Awaited<ReturnType<typeof sharedBoxes>>; error: string }[] = [];
         for (const a of visible) {
           try { out.push({ accountId: a.id, email: a.email, boxes: await withAccount(a.id, (st, x) => sharedBoxes(st, x, b.fresh === true)), error: '' }); }
@@ -28,31 +37,67 @@ export const POST = async ({ request, locals }) => {
         }
         return json({ accounts: out });
       }
+      // Check Zoho for new mail now; answers after 20 s at most (the sync itself carries on).
+      case 'sync': { const p = syncShared().catch(() => undefined); await Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]); return json({ ok: true }); }
+      // The stored copy: one mailbox (accountId + address) or every shared mailbox, each once.
+      case 'feed': {
+        const db = await sharedDb(), state = await readState(), tz = state.prefs.timeZone, taken = new Set<string>();
+        const rank = new Map(visible.map((a, i) => [a.id, i])), all = (await store.boxes(db, visible.map((a) => a.id))).sort((x, y) => rank.get(x.accountId)! - rank.get(y.accountId)!);
+        const boxes = all.filter((x) => (!accountId || x.accountId === accountId) && (!address || x.address === address) && !taken.has(x.address) && taken.add(x.address));
+        const waiting = boxes.filter((x) => !x.syncedAt && !x.error).length;
+        const first = !boxes.length && !sharedSyncState().doneAt && visible.length > 0;
+        if (waiting || first) void syncShared().catch(() => undefined);
+        const f = b.filter && typeof b.filter === 'object' ? b.filter : {}, day = (v: unknown, end = false) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? Date.parse(rangeUtc([String(v)], tz)[end ? 'to' : 'from']) : 0);
+        const unreadOnly = b.unreadOnly === true, members = [...new Set(boxes.flatMap((x) => x.members.map((m) => m.id || m.email)))], tag = s(b.tag, 200);
+        const c = b.cursor && typeof b.cursor === 'object' && Number.isFinite(Number(b.cursor.at)) ? { at: Number(b.cursor.at), id: s(b.cursor.id, 100) } : null;
+        // Unread is always complete (its tabs and tiles count it); All mail pages through the history.
+        const counts = unreadOnly ? null : await store.tally(db, boxes, members);
+        if (b.tallyOnly === true) return json({ tally: counts });
+        const { rows, more } = await store.feed(db, {
+          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
+          ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => t.name.trim().toLowerCase() === tag).map((t) => t.id) : undefined, who: s(b.who, 320) || undefined, members })
+        });
+        const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
+        return json({
+          messages: rows.map((m) => ({ ...m, box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts,
+          boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
+          waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
+          dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)
+        });
+      }
       case 'list': return json(await withAccount(accountId, (st, a) => sharedMessages(st, a, address, b.unreadOnly === true, Number(b.start) || 0, Math.min(200, Math.max(1, Number(b.limit) || 50)))));
       case 'search': { const q = s(b.q, 200).trim(); if (q.length < 2) throw new Error('Type at least 2 characters.'); return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, q, b.unreadOnly === true))); }
       case 'body': return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id)));
-      case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); return json({ ok: true });
-      case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); return json({ ok: true });
+      case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); await noteShared(accountId, address, id, { unread: b.read === false }); return json({ ok: true });
+      case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); await noteShared(accountId, address, id, { gone: true }); return json({ ok: true });
       // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).
       case 'tags': return json(await withAccount(accountId, async (st, a) => { const [tags, members] = await Promise.all([sharedTags(st, a, address), sharedMembers(st, a, address)]); const people = await sharedDirectory(st, a, address); return { tags, people, members }; }));
       // Newest messages of the view (up to 1000), for the member/tag filter rows and their counts.
       case 'facets': return json(await withAccount(accountId, (st, a) => sharedFacets(st, a, address, b.fresh === true)));
-      case 'meta': return json(await withAccount(accountId, (st, a) => sharedMeta(st, a, address, id)));
+      case 'meta': {
+        const m = await withAccount(accountId, (st, a) => sharedMeta(st, a, address, id));
+        await noteShared(accountId, address, id, { tags: m.tags?.length ? m.tags : undefined, assignees: m.assignees?.length ? m.assignees : undefined }); // an empty answer is not proof of no tags
+        return json(m);
+      }
       case 'tag': {
         const tagIds = (Array.isArray(b.tagIds) ? b.tagIds : []).map((x: unknown) => s(x, 20)).filter((x: string) => /^\d+$/.test(x)).slice(0, 50);
         if (!tagIds.length) throw new Error('Pick a tag.');
-        await withAccount(accountId, (st, a) => tagShared(st, a, address, id, tagIds, b.add !== false)); return json({ ok: true });
+        await withAccount(accountId, (st, a) => tagShared(st, a, address, id, tagIds, b.add !== false)); await noteShared(accountId, address, id, b.add !== false ? { addTags: tagIds } : { removeTags: tagIds }); return json({ ok: true });
       }
       case 'newTag': {
         const name = s(b.name, 200).trim(), color = /^#[0-9a-f]{6}$/i.test(s(b.color, 7)) ? s(b.color, 7) : '#3157de';
         if (!name) throw new Error('Name the tag.');
-        return json({ tag: await withAccount(accountId, (st, a) => createSharedTag(st, a, address, name, color)) });
+        const tag = await withAccount(accountId, (st, a) => createSharedTag(st, a, address, name, color));
+        if (hasDatabase()) await sharedDb().then(async (db) => { const x = (await store.boxes(db, [accountId])).find((v) => v.address === address); if (x) await store.saveBox(db, accountId, address, { tags: [...x.tags, tag] }); }).catch((e) => console.warn('[aados] new tag not stored:', e instanceof Error ? e.message : e));
+        return json({ tag });
       }
       case 'assign': {
         const assigneeId = /^\d{1,19}$/.test(s(b.assigneeId, 19)) ? s(b.assigneeId, 19) : undefined;
         const email = s(b.assigneeEmail, 320).trim();
         if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
-        await withAccount(accountId, (st, a) => assignShared(st, a, address, id, { assigneeId, assigneeEmail: assigneeId ? undefined : email || undefined })); return json({ ok: true });
+        await withAccount(accountId, (st, a) => assignShared(st, a, address, id, { assigneeId, assigneeEmail: assigneeId ? undefined : email || undefined }));
+        const known = email && hasDatabase() ? await sharedDb().then((db) => store.boxes(db, [accountId])).then((l) => l.find((x) => x.address === address)?.members.find((x) => x.email === email.toLowerCase())).catch(() => undefined) : undefined;
+        await noteShared(accountId, address, id, { assignees: assigneeId ? [assigneeId] : email ? [known?.id || known?.email || '?'] : [] }); return json({ ok: true });
       }
       case 'send': {
         if (!visible.find((a) => a.id === accountId)?.canSend) throw new Error('Allow changes for this Zoho account in Settings → Emails.');

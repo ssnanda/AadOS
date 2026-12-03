@@ -115,12 +115,12 @@ export type Facet = { id: string; messages: SharedMessage[] };
 // clients take read/unread from this list (otherwise e.g. every DONE email counted as unread).
 export type Facets = { tags: Facet[]; members: Facet[]; assigned: SharedMessage[] | null; unassigned: SharedMessage[]; unread: string[] };
 const FACET_FIELDS = 'messageId,title,summary,fromAddress,toAddress,createdAt,unread,hasAttachments,senderName,threadId,threadCount';
-async function pages(state: AadOSState, account: MailAccount, path: string, cap = 1000): Promise<SharedMessage[]> {
+async function pages(state: AadOSState, account: MailAccount, path: string, cap = 1000, fields = FACET_FIELDS): Promise<SharedMessage[]> {
   const out: SharedMessage[] = [];
   for (let start = 0; start < cap; start += 200) {
     const base = `${path}${path.includes('?') ? '&' : '?'}start=${start}&limit=200`;
     let body: Raw;
-    try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(FACET_FIELDS)}`); }
+    try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(fields)}`); }
     catch { body = await zohoRequest(state, account, 'GET', base); }
     const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
     out.push(...items.map(toMsg).filter((m) => m.id));
@@ -151,6 +151,22 @@ export function sharedFacets(state: AadOSState, account: MailAccount, address: s
   cache.set(key, { at: Date.now(), p });
   p.catch(() => { if (cache.get(key)?.p === p) cache.delete(key); });
   return p;
+}
+
+/** Who has which tag and who is assigned, for the stored copy: complete lists, and an error rather than a partial answer
+ *  (a missing list would look like removed tags). `who` = false when assignees could not be read. */
+export async function sharedLabels(state: AadOSState, account: MailAccount, address: string) {
+  const tags = await sharedTags(state, account, address), members = await sharedMembers(state, account, address), b = box(address);
+  const found = new Map<string, { m: SharedMessage; tags: Set<string>; who: Set<string> }>();
+  const at = (m: SharedMessage) => { let x = found.get(m.id); if (!x) { x = { m, tags: new Set(), who: new Set() }; found.set(m.id, x); } return x; };
+  await limited(tags, 2, async (t) => { for (const m of await pages(state, account, `${b}/tags/${encodeURIComponent(t.id)}/messages`, 5000)) at(m).tags.add(t.id); });
+  let who = true;
+  try {
+    if (members.length) await limited(members, 2, async (p) => { for (const m of await pages(state, account, `${b}/assigned/${encodeURIComponent(p.email)}/messages`, 5000)) at(m).who.add(p.id || p.email); });
+    else for (const m of await pages(state, account, `${b}/messages/assigned`, 5000, LIST_FIELDS)) for (const id of m.assignees.length ? m.assignees : ['?']) at(m).who.add(id);
+  } catch (e) { who = false; console.warn('[aados] shared mailbox assignees unavailable:', address, e instanceof Error ? e.message : e); }
+  const list = [...found.entries()];
+  return { tags, members, who, messages: list.map(([, x]) => x.m), labels: list.map(([id, x]) => ({ id, tags: [...x.tags], who: [...x.who] })) };
 }
 
 // ── Tags and assignment (documented v2 endpoints) ──
@@ -191,30 +207,38 @@ export async function sharedDirectory(state: AadOSState, account: MailAccount, a
  *  scope (reconnect the account after it was added) and may need org-admin rights; on any failure this returns [] and
  *  the Assign menu falls back to the people seen in the box. Cached 10 minutes. */
 export type SharedMember = { id: string; name: string; email: string };
-declare global { var __aadosSharedMembers: Map<string, { at: number; list: SharedMember[] }> | undefined; var __aadosZoid: Map<string, string> | undefined; }
+declare global { var __aadosSharedMembers: Map<string, { at: number; list: SharedMember[] }> | undefined; var __aadosZohoGroups: Map<string, { at: number; p: Promise<{ zoid: string; groups: Raw[] }> }> | undefined; }
+/** The organization's groups, looked up once per account and 10 minutes, failures included: a missing scope answers 401,
+ *  each 401 forces a token refresh, and Zoho blocks the account after a few refreshes in a row. Keyed by the refresh
+ *  token, so reconnecting the account takes effect at once. */
+function orgGroups(state: AadOSState, account: MailAccount) {
+  const cache = (globalThis.__aadosZohoGroups ??= new Map()), key = `${account.id}|${account.refreshToken}`, hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.p;
+  const p = (async () => {
+    // /accounts returns data as an ARRAY of accounts; deepFind does not walk arrays, so pick this account first.
+    const d = (await zohoRequest(state, account, 'GET', '/accounts')).data;
+    const list: Raw[] = Array.isArray(d) ? d : d ? [d] : [];
+    const me = list.find((a) => String(a?.accountId ?? '') === account.remoteId) || list[0];
+    const zoid = String(deepFind(me, 'zoid') ?? deepFind(me, 'organizationId') ?? '');
+    if (!/^\d+$/.test(zoid)) throw new Error('no organization id');
+    const all = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups`)).data;
+    return { zoid, groups: (Array.isArray(all) ? all : Array.isArray(all?.groups) ? all.groups : []) as Raw[] };
+  })();
+  p.catch((e) => console.warn('[aados] Zoho groups unavailable:', account.email, e instanceof Error ? e.message : e));
+  cache.set(key, { at: Date.now(), p });
+  return p;
+}
 export async function sharedMembers(state: AadOSState, account: MailAccount, address: string): Promise<SharedMember[]> {
   const cache = (globalThis.__aadosSharedMembers ??= new Map()), key = `${account.id}|${address}`, hit = cache.get(key);
   if (hit && Date.now() - hit.at < 600_000) return hit.list;
+  let org: { zoid: string; groups: Raw[] };
+  try { org = await orgGroups(state, account); } catch { return []; }
   let list: SharedMember[] = [];
   try {
-    const zoids = (globalThis.__aadosZoid ??= new Map());
-    let zoid = zoids.get(account.id) || '';
-    if (!zoid) {
-      // /accounts returns data as an ARRAY of accounts; deepFind does not walk arrays, so pick this account first.
-      const d = (await zohoRequest(state, account, 'GET', '/accounts')).data;
-      const list: Raw[] = Array.isArray(d) ? d : d ? [d] : [];
-      const me = list.find((a) => String(a?.accountId ?? '') === account.remoteId) || list[0];
-      zoid = String(deepFind(me, 'zoid') ?? deepFind(me, 'organizationId') ?? '');
-      if (zoid) zoids.set(account.id, zoid);
-    }
-    if (!/^\d+$/.test(zoid)) throw new Error('no organization id');
-    const groups: Raw[] = [];
-    const all = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups`)).data;
-    groups.push(...(Array.isArray(all) ? all : Array.isArray(all?.groups) ? all.groups : []));
-    const mine = groups.find((g) => [g.emailId, g.mailGroupEmailId, ...(Array.isArray(g.mailGroupAliasList) ? g.mailGroupAliasList.map((x: Raw) => x?.aliasEmailId ?? x) : [])].some((e) => String(e || '').toLowerCase() === address));
+    const mine = org.groups.find((g) => [g.emailId, g.mailGroupEmailId, ...(Array.isArray(g.mailGroupAliasList) ? g.mailGroupAliasList.map((x: Raw) => x?.aliasEmailId ?? x) : [])].some((e) => String(e || '').toLowerCase() === address));
     const zgid = String(mine?.zgid ?? '');
     if (!/^\d+$/.test(zgid)) throw new Error('group not found');
-    const d = (await zohoRequest(state, account, 'GET', `/organization/${zoid}/groups/${zgid}`)).data;
+    const d = (await zohoRequest(state, account, 'GET', `/organization/${org.zoid}/groups/${zgid}`)).data;
     const members: Raw[] = Array.isArray(d?.mailGroupMemberList) ? d.mailGroupMemberList : [];
     list = members.map((m) => ({ id: String(m.zuid ?? ''), email: String(m.memberEmailId ?? '').toLowerCase(), name: entities(String(m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ') || m.memberEmailId || '')) }))
       .filter((m) => m.email).sort((a, b) => a.name.localeCompare(b.name));
@@ -447,9 +471,11 @@ export async function sharedBody(state: AadOSState, account: MailAccount, addres
 }
 
 export async function setSharedRead(state: AadOSState, account: MailAccount, address: string, id: string, read: boolean) {
+  forgetFacets(account, address);
   await zohoRequest(state, account, 'PUT', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/${read ? 'read' : 'unread'}`);
   const m = msgCache().get(`${account.id}|${id}`); if (m) m.unread = !read;
 }
 export async function trashShared(state: AadOSState, account: MailAccount, address: string, id: string) {
+  forgetFacets(account, address);
   await zohoRequest(state, account, 'PUT', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/trash`);
 }

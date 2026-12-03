@@ -1,6 +1,6 @@
 <script lang="ts">
   type Msg = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[] };
-  let { item, initial = [], accountId, address, onopen, onchanged, onclose }: { item: Msg; initial?: Msg[]; accountId: string; address: string; onopen: (m: Msg) => void; onchanged: (op: 'read' | 'trash', ids: string[], read?: boolean) => void; onclose: () => void } = $props();
+  let { item, activeId = '', initial = [], accountId, address, onopen, onchanged, onclose }: { item: Msg; activeId?: string; initial?: Msg[]; accountId: string; address: string; onopen: (m: Msg) => void; onchanged: (op: 'read' | 'trash', ids: string[], read?: boolean) => void; onclose: () => void } = $props();
 
   let scope = $state<'sender' | 'domain'>('sender'), sameSubject = $state(false), unreadOnly = $state(false);
   // Show matches from the open mailbox page immediately while older pages fill in behind them.
@@ -62,7 +62,7 @@
   <small class="muted">{loading ? 'Loading…' : `${unreadCount} unread · ${rows.length} found in ${scanned} emails`}</small>
   {#if error}<p class="err">{error}</p>{/if}
   {#if shown.length}<div class="bulk"><label class="chk"><input type="checkbox" checked={allSelected} onchange={(e) => selected = e.currentTarget.checked ? shown.map((r) => r.id) : []}> Select</label>{#if selected.length}<span></span><button onclick={() => act('read', selected, true)}>✉ Read</button><button class="del" onclick={() => act('trash', selected)}>🗑 Delete ({selected.length})</button>{/if}</div>{/if}
-  <ul>{#each shown as r (r.id)}<li class:unread={r.unread} class:active={r.id === item.id}>
+  <ul>{#each shown as r (r.id)}<li class:unread={r.unread} class:active={r.id === (activeId || item.id)}>
     <input type="checkbox" checked={selected.includes(r.id)} onchange={(e) => toggle(r.id, e.currentTarget.checked)} aria-label={`Select ${r.subject || 'email'}`}>
     <button class="rel" onclick={() => onopen(r)}><span>{r.subject || '(no subject)'}</span><time>{when(r.at)}</time></button>
     <div class="ics"><button class="ic" title={r.unread ? 'Mark read' : 'Mark unread'} onclick={() => act('read', [r.id], r.unread)}>{r.unread ? '✉' : '📭'}</button><button class="ic" title="Move to Trash" onclick={() => act('trash', [r.id])}>🗑</button></div>

@@ -4,6 +4,7 @@ import { startPipelineScheduler } from '$lib/server/pipeline-scheduler';
 import { initStorage } from '$lib/server/aados-store';
 import { startTriageWorker } from '$lib/server/ai/email-service';
 import { startExtractionWorker } from '$lib/server/documents/service';
+import { startSharedSync } from '$lib/server/shared-sync';
 
 // /messages/hook is BlueBubbles' webhook; it authenticates with its own secret token.
 // /emails/leads/browser is the Zillow helper extension; it authenticates with its own secret token (Settings → AJOps).
@@ -13,6 +14,7 @@ initStorage();
 startPipelineScheduler();
 startTriageWorker(); // does nothing unless AI + background triage are enabled in Settings → AI
 startExtractionWorker();
+startSharedSync();
 
 export const handle: Handle = async ({ event, resolve }) => {
   // Browser: session cookie. Mobile app: the same token as a bearer header.

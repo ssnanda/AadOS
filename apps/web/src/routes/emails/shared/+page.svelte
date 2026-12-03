@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { replaceState } from '$app/navigation';
+  import { onMount, untrack } from 'svelte';
+  import { afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import AppShell from '$lib/components/AppShell.svelte';
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
@@ -9,16 +9,25 @@
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
+  // Every email carries its own mailbox, so one list can hold one mailbox or all of them. `id` is unique across
+  // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
+  type Ref = { accountId: string; address: string };
   type Box = { address: string; name: string; total: number; unread: number };
-  type Msg = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[] };
+  type Raw = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number };
+  type Msg = Raw & Ref & { mid: string; box: string };
+  const bk = (r: Ref) => `${r.accountId}|${r.address}`;
+  const call = (m: Msg) => ({ accountId: m.accountId, address: m.address, id: m.mid });
+
   let accounts = $state<{ accountId: string; email: string; boxes: Box[]; error: string }[]>([]), loadingBoxes = $state(true);
-  let sel = $state<{ accountId: string; address: string; name: string } | null>(null), unreadOnly = $state(true);
-  let msgs = $state<Msg[]>([]), next = $state<number | null>(null), loading = $state(false), notice = $state('');
+  let sel = $state<(Ref & { name: string }) | null>(null); // null = All shared mailboxes
+  let msgs = $state<Msg[]>([]), next = $state<{ at: number; id: string } | null>(null), loading = $state(false), notice = $state('');
   let open = $state<Msg | null>(null), body = $state<{ html: string; text: string; note: string } | null>(null);
   let asanaFor = $state<{ name: string; notes: string; day: string } | null>(null);
-  let compose = $state<{ to: string; subject: string; text: string; from?: string } | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
-  let q = $state(''), searchInfo = $state('');
-
+  let compose = $state<(Ref & { name: string; mine: string; to: string; subject: string; text: string; from: string }) | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
+  let q = $state(''), searchInfo = $state(''), showFilters = $state(false);
+  const NO_FILTER = { sender: '', from: '', to: '', attachments: false };
+  let filter = $state({ ...NO_FILTER });
+  const hasFilter = $derived(Boolean(filter.sender.trim() || filter.from || filter.to || filter.attachments));
 
   const api = async (op: string, payload: Record<string, unknown> = {}) => {
     const res = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) }).catch(() => null);
@@ -29,185 +38,235 @@
   const when = (ms: number) => { if (!ms) return ''; const d = new Date(ms); return Date.now() - ms < 86_400_000 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }); };
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
   const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  // Other recipients (the mailbox itself is already shown).
+  const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
-  async function loadBoxes(fresh = false) {
-    try { accounts = (await api('boxes', { fresh })).accounts; } catch (e) { notice = (e as Error).message; } finally { loadingBoxes = false; }
-    if (!sel) { const want = accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => (!data.box || x.address === data.box) && (!data.account || x.accountId === data.account)); if (want) choose(want.accountId, want); }
+  // Mailboxes, each once (two Zoho accounts can share one).
+  const allBoxes = $derived.by(() => { const seen = new Set<string>(); return accounts.flatMap((a) => a.boxes.map((b) => ({ accountId: a.accountId, ...b }))).filter((b) => !seen.has(b.address) && seen.add(b.address)); });
+  const allUnread = $derived(allBoxes.reduce((n, b) => n + b.unread, 0));
+  const inScope = (r: Ref) => !sel || bk(r) === bk(sel);
+  async function loadBoxes() {
+    const first = loadingBoxes;
+    try { accounts = (await api('boxes')).accounts; } catch (e) { notice = (e as Error).message; } finally { loadingBoxes = false; }
+    if (first) { const want = data.box ? accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => x.address === data.box && (!data.account || x.accountId === data.account)) : undefined; void choose(want ?? null); }
   }
-  async function choose(accountId: string, box: Box) {
-    sel = { accountId, address: box.address, name: box.name }; q = ''; searchInfo = ''; open = null; body = null; moreOpen = false; facets = null; pool = []; members = []; fWho = ''; fTag = ''; picked = [];
-    const u = new URL(page.url); u.searchParams.set('account', accountId); u.searchParams.set('box', box.address); replaceState(u, {});
-    void loadTags();
+  async function choose(b: (Ref & { name: string }) | null) {
+    sel = b && { accountId: b.accountId, address: b.address, name: b.name };
+    q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; allTags = false; paged = false;
+    if (!unreadKnown['*'] && !(sel && unreadKnown[bk(sel)])) tab = 'unread'; // the tab counts need this list
+    msgs = tab === 'all' ? [] : unreadList.filter((m) => inScope(m) && m.unread);
+    const u = new URL(page.url), had = u.searchParams.has('box');
+    if (sel) { u.searchParams.set('account', sel.accountId); u.searchParams.set('box', sel.address); } else { u.searchParams.delete('account'); u.searchParams.delete('box'); }
+    if (sel || had) replaceState(u, {});
     await loadList();
   }
-  // Tags and assignment (Zoho shared-mailbox tags; assignees seen in this box, plus Me, plus any email).
+  // The sidebar's "Shared mailboxes" link always lands on All.
+  afterNavigate(({ to }) => { if (!loadingBoxes && to && !to.url.searchParams.get('box')) void choose(null); });
+
+  // Tabs: unread by age, non-overlapping, same windows as Emails (from the AadOS day start).
+  type Tab = 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
+  const DAY = 86_400_000;
+  const TABS: [Tab, string, string][] = [['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
+  let tab = $state<Tab>('unread'), dayStart = $state(new Date().setHours(0, 0, 0, 0));
+  let unreadList = $state<Msg[]>([]), unreadKnown: Record<string, boolean> = {};
+  const inAge = (m: Msg, t: Tab = tab) => { const d = dayStart; return t === 'today' ? m.at >= d : t === 'week' ? m.at >= d - 7 * DAY && m.at < d : t === 'month' ? m.at >= d - 30 * DAY && m.at < d - 7 * DAY : t === 'older' ? m.at >= d - 60 * DAY && m.at < d - 30 * DAY : true; };
+  const tabCounts = $derived.by(() => { const n: Record<string, number> = { unread: 0, today: 0, week: 0, month: 0, older: 0 }; for (const m of unreadList) if (m.unread && inScope(m)) for (const t of Object.keys(n)) if (inAge(m, t as Tab)) n[t]++; return n; });
+  // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
+  const tabs = $derived(TABS.filter(([t]) => t === tab || t === 'unread' || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
+  function setTab(t: Tab) { const reload = (t === 'all') !== (tab === 'all'); tab = t; picked = []; if (reload) { if (t !== 'all' && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
+
+  // Tags and members per mailbox. Tags with the same name in different mailboxes count and filter as one.
   type Tag = { id: string; name: string; color: string };
-  let boxTags = $state<Tag[]>([]), tagError = $state(''), people = $state<Record<string, string>>({}), tagMenu = $state(false), assignMenu = $state(false), newTag = $state(''), assignEmail = $state('');
-  const tagById = $derived(new Map(boxTags.map((t) => [t.id, t])));
-  // Dashboard tiles: tags first (all of them, 0 included), then members with Unassigned last. Counts and filtered lists
-  // come from Zoho's per-tag / per-assignee / unassigned lists (`facets`), which also give every email its tags and
-  // assignee for the inline labels. `pool` = one object per email, so tagging/assigning updates counts and rows at once.
   type Member = { id: string; name: string; email: string };
-  type Facets = { tags: { id: string; messages: Msg[] }[]; members: { id: string; messages: Msg[] }[]; assigned: Msg[] | null; unassigned: Msg[] };
-  let facets = $state<Facets | null>(null), pool = $state<Msg[]>([]), members = $state<Member[]>([]), facetError = $state('');
-  let fWho = $state(''), fTag = $state(''); // fWho: member id, '?' = assigned (members unknown), 'none' = unassigned
-  const inTab = (m: Msg) => !unreadOnly || m.unread;
-  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? m.assignees.length > 0 : m.assignees.includes(fWho))) && (!fTag || m.tags.includes(fTag));
-  let visibleMsgs = $derived((fWho || fTag) && !searchInfo && facets ? pool.filter((m) => inTab(m) && matches(m)).sort((a, b) => b.at - a.at) : msgs);
-  const tally = $derived.by(() => {
-    const who: Record<string, number> = {}, tag: Record<string, number> = {}; let none = 0, any = 0;
-    for (const m of pool) { if (!inTab(m)) continue; if (!m.assignees.length) none++; else any++; for (const a of m.assignees) who[a] = (who[a] || 0) + 1; for (const t of m.tags) tag[t] = (tag[t] || 0) + 1; }
-    return { who, tag, none, any };
+  let meta = $state<Record<string, { tags: Tag[]; members: Member[]; people: Record<string, string> }>>({});
+  const people = $derived(Object.assign({}, ...Object.values(meta).map((x) => x.people)) as Record<string, string>);
+  const norm = (v: string) => v.trim().toLowerCase();
+  const tagById = $derived(new Map(Object.values(meta).flatMap((x) => x.tags).map((t) => [t.id, t])));
+
+  // Dashboard tiles: tags first, then members with Unassigned last. Unread tabs count the list here (it is complete); All
+  // mail is counted and filtered by the server over the whole stored history.
+  type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number };
+  let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
+  let fWho = $state(''), fTag = $state(''), allTags = $state(false); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
+  function setFilter(who: string, tag: string) { fWho = who; fTag = tag; picked = []; if (tab === 'all') void loadList(); }
+  const scopeMeta = $derived(Object.entries(meta).filter(([k]) => !sel || k === bk(sel)).map(([, v]) => v));
+  const members = $derived([...new Map(scopeMeta.flatMap((x) => x.members).map((x) => [x.email, x])).values()].sort((a, b) => a.name.localeCompare(b.name)));
+  const memberIds = $derived(new Set(members.map((x) => x.id || x.email)));
+  const tagKeys = (m: Msg) => new Set(m.tags.map((t) => tagById.get(t)).filter((t): t is Tag => Boolean(t)).map((t) => norm(t.name)));
+  const other = (m: Msg) => m.assignees.length > 0 && !m.assignees.some((a) => memberIds.has(a));
+  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || tagKeys(m).has(fTag));
+  // Unread views: an email read here stays until 5 s after you move off it.
+  let held = $state<Record<string, number>>({});
+  const stays = (m: Msg) => tab === 'all' || m.unread || held[m.id] !== undefined || open?.id === m.id;
+  const visibleMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
+  const tally = $derived.by((): Tally => {
+    const out: Tally = { who: {}, tag: {}, none: 0, rest: 0 };
+    if (tab === 'all') {
+      if (!allTally) return out;
+      for (const [id, n] of Object.entries(allTally.tag)) { const t = tagById.get(id); if (t) out.tag[norm(t.name)] = (out.tag[norm(t.name)] || 0) + n; }
+      return { ...allTally, tag: out.tag };
+    }
+    for (const m of unreadList) {
+      if (!m.unread || !inScope(m) || !inAge(m)) continue;
+      if (!m.assignees.length) out.none++; else if (other(m)) out.rest++;
+      for (const a of m.assignees) out.who[a] = (out.who[a] || 0) + 1;
+      for (const t of tagKeys(m)) out.tag[t] = (out.tag[t] || 0) + 1;
+    }
+    return out;
   });
-  const whoTiles = $derived(members.length ? members.map((x) => ({ id: x.id || x.email, name: x.name, email: x.email })) : facets?.assigned ? [{ id: '?', name: 'Assigned', email: '' }] : []);
-  const whoCount = (id: string) => (id === '?' ? tally.any : tally.who[id] || 0);
-  // Give each email in the list its tags/assignee from the facets (same object as in the pool when known).
-  function annotate(list: Msg[]): Msg[] {
-    if (!facets) return list;
-    const byId = new Map(pool.map((m) => [m.id, m]));
-    return list.map((m) => { const x = byId.get(m.id); if (x) { x.unread = m.unread; return x; } m.tags = []; return m; });
-  }
+  // One mailbox shows every tag; All shows the ones in use, with the rest behind "All tags".
+  const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
+  const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
   const hue = (id: string) => HUES[[...id].reduce((n, c) => n + c.charCodeAt(0), 0) % HUES.length];
   let openIndex = $derived(open ? visibleMsgs.findIndex((m) => m.id === open?.id) : -1);
-  // Bulk: tick emails, then tag or assign them all (one Zoho call per email, four at a time).
-  let picked = $state<string[]>([]), bulkMenu = $state<'' | 'tag' | 'assign'>(''), bulkBusy = $state(false);
-  const pickedMsgs = $derived.by(() => { const all = new Map([...pool, ...msgs].map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
+
+  // Reuse the object we already have for an email, so every list shows the same tags and read state.
+  function adopt(raw: (Raw & Ref & { box: string })[]): Msg[] {
+    const known = new Map([...unreadList, ...msgs, ...(open ? [open] : [])].map((m) => [m.id, m])), out = new Map<string, Msg>();
+    for (const r of raw) { const id = `${bk(r)}|${r.id}`, x = known.get(id); if (x) { x.unread = r.unread; if (r.tags) { x.tags = r.tags; x.assignees = r.assignees; } } out.set(id, x ?? { ...r, mid: r.id, id }); }
+    return [...out.values()];
+  }
+  // Bulk: tick emails, then act on them all (one Zoho call per email, four at a time).
+  let picked = $state<string[]>([]), busy = $state(false);
+  const pickedMsgs = $derived.by(() => { const all = new Map(msgs.map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
   const allShown = $derived(visibleMsgs.length > 0 && visibleMsgs.every((m) => picked.includes(m.id)));
-  async function eachPicked(list: Msg[], fn: (m: Msg) => Promise<void>) {
-    bulkBusy = true; bulkMenu = '';
-    let failed = 0;
-    for (let i = 0; i < list.length; i += 4) { const r = await Promise.allSettled(list.slice(i, i + 4).map(fn)); failed += r.filter((x) => x.status === 'rejected').length; }
-    bulkBusy = false;
-    notice = failed ? `${failed} of ${list.length} failed.` : `Updated ${list.length} email${list.length === 1 ? '' : 's'}.`;
+  async function each(list: Msg[], fn: (m: Msg) => Promise<unknown>, extra = '') {
+    busy = true;
+    let failed = 0, why = '';
+    for (let i = 0; i < list.length; i += 4) for (const r of await Promise.allSettled(list.slice(i, i + 4).map(fn))) if (r.status === 'rejected') { failed++; why = (r.reason as Error).message; }
+    busy = false;
+    if (tab === 'all') void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', tallyOnly: true }).then((r) => { allTally = r.tally; }, () => undefined);
+    const done = failed ? `${failed} of ${list.length} failed: ${why}` : list.length > 1 ? `Updated ${list.length} emails.` : '';
+    if (done || extra) notice = `${done} ${extra}`.trim();
   }
-  function bulkTag(t: Tag) {
-    const list = pickedMsgs, add = !list.every((m) => m.tags.includes(t.id));
-    return eachPicked(list.filter((m) => m.tags.includes(t.id) !== add), async (m) => {
-      const before = m.tags;
-      m.tags = add ? [...m.tags, t.id] : m.tags.filter((x) => x !== t.id);
-      try { await api('tag', { accountId: sel!.accountId, address: sel!.address, id: m.id, tagIds: [t.id], add }); } catch (e) { m.tags = before; throw e; }
-    });
+
+  // One open menu at a time; `target` = the emails it acts on (the open email, one row, or the ticked ones).
+  let menu = $state(''), target = $state<Msg[]>([]), assignEmail = $state(''), newTag = $state('');
+  function toggleMenu(kind: string, list: Msg[]) {
+    if (menu === kind) { menu = ''; return; }
+    menu = kind; target = list;
   }
-  function bulkAssign(to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
-    return eachPicked(pickedMsgs, async (m) => {
-      const before = m.assignees;
-      m.assignees = to.assigneeId ? [to.assigneeId] : memberId ? [memberId] : [];
-      try { await api('assign', { accountId: sel!.accountId, address: sel!.address, id: m.id, ...to }); } catch (e) { m.assignees = before; throw e; }
-    });
-  }
-  let facetSeq = 0;
-  async function loadFacets(fresh = false) {
-    if (!sel) return;
-    const seq = ++facetSeq, box = sel;
-    try {
-      const f: Facets = await api('facets', { accountId: box.accountId, address: box.address, fresh });
-      if (seq !== facetSeq) return;
-      const byId = new Map<string, Msg>();
-      for (const m of msgs) byId.set(m.id, m);
-      const take = (m: Msg) => { let x = byId.get(m.id); if (!x) { x = m; byId.set(m.id, x); } return x; };
-      const tags = new Map<string, Set<string>>(), who = new Map<string, Set<string>>();
-      for (const t of f.tags) for (const m of t.messages) { take(m); (tags.get(m.id) ?? tags.set(m.id, new Set()).get(m.id)!).add(t.id); }
-      for (const g of f.members) for (const m of g.messages) { take(m); (who.get(m.id) ?? who.set(m.id, new Set()).get(m.id)!).add(g.id); }
-      for (const m of f.assigned || []) { take(m); if (!who.has(m.id)) who.set(m.id, new Set(m.assignees.length ? m.assignees : ['?'])); }
-      for (const m of f.unassigned) take(m);
-      for (const [id, x] of byId) { x.tags = [...(tags.get(id) || [])]; x.assignees = [...(who.get(id) || [])]; }
-      facets = f; facetError = '';
-      pool = [...byId.values()];
-      msgs = msgs.map((m) => byId.get(m.id) ?? m);
-    } catch (e) { if (seq === facetSeq) facetError = (e as Error).message; }
-  }
+  const targetMeta = $derived([...new Set(target.map(bk))].map((k) => meta[k]).filter(Boolean));
+  const targetMembers = $derived([...new Map(targetMeta.flatMap((x) => x.members).map((x) => [x.email, x])).values()]);
+  const targetPeople = $derived([...new Map(targetMeta.flatMap((x) => Object.entries(x.people))).entries()].sort((a, b) => a[1].localeCompare(b[1])));
+  const emailOf = (m?: Msg | null) => accounts.find((a) => a.accountId === m?.accountId)?.email || '';
 
   // Tag menu keyboard: type to filter (spaces ignored), ↑/↓ to move, Space/Enter to tick or untick, Enter on no match
   // creates the tag, Esc closes.
   let tagQuery = $state(''), tagHi = $state(0), tagInput = $state<HTMLInputElement>();
   const squash = (v: string) => v.toLowerCase().replace(/\s+/g, '');
-  const tagList = $derived(boxTags.filter((t) => squash(t.name).includes(squash(tagQuery))));
-  $effect(() => { if (tagMenu) { tagQuery = ''; tagHi = 0; queueMicrotask(() => tagInput?.focus()); } });
-  function tagKey(e: KeyboardEvent, m: Msg) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tagMenu = false; return; }
+  const tagList = $derived(groupTags(targetMeta.flatMap((x) => x.tags)).filter((t) => squash(t.name).includes(squash(tagQuery))));
+  $effect(() => { if (menu) untrack(() => { tagQuery = ''; tagHi = 0; queueMicrotask(() => tagInput?.focus()); }); });
+  function tagKey(e: KeyboardEvent) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = tagList.length; if (n) tagHi = (tagHi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; queueMicrotask(() => tagInput?.parentElement?.querySelector('label.hi')?.scrollIntoView({ block: 'nearest' })); return; }
-    if (e.key === ' ' || e.key === 'Enter') {
+    if (e.key === 'Enter' || (e.key === ' ' && tagList.length)) {
       e.preventDefault();
       const t = tagList[Math.min(tagHi, tagList.length - 1)];
-      if (t) void toggleTag(m, t);
-      else if (e.key === 'Enter' && tagQuery.trim()) { newTag = tagQuery.trim(); tagQuery = ''; void createTag(m); }
+      if (t) void applyTag(target, t.key); else if (tagQuery.trim()) void createTag(tagQuery);
     }
   }
-  const myEmail = $derived(accounts.find((a) => a.accountId === sel?.accountId)?.email || '');
-  async function loadTags() {
-    if (!sel) return;
-    try { const r = await api('tags', { accountId: sel.accountId, address: sel.address }); boxTags = r.tags; tagError = ''; people = { ...people, ...r.people }; members = r.members || []; } catch (e) { tagError = (e as Error).message; }
+  const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
+  const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
+  // Ticks the tag on every email, or unticks it when all of them have it. Each mailbox has its own copy of the tag.
+  function applyTag(list: Msg[], key: string, force = false) {
+    const can = list.filter((m) => tagIn(m, key)), add = force || tagged(can, key) < can.length, skipped = list.length - can.length;
+    return each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
+      const before = m.tags, id = tagIn(m, key);
+      m.tags = add ? [...m.tags, id] : m.tags.filter((x) => x !== id);
+      try { await api('tag', { ...call(m), tagIds: [id], add }); } catch (e) { m.tags = before; throw e; }
+    }, skipped ? `${skipped} skipped: their mailbox doesn't have this tag (add it as a new tag to create it there).` : '');
+  }
+  /** Create the tag in each target mailbox that lacks it, then put it on the emails. */
+  async function createTag(typed: string) {
+    const name = typed.trim(), key = norm(name), list = target;
+    if (!name || busy) return;
+    const color = scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
+    try {
+      for (const r of new Map(list.map((m) => [bk(m), m])).values()) {
+        const x = meta[bk(r)];
+        if (!x) throw new Error('Tags could not be loaded.');
+        if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: r.accountId, address: r.address, name, color })).tag];
+      }
+      tagQuery = ''; newTag = '';
+      await applyTag(list, key, true);
+    } catch (e) { notice = (e as Error).message; }
+  }
+  function assignTo(to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
+    const list = target; menu = '';
+    return each(list, async (m) => {
+      const before = m.assignees;
+      m.assignees = to.assigneeId ? [to.assigneeId] : memberId ? [memberId] : to.assigneeEmail ? ['?'] : [];
+      try { await api('assign', { ...call(m), ...to }); if (to.assigneeEmail && !memberId) await loadMeta(m); } catch (e) { m.assignees = before; throw e; }
+    });
   }
   // Opening a message re-reads its tags and assignee from Zoho (list rows may not carry them).
   async function loadMeta(m: Msg) {
-    if (!sel) return;
     try {
-      const r = await api('meta', { accountId: sel.accountId, address: sel.address, id: m.id });
-      if (r.tags) m.tags = r.tags; if (r.assignees) m.assignees = r.assignees; if (r.people) people = { ...people, ...r.people };
+      const r = await api('meta', call(m));
+      if (r.tags?.length) m.tags = r.tags; if (r.assignees?.length) m.assignees = r.assignees;
+      const x = meta[bk(m)]; if (x && r.people) x.people = { ...x.people, ...r.people };
     } catch { /* keep what the list said */ }
   }
-  const peopleSorted = $derived(Object.entries(people).sort((a, b) => a[1].localeCompare(b[1])));
-  async function toggleTag(m: Msg, t: Tag) {
-    const add = !m.tags.includes(t.id), before = m.tags;
-    m.tags = add ? [...m.tags, t.id] : m.tags.filter((x) => x !== t.id);
-    try { await api('tag', { accountId: sel!.accountId, address: sel!.address, id: m.id, tagIds: [t.id], add }); } catch (e) { m.tags = before; notice = (e as Error).message; }
-  }
-  async function createTag(m: Msg) {
-    const name = newTag.trim(); if (!name || !sel) return;
-    try { const r = await api('newTag', { accountId: sel.accountId, address: sel.address, name, color: ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][boxTags.length % 6] }); boxTags = [...boxTags, r.tag]; newTag = ''; await toggleTag(m, r.tag); } catch (e) { notice = (e as Error).message; }
-  }
-  async function assign(m: Msg, to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
-    const before = m.assignees; assignMenu = false;
-    m.assignees = to.assigneeId ? [to.assigneeId] : memberId ? [memberId] : [];
-    try { await api('assign', { accountId: sel!.accountId, address: sel!.address, id: m.id, ...to }); notice = to.assigneeEmail && !memberId ? `Assigned to ${to.assigneeEmail}.` : ''; if (to.assigneeEmail && !memberId) void loadList(); }
-    catch (e) { m.assignees = before; notice = (e as Error).message; }
-  }
-  const assignee = (m: Msg) => m.assignees.length ? m.assignees.map((id) => people[id] || 'Assigned').join(', ') : '';
+  const assignee = (m: Msg) => m.assignees.map((id) => people[id] || members.find((x) => (x.id || x.email) === id)?.name || 'Assigned').join(', ');
+
+  let listSeq = 0, again: ReturnType<typeof setTimeout> | undefined;
   async function loadList(more = false) {
-    if (!sel) return;
-    loading = true; notice = '';
-    const term = q.trim();
-    // Zoho has no shared-mailbox search API: the server scans the newest messages of this view and filters them.
-    if (term.length > 1 && !more) {
-      try { const r = await api('search', { accountId: sel.accountId, address: sel.address, unreadOnly, q: term }); msgs = annotate(r.messages); next = null; void prefetch(r.messages.slice(0, 6)); searchInfo = `${r.messages.length} match${r.messages.length === 1 ? '' : 'es'} in ${r.complete ? 'all' : 'the newest'} ${r.scanned} message${r.scanned === 1 ? '' : 's'}`; }
-      catch (e) { notice = (e as Error).message; } finally { loading = false; }
-      return;
-    }
-    searchInfo = '';
-    try { const r = await api('list', { accountId: sel.accountId, address: sel.address, unreadOnly, start: more ? next : 0 }); msgs = annotate(more ? [...msgs, ...r.messages] : r.messages); next = r.next; if (r.people) people = { ...people, ...r.people }; if (!more) { void prefetch(r.messages.slice(0, 6)); if (!facets) void loadFacets(); } }
-    catch (e) { notice = (e as Error).message; } finally { loading = false; }
+    const seq = ++listSeq, unreadOnly = tab !== 'all', term = q.trim(), searching = term.length > 1 || hasFilter;
+    loading = true; clearTimeout(again);
+    try {
+      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag, cursor: more ? next : null });
+      if (seq !== listSeq) return;
+      dayStart = r.dayStart; loaded = true;
+      for (const b of r.boxes) meta[bk(b)] = { tags: b.tags, members: b.members, people: b.people };
+      if (r.tally) allTally = r.tally;
+      const list = adopt(r.messages), had = new Set(more ? msgs.map((m) => m.id) : []);
+      msgs = more ? [...msgs, ...list.filter((m) => !had.has(m.id))] : list;
+      next = r.next;
+      searchInfo = searching ? `${msgs.length}${next ? '+' : ''} match${msgs.length === 1 && !next ? '' : 'es'}` : '';
+      if (unreadOnly && !searching) {
+        const ids = new Set(msgs.map((m) => m.id));
+        unreadList = [...unreadList.filter((m) => !inScope(m) && !ids.has(m.id)), ...msgs];
+        unreadKnown[sel ? bk(sel) : '*'] = true;
+      }
+      if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
+      // First start: mailboxes appear as the server finishes loading them.
+      status = r.waiting ? (r.waiting < 0 ? 'Loading your shared mailboxes for the first time…' : `${r.waiting} mailbox${r.waiting === 1 ? '' : 'es'} still loading for the first time…`) : !r.history && (tab === 'all' || searching) ? 'Older emails are still loading in the background.' : '';
+      if (r.waiting) again = setTimeout(() => { if (!open && !menu && !picked.length) { void loadBoxes(); void loadList(); } }, 5000);
+      if (!more) void prefetch(msgs.slice(0, 6));
+    } catch (e) { if (seq === listSeq) notice = (e as Error).message; } finally { if (seq === listSeq) loading = false; }
   }
   // Bodies are fetched ahead (first messages of the list, then the next few after the one opened) so opening one is
-  // instant. Fetching a body never marks it read. Kept per mailbox, newest 100.
+  // instant. Fetching a body never marks it read. Newest 100 kept.
   type Body = { html: string; text: string; note: string };
-  const bodyKey = (m: Msg) => `${sel?.accountId}|${sel?.address}|${m.id}`;
   const ready = new Map<string, Body>(), pending = new Map<string, Promise<Body>>();
   function fetchBody(m: Msg): Promise<Body> {
-    const k = bodyKey(m), hit = ready.get(k);
+    const hit = ready.get(m.id);
     if (hit) return Promise.resolve(hit);
-    let p = pending.get(k);
+    let p = pending.get(m.id);
     if (!p) {
-      p = api('body', { accountId: sel!.accountId, address: sel!.address, id: m.id }).then((b: Body) => {
-        ready.set(k, b); pending.delete(k);
+      p = api('body', call(m)).then((b: Body) => {
+        ready.set(m.id, b); pending.delete(m.id);
         while (ready.size > 100) ready.delete(ready.keys().next().value!);
         return b;
-      }, (e) => { pending.delete(k); throw e; });
-      pending.set(k, p);
+      }, (e) => { pending.delete(m.id); throw e; });
+      pending.set(m.id, p);
     }
     return p;
   }
   // Two at a time, in order; quietly skips failures (they load normally when opened).
   async function prefetch(list: Msg[]) {
-    const todo = list.filter((m) => !ready.has(bodyKey(m)) && !pending.has(bodyKey(m)));
+    const todo = list.filter((m) => !ready.has(m.id) && !pending.has(m.id));
     for (let i = 0; i < todo.length; i += 2) await Promise.allSettled(todo.slice(i, i + 2).map(fetchBody));
   }
   async function show(m: Msg) {
-    open = m;
+    if (open && held[open.id] !== undefined) held[open.id] = Date.now();
+    open = m; menu = '';
     void loadAtts(m);
     void loadMeta(m);
-    const cached = ready.get(bodyKey(m));
+    const cached = ready.get(m.id);
     body = cached ?? null;
     if (m.unread) void markPreviewRead(m);
     const i = visibleMsgs.findIndex((x) => x.id === m.id);
@@ -221,72 +280,101 @@
   let atts = $state<Att[]>([]), attNote = $state('');
   async function loadAtts(m: Msg) {
     atts = []; attNote = '';
-    if (!sel) return;
-    const q = new URLSearchParams({ accountId: sel.accountId, address: sel.address, id: m.id });
     try {
-      const r = await fetch(`/emails/shared/attachment?${q}`).then((x) => x.json());
+      const r = await fetch(`/emails/shared/attachment?${new URLSearchParams(call(m))}`).then((x) => x.json());
       if (open?.id === m.id) { atts = r.attachments || []; attNote = r.note || ''; }
     } catch { if (open?.id === m.id) attNote = 'Attachments could not be loaded.'; }
   }
-  const attUrl = (a: Att, dl = false) => sel && open ? `/emails/shared/attachment?${new URLSearchParams({ accountId: sel.accountId, address: sel.address, id: open.id, att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
+  const attUrl = (a: Att, dl = false) => open ? `/emails/shared/attachment?${new URLSearchParams({ ...call(open), att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
   const kb = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`;
-  // Unread view: a message read here leaves the list 5 s after you move off it (the open one stays while open).
-  const readAt = new Map<string, number>();
   onMount(() => {
-    const t = setInterval(() => {
-      if (!unreadOnly || !readAt.size) return;
-      const now = Date.now(), gone = new Set<string>();
-      for (const [id, at] of readAt) if (now - at > 5000 && id !== open?.id) gone.add(id);
-      if (!gone.size) return;
-      for (const id of gone) readAt.delete(id);
-      msgs = msgs.filter((x) => !gone.has(x.id) || x.unread);
-    }, 1000);
+    const t = setInterval(() => { for (const [id, at] of Object.entries(held)) if (Date.now() - at > 5000 && id !== open?.id) delete held[id]; }, 1000);
     return () => clearInterval(t);
   });
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
+  const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
   async function move(offset: number) { const m = visibleMsgs[openIndex + offset]; if (m) await show(m); }
-  function relatedChanged(op: 'read' | 'trash', ids: string[], read = true) {
-    if (op === 'trash') msgs = msgs.filter((m) => !ids.includes(m.id));
-    else for (const m of msgs) if (ids.includes(m.id)) m.unread = !read;
-    if (open && ids.includes(open.id) && op === 'trash') { open = null; body = null; moreOpen = false; }
-    void loadBoxes(true);
+  function drop(ids: string[]) { const keep = (m: Msg) => !ids.includes(m.id); msgs = msgs.filter(keep); unreadList = unreadList.filter(keep); picked = picked.filter((id) => !ids.includes(id)); }
+  function relatedChanged(m: Ref, op: 'read' | 'trash', mids: string[], read = true) {
+    const ids = mids.map((x) => `${bk(m)}|${x}`);
+    if (op === 'trash') { if (open && ids.includes(open.id)) closeOpen(); drop(ids); }
+    else for (const x of new Set([...msgs, ...unreadList])) if (ids.includes(x.id)) x.unread = !read;
+    void loadBoxes();
   }
-  const counts = (delta: number) => { for (const a of accounts) for (const b of a.boxes) if (a.accountId === sel?.accountId && b.address === sel?.address) b.unread = Math.max(0, b.unread + delta); };
+  const bump = (m: Ref, delta: number) => { for (const a of accounts) for (const b of a.boxes) if (b.address === m.address) b.unread = Math.max(0, b.unread + delta); };
   async function markPreviewRead(m: Msg) {
-    m.unread = false; counts(-1); readAt.set(m.id, Date.now());
-    try { await api('read', { accountId: sel!.accountId, address: sel!.address, id: m.id, read: true }); }
-    catch (e) { m.unread = true; counts(1); readAt.delete(m.id); notice = (e as Error).message; }
+    m.unread = false; bump(m, -1); held[m.id] = Date.now();
+    try { await api('read', { ...call(m), read: true }); }
+    catch (e) { m.unread = true; bump(m, 1); delete held[m.id]; notice = (e as Error).message; }
   }
   async function setRead(m: Msg, read: boolean) {
-    const was = m.unread, changed = was !== !read; m.unread = !read; if (changed) counts(read ? -1 : 1);
-    try { await api('read', { accountId: sel!.accountId, address: sel!.address, id: m.id, read }); if (unreadOnly && read) msgs = msgs.filter((x) => x.id !== m.id); }
-    catch (e) { m.unread = was; if (changed) counts(read ? 1 : -1); notice = (e as Error).message; }
+    const was = m.unread, changed = was === read;
+    m.unread = !read; if (changed) bump(m, read ? -1 : 1); delete held[m.id];
+    // Marked unread from All mail: the unread tabs count it at once.
+    if (!read && !unreadList.some((x) => x.id === m.id)) unreadList = [...unreadList, m];
+    try { await api('read', { ...call(m), read }); }
+    catch (e) { m.unread = was; if (changed) bump(m, read ? 1 : -1); throw e; }
   }
-  async function trash(m: Msg) {
-    const before = msgs, replacement = open?.id === m.id ? nextMessage(m) : null; msgs = msgs.filter((x) => x.id !== m.id); if (open?.id === m.id) { if (replacement) void show(replacement); else { open = null; body = null; } } if (m.unread) counts(-1);
-    try { await api('trash', { accountId: sel!.accountId, address: sel!.address, id: m.id }); } catch (e) { msgs = before; notice = (e as Error).message; }
+  const mark = (m: Msg, read: boolean) => setRead(m, read).catch((e) => { notice = (e as Error).message; });
+  async function bin(m: Msg) {
+    const listed = msgs.some((x) => x.id === m.id), counts = unreadList.some((x) => x.id === m.id);
+    drop([m.id]); if (m.unread) bump(m, -1);
+    try { await api('trash', call(m)); }
+    catch (e) {
+      if (listed) msgs = [...msgs, m].sort((a, b) => b.at - a.at);
+      if (counts) unreadList = [...unreadList, m];
+      if (m.unread) bump(m, 1);
+      throw e;
+    }
   }
-  async function trashClose(m: Msg) { const was = open; open = null; body = null; await trash(m); if (msgs.some((x) => x.id === m.id)) open = was; }
-  async function unread(m: Msg, closeAfter = false) { const replacement = closeAfter ? null : nextMessage(m); if (closeAfter) { open = null; body = null; } else if (replacement) void show(replacement); else { open = null; body = null; } await setRead(m, false); }
+  async function trash(m: Msg, close = false) {
+    const after = !close && open?.id === m.id ? nextMessage(m) : null;
+    if (open?.id === m.id) { if (after) void show(after); else closeOpen(); }
+    await bin(m).catch((e) => { notice = (e as Error).message; });
+  }
+  async function bulkTrash() {
+    const list = pickedMsgs;
+    if (list.length > 1 && !confirm(`Move ${list.length} emails to Trash?`)) return;
+    if (list.some((m) => m.id === open?.id)) closeOpen();
+    await each(list, bin);
+  }
+  async function bulkRead(read: boolean) { const list = pickedMsgs.filter((m) => m.unread === read); picked = []; await each(list, (m) => setRead(m, read)); }
+  async function unread(m: Msg, closeAfter = false) { const after = closeAfter ? null : nextMessage(m); if (after) void show(after); else closeOpen(); await mark(m, false); }
   async function sendReply() {
-    if (!compose || !sel) return;
-    try { await api('send', { accountId: sel.accountId, address: sel.address, ...compose }); compose = null; notice = 'Reply sent.'; }
+    const c = compose; if (!c) return;
+    try { await api('send', { accountId: c.accountId, address: c.address, from: c.from, to: c.to, subject: c.subject, text: c.text }); compose = null; notice = `Reply sent from ${c.from}.`; }
     catch (e) { notice = (e as Error).message; }
   }
   async function createAsana() {
     const a = asanaFor; if (!a) return;
     try { await asanaApi('create', { name: a.name, notes: a.notes, day: a.day }); asanaFor = null; notice = 'Asana task created.'; if (open?.unread) await setRead(open, true); } catch (e) { notice = (e as Error).message; }
   }
-  // Live like the rest of mail: refresh the open box and the counts every 2 minutes while visible.
+  // The stored copy shows at once; the server then checks Zoho, and anything new appears. Again every 2 minutes while
+  // visible (the list is left alone while reading, searching, selecting or paging, which a reload would disturb).
+  let paged = false;
+  async function refresh() {
+    await api('sync').catch(() => undefined);
+    await loadBoxes();
+    if (!open && !menu && !picked.length && !searchInfo && !hasFilter && !paged) await loadList();
+  }
   onMount(() => {
-    loadBoxes();
-    const t = setInterval(() => { if (document.visibilityState === 'visible') { loadBoxes(true); if (!open) loadList(); } }, 120_000);
-    return () => clearInterval(t);
+    void loadBoxes().then(refresh);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 120_000);
+    return () => { clearInterval(t); clearTimeout(again); };
   });
 </script>
 
-<!-- Tag/Assign menus close on a click outside them or on Esc. -->
-<svelte:window onclick={(e) => { if ((tagMenu || assignMenu || bulkMenu) && !(e.target as Element | null)?.closest?.('.rel')) { tagMenu = false; assignMenu = false; bulkMenu = ''; } }} onkeydown={(e) => { if (e.key === 'Escape' && (tagMenu || assignMenu || bulkMenu)) { e.preventDefault(); tagMenu = false; assignMenu = false; bulkMenu = ''; } }} />
+<!-- Menus close on a click outside them or on Esc; Esc also closes the filters. -->
+<svelte:window onclick={(e) => { if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape') return; if (menu) { e.preventDefault(); menu = ''; } else if (showFilters) showFilters = false; }} />
+
+{#snippet tagMenu(left: boolean)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
+  {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}<label class:hi={i === tagHi} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={n > 0 && n === target.length} indeterminate={n > 0 && n < target.length} onchange={() => applyTag(target, t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{/each}
+  {#if !tagList.length}<small class="muted">{tagQuery.trim() ? `No match · Enter adds “${tagQuery.trim()}”` : 'No tags yet.'}</small>{/if}
+  <form class="mrow" onsubmit={(e) => { e.preventDefault(); void createTag(newTag); }}><input bind:value={newTag} placeholder="New tag" aria-label="New tag"><button disabled={busy || !newTag.trim()}>Add</button></form></div>{/snippet}
+{#snippet assignMenu(left: boolean)}<div class="menu" class:left><button class="mi" onclick={() => assignTo({})}>Unassigned</button>
+  {#if targetMembers.length}{#each targetMembers as mb (mb.email)}<button class="mi who" class:cur={target.every((m) => m.assignees.includes(mb.id || mb.email))} onclick={() => assignTo({ assigneeEmail: mb.email }, mb.id || mb.email)}><span class="av" style={`--h:${hue(mb.id || mb.email)}`}>{initials(mb.name)}</span><span><b>{mb.name}</b><small>{mb.email}</small></span></button>{/each}
+  {:else}{#if emailOf(target[0])}<button class="mi" onclick={() => assignTo({ assigneeEmail: emailOf(target[0]) })}>Me ({emailOf(target[0])})</button>{/if}{#each targetPeople as [pid, pname] (pid)}<button class="mi" class:cur={target.every((m) => m.assignees.includes(pid))} onclick={() => assignTo({ assigneeId: pid })}>{pname}</button>{/each}{/if}
+  <form class="mrow" onsubmit={(e) => { e.preventDefault(); const to = assignEmail.trim(); if (to) { assignEmail = ''; assignTo({ assigneeEmail: to }); } }}><input type="email" bind:value={assignEmail} placeholder="Assign to email"><button disabled={!assignEmail.trim()}>Assign</button></form></div>{/snippet}
 
 <svelte:head><title>Shared mailboxes · AadOS</title></svelte:head>
 <AppShell title="Shared mailboxes">
@@ -294,66 +382,59 @@
   {#if notice}<div class="alert">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}
   <div class="wrap" class:reading={Boolean(open)}>
     <aside class="boxes">
+      <button class="box all" class:on={!loadingBoxes && !sel} onclick={() => choose(null)}><span>All shared mailboxes</span>{#if allUnread}<i>{allUnread}</i>{/if}</button>
       {#if loadingBoxes}<p class="muted">Finding your shared mailboxes…</p>{/if}
       {#each accounts.filter((x) => x.boxes.length || x.error) as a (a.accountId)}<div class="acct"><small>Zoho · {a.email}</small>
         {#if a.error}<small class="err">{a.error}</small>{/if}
         <!-- Boxes with unread mail on top; a box drops to "All read" once its last unread email is read. -->
-        {#snippet boxBtn(b: Box)}<button class="box" class:on={sel?.accountId === a.accountId && sel?.address === b.address} onclick={() => choose(a.accountId, b)} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/snippet}
+        {#snippet boxBtn(b: Box)}<button class="box" class:on={sel?.accountId === a.accountId && sel?.address === b.address} onclick={() => choose({ accountId: a.accountId, ...b })} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/snippet}
         {#if a.boxes.some((b) => b.unread)}<small class="grp">Unread</small>{#each a.boxes.filter((b) => b.unread) as b (b.address)}{@render boxBtn(b)}{/each}{/if}
         {#if a.boxes.some((b) => !b.unread)}<small class="grp">All read</small>{#each a.boxes.filter((b) => !b.unread) as b (b.address)}{@render boxBtn(b)}{/each}{/if}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
     <section class="list">
-      {#if sel}<header><strong>{sel.name}</strong><small>{sel.address}</small><span class="sp"></span>
-        <div class="seg"><button class:on={unreadOnly} onclick={() => { unreadOnly = true; loadList(); }}>Unread</button><button class:on={!unreadOnly} onclick={() => { unreadOnly = false; loadList(); }}>All</button></div></header>
-        <form class="search" onsubmit={(e) => { e.preventDefault(); open = null; body = null; loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search this shared mailbox" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? "Searching…" : "Search"}</button>{#if searchInfo}<small>{searchInfo}</small>{/if}</form>
-        {#if boxTags.length || facets}<div class="tiles">
-          {#if boxTags.length}<div class="trow">{#each boxTags as t (t.id)}{@const n = tally.tag[t.id] || 0}<button class="tile tagt" class:on={fTag === t.id} class:zero={facets && !n} style={`--h:${t.color}`} onclick={() => (fTag = fTag === t.id ? '' : t.id)}><span class="tl">{t.name}</span><b>{facets ? n : '…'}</b></button>{/each}</div>{/if}
-          {#if facets}<div class="trow">{#each whoTiles as w (w.id)}<button class="tile" class:on={fWho === w.id} class:zero={!whoCount(w.id)} style={`--h:${hue(w.id)}`} title={w.email || w.name} onclick={() => (fWho = fWho === w.id ? '' : w.id)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{whoCount(w.id)}</b></button>{/each}<span class="sp"></span><button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => (fWho = fWho === 'none' ? '' : 'none')}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>{/if}
-          {#if facetError || fWho || fTag}<small class="muted tnote">{#if facetError}Counts unavailable: {facetError}{/if}{#if fWho || fTag} <button class="link" onclick={() => { fWho = ''; fTag = ''; }}>Clear filter</button>{/if}</small>{/if}
-        </div>{/if}
-        {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
-          {#if picked.length}<b>{picked.length} selected</b>
-            <span class="rel"><button disabled={bulkBusy} class:on={bulkMenu === 'tag'} onclick={() => (bulkMenu = bulkMenu === 'tag' ? '' : 'tag')}>🏷 Tag</button>
-              {#if bulkMenu === 'tag'}<div class="menu left">{#each boxTags as t (t.id)}{@const n = pickedMsgs.filter((m) => m.tags.includes(t.id)).length}<label><input type="checkbox" checked={n === pickedMsgs.length && n > 0} indeterminate={n > 0 && n < pickedMsgs.length} onchange={() => bulkTag(t)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{:else}<small class="muted">No tags in this mailbox.</small>{/each}</div>{/if}</span>
-            <span class="rel"><button disabled={bulkBusy} class:on={bulkMenu === 'assign'} onclick={() => (bulkMenu = bulkMenu === 'assign' ? '' : 'assign')}>👤 Assign</button>
-              {#if bulkMenu === 'assign'}<div class="menu left"><button class="mi" onclick={() => bulkAssign({})}>Unassigned</button>
-                {#if members.length}{#each members as mb (mb.email)}<button class="mi who" onclick={() => bulkAssign({ assigneeEmail: mb.email }, mb.id)}><span class="av" style={`--h:${hue(mb.id || mb.email)}`}>{initials(mb.name)}</span><span><b>{mb.name}</b><small>{mb.email}</small></span></button>{/each}
-                {:else}{#each peopleSorted as [pid, pname] (pid)}<button class="mi" onclick={() => bulkAssign({ assigneeId: pid })}>{pname}</button>{/each}{/if}</div>{/if}</span>
-            <button class="link" onclick={() => (picked = [])}>Clear</button>{#if bulkBusy}<small class="muted">Updating…</small>{/if}
-          {:else}<small class="muted">Select all shown</small>{/if}</div>{/if}
-        {#if loading && !msgs.length}<p class="muted pad">Loading…</p>{/if}
-        <ul>{#each visibleMsgs as m (m.id)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
-          <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
-          <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => setRead(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-          <button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
-        </li>{:else}{#if !loading}<li class="muted pad">{searchInfo ? 'No matches.' : unreadOnly ? 'No unread mail.' : 'No messages.'}</li>{/if}{/each}</ul>
-        {#if next !== null}<button class="more" onclick={() => loadList(true)} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
-      {:else}<p class="muted pad">Pick a shared mailbox.</p>{/if}
+      <header><strong>{sel?.name || 'All shared mailboxes'}</strong>{#if sel}<small>{sel.address}</small>{/if}
+        <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
+      {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
+      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t} title={hint} onclick={() => setTab(t)}>{label}{#if t !== 'all'}<i>{tabCounts[t]}</i>{/if}</button>{/each}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+      {#if loaded}<div class="tiles">
+        {#if scopeTags.length}<div class="trow">{#each tagTiles as t (t.key)}{@const n = tally.tag[t.key] || 0}<button class="tile tagt" class:on={fTag === t.key} class:zero={!n} style={`--h:${t.color}`} onclick={() => setFilter(fWho, fTag === t.key ? '' : t.key)}><span class="tl">{t.name}</span><b>{n}</b></button>{/each}{#if !sel && (allTags || tagTiles.length < scopeTags.length)}<button class="link" onclick={() => (allTags = !allTags)}>{allTags ? 'Only tags in use' : `All ${scopeTags.length} tags`}</button>{/if}</div>{/if}
+        <div class="trow">{#each members as w (w.email)}{@const id = w.id || w.email}{@const n = tally.who[id] || 0}<button class="tile" class:on={fWho === id} class:zero={!n} style={`--h:${hue(id)}`} title={w.email} onclick={() => setFilter(fWho === id ? '' : id, fTag)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{n}</b></button>{/each}{#if !members.length || tally.rest}<button class="tile" class:on={fWho === '?'} class:zero={!tally.rest} style={`--h:${hue('?')}`} onclick={() => setFilter(fWho === '?' ? '' : '?', fTag)}><span class="av">A</span><span class="tl">{members.length ? 'Others' : 'Assigned'}</span><b>{tally.rest}</b></button>{/if}<span class="sp"></span><button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => setFilter(fWho === 'none' ? '' : 'none', fTag)}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>
+        {#if fWho || fTag}<button class="link tnote" onclick={() => setFilter('', '')}>Clear filter</button>{/if}
+      </div>{/if}
+      {#if status}<small class="muted cnote">{status}</small>{/if}
+      {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
+        {#if picked.length}<b>{picked.length} selected</b>
+          <span class="rel"><button class:on={menu === 'bulk-tag'} onclick={() => toggleMenu('bulk-tag', pickedMsgs)}>🏷 Tag</button>{#if menu === 'bulk-tag'}{@render tagMenu(true)}{/if}</span>
+          <span class="rel"><button disabled={busy} class:on={menu === 'bulk-assign'} onclick={() => toggleMenu('bulk-assign', pickedMsgs)}>👤 Assign</button>{#if menu === 'bulk-assign'}{@render assignMenu(true)}{/if}</span>
+          <button disabled={busy} onclick={() => bulkRead(true)}>Mark read</button><button disabled={busy} onclick={() => bulkRead(false)}>Mark unread</button><button class="del" disabled={busy} onclick={bulkTrash}>Delete</button>
+          <button class="link" onclick={() => (picked = [])}>Clear</button>{#if busy}<small class="muted">Updating…</small>{/if}
+        {:else}<small class="muted">Select all shown</small>{/if}</div>{/if}
+      {#if (loading || loadingBoxes) && !visibleMsgs.length}<p class="muted pad">Loading…</p>{/if}
+      <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
+        <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
+        <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
+        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
+          <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      {#if next}<button class="more" onclick={() => { paged = true; loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
     </section>
-    {#if open}<section class="pane">
-      <header><button class="back" onclick={() => { open = null; body = null; }}>✕</button><div><h3>{open.subject}</h3><small>{open.from}{open.to ? ` → ${open.to}` : ''} · {new Date(open.at).toLocaleString()}</small></div>
-        <div class="acts"><div class="pair"><button class="del" onclick={() => open && trash(open)}>🗑 Delete</button><button class="alt del" onclick={() => open && trashClose(open)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => open && unread(open)}>✉ Unread</button><button class="alt" onclick={() => open && unread(open, true)}>Unread &amp; close</button></div><button onclick={() => open && (compose = { from: sel?.address, to: open.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(open.subject) ? open.subject : `Re: ${open.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => open && (asanaFor = { name: open.subject, notes: `From: ${open.from}\nTo: ${open.to}\nDate: ${new Date(open.at).toLocaleString()}\nShared mailbox: ${sel?.name}\n\n${body?.text || open.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}<span class="rel"><button class:on={tagMenu} onclick={() => { tagMenu = !tagMenu; assignMenu = false; }}>🏷 Tags{#if open?.tags.some((t) => tagById.has(t))} ({open?.tags.filter((t) => tagById.has(t)).length}){/if}</button>
-          {#if tagMenu && open}{@const o = open}<div class="menu"><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={(e) => tagKey(e, o)} placeholder="Type to find a tag · Space ticks · Esc closes" aria-label="Find a tag">{#each tagList as t, i (t.id)}<label class:hi={i === tagHi} onmouseenter={() => (tagHi = i)}><input type="checkbox" checked={o.tags.includes(t.id)} onchange={() => toggleTag(o, t)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{:else}<small class="muted">{tagError ? `Couldn't load tags: ${tagError}` : tagQuery.trim() ? `No match · Enter creates “${tagQuery.trim()}”` : 'No tags in this mailbox yet.'}</small>{/each}
-            <form class="mrow" onsubmit={(e) => { e.preventDefault(); createTag(o); }}><input bind:value={newTag} placeholder="New tag"><button disabled={!newTag.trim()}>Add</button></form></div>{/if}</span>
-        <span class="rel"><button class:on={assignMenu} onclick={() => { assignMenu = !assignMenu; tagMenu = false; }}>👤 {open && assignee(open) ? assignee(open) : 'Assign'}</button>
-          {#if assignMenu && open}{@const o = open}<div class="menu">
-            <button class="mi" onclick={() => assign(o, {})}>Unassigned</button>
-            {#if members.length}{#each members as mb (mb.email)}<button class="mi who" class:cur={o.assignees.includes(mb.id)} onclick={() => assign(o, { assigneeEmail: mb.email }, mb.id)}><span class="av" style={`--h:${hue(mb.id || mb.email)}`}>{initials(mb.name)}</span><span><b>{mb.name}</b><small>{mb.email}</small></span></button>{/each}
-            {:else}{#if myEmail}<button class="mi" onclick={() => assign(o, { assigneeEmail: myEmail })}>Me ({myEmail})</button>{/if}
-            {#each peopleSorted as [pid, pname] (pid)}<button class="mi" class:cur={o.assignees.includes(pid)} onclick={() => assign(o, { assigneeId: pid })}>{pname}</button>{/each}{/if}
-            <form class="mrow" onsubmit={(e) => { e.preventDefault(); if (assignEmail.trim()) { assign(o, { assigneeEmail: assignEmail.trim() }); assignEmail = ''; } }}><input type="email" bind:value={assignEmail} placeholder="Assign to email"><button disabled={!assignEmail.trim()}>Assign</button></form></div>{/if}</span>
+    {#if open}{@const o = open}<section class="pane">
+      <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
+        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
+        <span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span>
+        <span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span>
         <nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody">{#if body?.note}<p class="note">{body.note}</p>{/if}
         {#if !body}<p class="muted pad">Loading…</p>{:else}<iframe title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}
         {#if atts.length || attNote}<div class="atts">{#if atts.length}<b>{atts.length} attachment{atts.length === 1 ? '' : 's'}</b>{/if}{#each atts as a (a.id)}<span class="att"><a href={attUrl(a)} target="_blank" rel="noopener noreferrer" title="Open">{a.name.toLowerCase().endsWith(".pdf") ? '📄' : '📎'} {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</a><a class="dl" href={attUrl(a, true)} title="Download" aria-label={`Download ${a.name}`}>⬇</a></span>{/each}{#if attNote}<small class="muted">{attNote}</small>{/if}</div>{/if}</div>
-        {#if moreOpen && sel}<SharedRelatedPanel item={open} initial={msgs} accountId={sel.accountId} address={sel.address} onopen={show} onchanged={relatedChanged} onclose={() => (moreOpen = false)} />{/if}
+        {#if moreOpen}<SharedRelatedPanel item={o} activeId={o.mid} initial={msgs.filter((m) => bk(m) === bk(o)).map((m) => ({ ...m, id: m.mid }))} accountId={o.accountId} address={o.address} onopen={(r) => show(adopt([{ threadCount: 0, ...r, accountId: o.accountId, address: o.address, box: o.box }])[0])} onchanged={(op, ids, read) => relatedChanged(o, op, ids, read)} onclose={() => (moreOpen = false)} />{/if}
       </div>
     </section>{/if}
   </div>
   {#if asanaFor}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) asanaFor = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); createAsana(); }}><h3>Create Asana task</h3><input bind:value={asanaFor.name} aria-label="Title"><label class="rowl">Due <input type="date" bind:value={asanaFor.day}></label><textarea rows="8" bind:value={asanaFor.notes}></textarea><small class="muted">The message is marked read after the task is created.</small><div class="end"><button type="button" onclick={() => (asanaFor = null)}>Cancel</button><button class="primary">Create task</button></div></form></div>{/if}
-  {#if compose}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) compose = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); sendReply(); }}><h3>Reply</h3><label>From<select bind:value={compose.from}><option value={sel?.address}>{sel?.name || sel?.address} &lt;{sel?.address}&gt;</option>{#if myEmail && myEmail.toLowerCase() !== sel?.address}<option value={myEmail}>{myEmail} (you)</option>{/if}</select></label><label>To<input bind:value={compose.to}></label><label>Subject<input bind:value={compose.subject}></label><textarea rows="10" bind:value={compose.text} placeholder="Write your reply…"></textarea><div class="end"><button type="button" onclick={() => (compose = null)}>Discard</button><button class="send">Send</button></div></form></div>{/if}
+  {#if compose}{@const c = compose}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) compose = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); sendReply(); }}><h3>Reply</h3><label>From<select bind:value={compose.from}><option value={c.address}>{c.name} &lt;{c.address}&gt;</option>{#if c.mine && c.mine.toLowerCase() !== c.address}<option value={c.mine}>{c.mine} (you)</option>{/if}</select></label><label>To<input bind:value={compose.to}></label><label>Subject<input bind:value={compose.subject}></label><textarea rows="10" bind:value={compose.text} placeholder="Write your reply…"></textarea><div class="end"><button type="button" onclick={() => (compose = null)}>Discard</button><button class="send">Send</button></div></form></div>{/if}
 </main>
 </AppShell>
 
@@ -363,9 +444,11 @@
   .wrap{display:grid;grid-template-columns:230px minmax(280px,1fr);gap:12px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:200px minmax(260px,28%) minmax(0,1fr)}
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:8px;gap:6px}.acct{display:grid;gap:3px}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
-  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
-  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.search{display:flex;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}.search small{color:#8a95a8;white-space:nowrap}
-  .seg{display:flex}.seg button{border-radius:0;padding:5px 10px}.seg button:first-child{border-radius:7px 0 0 7px}.seg button:last-child{border-radius:0 7px 7px 0;border-left:0}.seg .on{background:#3157de;border-color:#3157de;color:#fff}
+  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:7px 8px}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
+  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.list header{flex-wrap:wrap}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:6px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs .on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
+  .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
+  .cell{min-width:0;display:grid;gap:4px}.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.box-chip{background:#eef1ff;color:#3157de}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
   ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
