@@ -1,7 +1,7 @@
 // Adapter for the owner's EXISTING RustFS server (S3-compatible). AadOS only ever touches the one configured bucket
 // and only keys under its own prefix; object keys are generated (UUIDs), never derived from user filenames.
 // Credentials come from server env only and are never returned to the browser or logged.
-import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListBucketsCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'node:crypto';
 
 export type StorageConfig = { endpoint: string; bucket: string; region: string; accessKeyId: string; secretAccessKey: string; forcePathStyle: boolean; prefix: string; timeoutMs: number };
@@ -41,6 +41,13 @@ export function storageError(e: unknown): string {
   if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket/i.test(err?.message || '') || name === 'NetworkingError') return 'Cannot reach the RustFS endpoint';
   if (/certificate|self.signed|TLS/i.test(err?.message || '')) return 'TLS certificate verification failed for the RustFS endpoint';
   return status ? `RustFS error (HTTP ${status})` : 'RustFS request failed';
+}
+
+/** Bucket names visible to these credentials (service-level ListBuckets; no bucket needed, no objects read). Settings only. */
+export async function listBucketNames(cfg: Omit<StorageConfig, 'bucket' | 'prefix'>, send?: Send): Promise<string[]> {
+  const run: Send = send ?? ((c) => new S3Client({ endpoint: cfg.endpoint, region: cfg.region, forcePathStyle: cfg.forcePathStyle, credentials: { accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey }, requestHandler: { requestTimeout: cfg.timeoutMs, connectionTimeout: Math.min(cfg.timeoutMs, 10_000) } as never, maxAttempts: 2 }).send(c));
+  const r = await run(new ListBucketsCommand({}));
+  return ((r.Buckets || []) as { Name?: string }[]).map((b) => b.Name || '').filter(Boolean).sort();
 }
 
 export function createStorage(cfg: StorageConfig, send?: Send) {
