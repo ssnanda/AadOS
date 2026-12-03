@@ -1225,6 +1225,27 @@ class _SharedReaderState extends State<_SharedReader> {
             ]),
           ),
           const Divider(height: 1),
+          // Invoice mailboxes: the main action, between the header and the body.
+          if (_isPaymentBox(m.box))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: SizedBox(
+                width: double.infinity,
+                child: _hasTag(m, 'paid')
+                    ? FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD83A3A)),
+                        icon: const Icon(Icons.money_off),
+                        label: const Text('Mark unpaid'),
+                        onPressed: () => _toggleInvoicePayment(m),
+                      )
+                    : FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF21833F)),
+                        icon: const Icon(Icons.check_circle_outline),
+                        label: const Text('Mark paid'),
+                        onPressed: () => _toggleInvoicePayment(m),
+                      ),
+              ),
+            ),
           if (event != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -1256,14 +1277,6 @@ class _SharedReaderState extends State<_SharedReader> {
           child: Row(children: [
             Expanded(child: TextButton.icon(icon: Icon(Icons.delete_outline, color: cs.error), label: Text('Delete', style: TextStyle(color: cs.error)), onPressed: _delete)),
             Expanded(child: TextButton.icon(icon: const Icon(Icons.mark_email_unread_outlined), label: const Text('Unread'), onPressed: _unread)),
-            if (_isPaymentBox(m.box))
-              Expanded(
-                child: FilledButton.icon(
-                  icon: Icon(_hasTag(m, 'paid') ? Icons.money_off : Icons.check_circle_outline),
-                  label: Text(_hasTag(m, 'paid') ? 'Mark unpaid' : 'Mark paid'),
-                  onPressed: () => _toggleInvoicePayment(m),
-                ),
-              ),
             Expanded(child: FilledButton.tonalIcon(icon: const Icon(Icons.reply), label: const Text('Reply'), onPressed: _reply)),
           ]),
         ),

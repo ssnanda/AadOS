@@ -558,6 +558,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
             find: i == _index ? _term : '',
             mail: _mail,
             onCreateEvent: (draft) => AppleCalendar.create(context, draft),
+            // Cash App (P2P): posted by hand. Rentec: ACH failure handled.
+            onPosted: widget.inbox.query.view == 'cashapp' || r.achFailure
+                ? () => _run(() => widget.inbox.setPosted([r.key], !r.posted))
+                : null,
           );
         },
       ),
@@ -579,17 +583,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 label: 'Unread',
                 onTap: _keepUnread,
               ),
-              if (widget.inbox.query.view == 'cashapp' || row.achFailure)
-                _BarButton(
-                  icon: Icons.task_alt,
-                  label: row.achFailure
-                      ? (row.posted ? 'Not handled' : 'Mark handled')
-                      : (row.posted ? 'Not posted' : 'Mark posted'),
-                  color: row.posted ? null : AppColors.follow,
-                  onTap: () => _run(
-                    () => widget.inbox.setPosted([row.key], !row.posted),
-                  ),
-                ),
               _BarButton(icon: Icons.reply, label: 'Reply', onTap: _replySheet),
               _BarButton(
                 icon: Icons.person_search_outlined,
@@ -653,6 +646,7 @@ class _EmailPage extends StatelessWidget {
     required this.body,
     required this.mail,
     required this.onCreateEvent,
+    this.onPosted,
     this.insight,
     this.find = '',
   });
@@ -662,6 +656,8 @@ class _EmailPage extends StatelessWidget {
   final Insight? insight;
   final String find;
   final ValueChanged<CalendarEventDraft> onCreateEvent;
+  /// The email's main action (Mark posted / Mark handled), shown between the header and the body.
+  final VoidCallback? onPosted;
 
   @override
   Widget build(BuildContext context) {
@@ -767,6 +763,22 @@ class _EmailPage extends StatelessWidget {
           ),
         ),
         const Divider(height: 1),
+        if (onPosted != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: row.posted
+                ? OutlinedButton.icon(
+                    icon: const Icon(Icons.undo),
+                    label: Text(row.achFailure ? 'Mark not handled' : 'Mark not posted'),
+                    onPressed: onPosted,
+                  )
+                : FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF21833F)),
+                    icon: const Icon(Icons.task_alt),
+                    label: Text(row.achFailure ? 'Mark handled' : 'Mark posted'),
+                    onPressed: onPosted,
+                  ),
+          ),
         Expanded(
           child: FutureBuilder<MessageBody>(
             future: body,
