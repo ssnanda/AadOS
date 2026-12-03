@@ -8,3 +8,7 @@ const key = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
 const OWNER = new Map<string, string>(SHARED_GROUPS.flatMap((g) => g.boxes.map((b) => [key(b), g.id])));
 /** Group id of a mailbox by its name, or '' when it belongs to neither. */
 export const groupOf = (boxName: string) => OWNER.get(key(boxName)) || '';
+/** Invoice mailboxes: their emails get a Paid or Unpaid tag (quick button, and a tab for emails that have neither). */
+export const PAYMENT_BOXES = ['invoice', 'z-invoice'];
+export const PAYMENT_TAGS = ['paid', 'unpaid'];
+export const isPaymentBox = (boxName: string) => PAYMENT_BOXES.includes(key(boxName));

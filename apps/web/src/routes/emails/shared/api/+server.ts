@@ -7,7 +7,7 @@ import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupOf } from '$lib/shared-groups';
+import { groupOf, isPaymentBox, PAYMENT_TAGS } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -55,14 +55,18 @@ export const POST = async ({ request, locals }) => {
         const c = b.cursor && typeof b.cursor === 'object' && Number.isFinite(Number(b.cursor.at)) ? { at: Number(b.cursor.at), id: s(b.cursor.id, 100) } : null;
         // Unread is always complete (its tabs and tiles count it); All mail pages through the history.
         const counts = unreadOnly ? null : await store.tally(db, boxes, members);
-        if (b.tallyOnly === true) return json({ tally: counts });
+        // Invoice mailbox: emails (read and unread) carrying neither Paid nor Unpaid, for its "No Paid/Unpaid" tab.
+        const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(t.name.trim().toLowerCase())).map((t) => t.id);
+        const payBox = boxes.length === 1 && isPaymentBox(boxes[0].name), unlabeled = payBox && b.unlabeled === true;
+        const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
+        if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
           boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
-          ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => t.name.trim().toLowerCase() === tag).map((t) => t.id) : undefined, who: s(b.who, 320) || undefined, members })
+          ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => t.name.trim().toLowerCase() === tag).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
         return json({
-          messages: rows.map((m) => ({ ...m, box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts,
+          messages: rows.map((m) => ({ ...m, box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
           waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
           dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)

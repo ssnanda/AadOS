@@ -37,6 +37,9 @@ const sharedGroups = [
 
 String _norm(String v) => v.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
 
+/// Invoice mailboxes: emails get a Paid or Unpaid tag (quick button, and a tab for emails with neither).
+bool _isPaymentBox(String boxName) => const {'invoice', 'z-invoice'}.contains(_norm(boxName));
+
 /// Group id of a mailbox by its name, or '' when it belongs to neither.
 String sharedGroupOf(String boxName) {
   final n = _norm(boxName);
@@ -215,9 +218,14 @@ class SharedListScreenState extends State<SharedListScreen> {
   Map<String, dynamic> get _scope => _box == null ? {'group': widget.group.id} : {'accountId': _box!.accountId, 'address': _box!.address};
 
   // Tabs: unread ones filter `_unread` (every unread email in scope) on the phone; 'all' pages through the stored copy.
-  static const _tabs = [('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
+  static const _tabs = [('nolabel', 'No Paid/Unpaid'), ('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
   String _tab = 'unread';
-  bool get _all => _tab == 'all';
+  /// All and No Paid/Unpaid page through the stored copy (read and unread).
+  bool get _all => _tab == 'all' || _tab == 'nolabel';
+  bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
+  /// Invoice mailbox: emails with neither Paid nor Unpaid (server count over the whole history).
+  int? _unlabeled;
+  Timer? _unlabeledTimer;
   int _dayStart = DateTime.now().copyWith(hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0).millisecondsSinceEpoch;
   bool _inAge(SharedMsg m, String t) {
     final d = _dayStart, at = m.atMs;
@@ -296,6 +304,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   void dispose() {
     _poll?.cancel();
     _notify?.cancel();
+    _unlabeledTimer?.cancel();
     _scroll.dispose();
     _search.dispose();
     super.dispose();
@@ -339,6 +348,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       final r = await _api.op('feed', {
         ..._scope,
         'unreadOnly': !all,
+        if (_tab == 'nolabel') 'unlabeled': true,
         if (_q.length > 1) 'q': _q,
         if (all && _fTag.isNotEmpty) 'tag': _fTag,
         if (all && _fWho.isNotEmpty) 'who': _fWho,
@@ -358,6 +368,7 @@ class SharedListScreenState extends State<SharedListScreen> {
         } else {
           _unread = list;
         }
+        _unlabeled = r['unlabeled'] == null ? null : numOf(r['unlabeled']).toInt();
         _waiting = numOf(r['waiting']).toInt();
         _history = r['history'] != false;
         _errors = [for (final e in (r['errors'] as List? ?? const [])) '$e'];
@@ -379,6 +390,8 @@ class SharedListScreenState extends State<SharedListScreen> {
   void _pick(SharedBox? b) {
     setState(() {
       _box = b;
+      if (_tab == 'nolabel' && !_paymentBox) _tab = 'unread';
+      _unlabeled = null;
       _fTag = '';
       _fWho = '';
       _unread = [];
@@ -393,7 +406,7 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   void _setTab(String t) {
     if (t == _tab) return;
-    final reload = t == 'all' || _all;
+    final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
       _tab = t;
       _refilter();
@@ -463,11 +476,24 @@ class SharedListScreenState extends State<SharedListScreen> {
     return _each(todo, (m) => _setTag(m, metaOf(m).named(key)!, add));
   }
 
+  /// The No Paid/Unpaid count after tags changed (once per burst of changes).
+  void _refreshUnlabeled() {
+    if (_unlabeled == null) return;
+    _unlabeledTimer?.cancel();
+    _unlabeledTimer = Timer(const Duration(milliseconds: 600), () async {
+      try {
+        final r = await _api.op('feed', {..._scope, 'tallyOnly': true});
+        if (mounted && r['unlabeled'] != null) setState(() => _unlabeled = numOf(r['unlabeled']).toInt());
+      } on ApiException {/* keep the last count */}
+    });
+  }
+
   Future<String?> _setTag(SharedMsg m, SharedTag t, bool add) async {
     final before = m.tags;
     setState(() => m.tags = add ? [...m.tags, t.id] : m.tags.where((x) => x != t.id).toList());
     try {
       await _api.op('tag', {...m.ref, 'tagIds': [t.id], 'add': add});
+      _refreshUnlabeled();
       return null;
     } on ApiException catch (e) {
       if (mounted) setState(() => m.tags = before);
@@ -882,12 +908,12 @@ class SharedListScreenState extends State<SharedListScreen> {
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         children: [
           for (final (t, label) in _tabs)
-            if (t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
+            if (t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
                   avatar: t == 'unread' ? const Icon(Icons.mark_email_unread_outlined, size: 16) : t == 'all' ? const Icon(Icons.all_inbox_outlined, size: 16) : null,
-                  label: Text(t == 'all' ? label : '$label ${n[t]}'),
+                  label: Text(t == 'all' ? label : t == 'nolabel' ? '$label ${_unlabeled ?? '…'}' : '$label ${n[t]}'),
                   selected: _tab == t,
                   onSelected: (_) => _setTab(t),
                 ),
@@ -1039,7 +1065,6 @@ class _SharedReaderState extends State<_SharedReader> {
   Api get _raw => widget.list.widget.api;
 
   bool _hasTag(SharedMsg m, String key) => m.tags.any((id) => widget.list.metaOf(m).tag(id)?.key == key);
-  bool _invoicePaymentBox(SharedMsg m) => const {'invoice', 'z-invoice'}.contains(_norm(m.box));
 
   @override
   void initState() {
@@ -1231,7 +1256,7 @@ class _SharedReaderState extends State<_SharedReader> {
           child: Row(children: [
             Expanded(child: TextButton.icon(icon: Icon(Icons.delete_outline, color: cs.error), label: Text('Delete', style: TextStyle(color: cs.error)), onPressed: _delete)),
             Expanded(child: TextButton.icon(icon: const Icon(Icons.mark_email_unread_outlined), label: const Text('Unread'), onPressed: _unread)),
-            if (_invoicePaymentBox(m))
+            if (_isPaymentBox(m.box))
               Expanded(
                 child: FilledButton.icon(
                   icon: Icon(_hasTag(m, 'paid') ? Icons.money_off : Icons.check_circle_outline),

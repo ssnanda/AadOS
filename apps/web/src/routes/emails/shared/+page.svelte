@@ -6,7 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupOf } from '$lib/shared-groups';
+  import { SHARED_GROUPS, groupOf, isPaymentBox } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -59,8 +59,9 @@
   async function choose(b: (Ref & { name: string }) | null, g = group) {
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; allTags = false; paged = false;
+    unlabeled = null; if (tab === 'nolabel' && !(sel && isPaymentBox(sel.name))) tab = 'unread';
     if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
-    msgs = tab === 'all' ? [] : unreadList.filter((m) => inScope(m) && m.unread);
+    msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
     // The side stays in the address (the menu marks it), also with one mailbox open.
@@ -73,16 +74,19 @@
   afterNavigate(({ to }) => { if (loadingBoxes || !to || to.url.searchParams.get('box')) return; const g = to.url.searchParams.get('group'); void choose(null, SHARED_GROUPS.some((x) => x.id === g) ? g! : SHARED_GROUPS[0].id); });
 
   // Tabs: unread by age, non-overlapping, same windows as Emails (from the AadOS day start).
-  type Tab = 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
+  type Tab = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
+  // All mail and No Paid/Unpaid page through the stored history (read and unread); the other tabs are the unread list.
+  const history = (t: Tab) => t === 'all' || t === 'nolabel';
+  let unlabeled = $state<number | null>(null); // invoice mailbox: emails with neither Paid nor Unpaid
   const DAY = 86_400_000;
-  const TABS: [Tab, string, string][] = [['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
+  const TABS: [Tab, string, string][] = [['nolabel', 'No Paid/Unpaid', 'Read and unread emails with neither the Paid nor the Unpaid tag'], ['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
   let tab = $state<Tab>('unread'), dayStart = $state(new Date().setHours(0, 0, 0, 0));
   let unreadList = $state<Msg[]>([]), unreadKnown: Record<string, boolean> = {};
   const inAge = (m: Msg, t: Tab = tab) => { const d = dayStart; return t === 'today' ? m.at >= d : t === 'week' ? m.at >= d - 7 * DAY && m.at < d : t === 'month' ? m.at >= d - 30 * DAY && m.at < d - 7 * DAY : t === 'older' ? m.at >= d - 60 * DAY && m.at < d - 30 * DAY : true; };
   const tabCounts = $derived.by(() => { const n: Record<string, number> = { unread: 0, today: 0, week: 0, month: 0, older: 0 }; for (const m of unreadList) if (m.unread && inScope(m)) for (const t of Object.keys(n)) if (inAge(m, t as Tab)) n[t]++; return n; });
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
-  const tabs = $derived(TABS.filter(([t]) => t === tab || t === 'unread' || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
-  function setTab(t: Tab) { const reload = (t === 'all') !== (tab === 'all'); tab = t; picked = []; if (reload) { if (t !== 'all' && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
+  const tabs = $derived(TABS.filter(([t]) => t === 'nolabel' ? Boolean(sel && isPaymentBox(sel.name)) : t === tab || t === 'unread' || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
+  function setTab(t: Tab) { const reload = t !== tab && (history(t) || history(tab)); tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
 
   // Tags and members per mailbox. Tags with the same name in different mailboxes count and filter as one.
   type Tag = { id: string; name: string; color: string };
@@ -97,7 +101,7 @@
   type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number };
   let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
   let fWho = $state(''), fTag = $state(''), allTags = $state(false); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
-  function setFilter(who: string, tag: string) { fWho = who; fTag = tag; picked = []; if (tab === 'all') void loadList(); }
+  function setFilter(who: string, tag: string) { fWho = who; fTag = tag; picked = []; if (history(tab)) void loadList(); }
   const scopeMeta = $derived(Object.entries(meta).filter(([k]) => (sel ? k === bk(sel) : groupOf(allBoxes.find((b) => bk(b) === k)?.name ?? '') === group)).map(([, v]) => v));
   const members = $derived([...new Map(scopeMeta.flatMap((x) => x.members).map((x) => [x.email, x])).values()].sort((a, b) => a.name.localeCompare(b.name)));
   const memberIds = $derived(new Set(members.map((x) => x.id || x.email)));
@@ -106,11 +110,11 @@
   const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || tagKeys(m).has(fTag));
   // Unread views: an email read here stays until 5 s after you move off it.
   let held = $state<Record<string, number>>({});
-  const stays = (m: Msg) => tab === 'all' || m.unread || held[m.id] !== undefined || open?.id === m.id;
+  const stays = (m: Msg) => history(tab) || m.unread || held[m.id] !== undefined || open?.id === m.id;
   const visibleMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
   const tally = $derived.by((): Tally => {
     const out: Tally = { who: {}, tag: {}, none: 0, rest: 0 };
-    if (tab === 'all') {
+    if (history(tab)) {
       if (!allTally) return out;
       for (const [id, n] of Object.entries(allTally.tag)) { const t = tagById.get(id); if (t) out.tag[norm(t.name)] = (out.tag[norm(t.name)] || 0) + n; }
       return { ...allTally, tag: out.tag };
@@ -142,12 +146,17 @@
   let picked = $state<string[]>([]), busy = $state(false);
   const pickedMsgs = $derived.by(() => { const all = new Map(msgs.map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
   const allShown = $derived(visibleMsgs.length > 0 && visibleMsgs.every((m) => picked.includes(m.id)));
+  // Counts over the whole history (All mail tiles, No Paid/Unpaid tab) after tags or assignees changed.
+  function refreshTally() {
+    if (!history(tab) && unlabeled === null) return;
+    void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tallyOnly: true }).then((r) => { if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; }, () => undefined);
+  }
   async function each(list: Msg[], fn: (m: Msg) => Promise<unknown>, extra = '') {
     busy = true;
     let failed = 0, why = '';
     for (let i = 0; i < list.length; i += 4) for (const r of await Promise.allSettled(list.slice(i, i + 4).map(fn))) if (r.status === 'rejected') { failed++; why = (r.reason as Error).message; }
     busy = false;
-    if (tab === 'all') void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tallyOnly: true }).then((r) => { allTally = r.tally; }, () => undefined);
+    refreshTally();
     const done = failed ? `${failed} of ${list.length} failed: ${why}` : list.length > 1 ? `Updated ${list.length} emails.` : '';
     if (done || extra) notice = `${done} ${extra}`.trim();
   }
@@ -179,7 +188,6 @@
   }
   const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
   const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
-  const invoicePaymentBox = (m: Msg) => ['invoice', 'z-invoice'].includes(norm(m.box));
   // Ticks the tag on every email, or unticks it when all of them have it. Each mailbox has its own copy of the tag.
   function applyTag(list: Msg[], key: string, force = false) {
     const can = list.filter((m) => tagIn(m, key)), add = force || tagged(can, key) < can.length, skipped = list.length - can.length;
@@ -205,7 +213,7 @@
     } catch (e) { notice = (e as Error).message; }
   }
   async function setInvoicePayment(m: Msg) {
-    if (busy || !invoicePaymentBox(m)) return;
+    if (busy || !isPaymentBox(m.box)) return;
     busy = true;
     const paid = tagKeys(m).has('paid');
     const add = paid ? { key: 'unpaid', name: 'Unpaid', color: '#d83a3a' } : { key: 'paid', name: 'Paid', color: '#2a9d5c' };
@@ -219,7 +227,7 @@
       const removeId = tagIn(m, remove);
       if (removeId && m.tags.includes(removeId)) { await api('tag', { ...call(m), tagIds: [removeId], add: false }); m.tags = m.tags.filter((id) => id !== removeId); }
     } catch (e) { notice = (e as Error).message; }
-    finally { busy = false; }
+    finally { busy = false; refreshTally(); }
   }
   function assignTo(to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
     const list = target; menu = '';
@@ -241,14 +249,15 @@
 
   let listSeq = 0, again: ReturnType<typeof setTimeout> | undefined;
   async function loadList(more = false) {
-    const seq = ++listSeq, unreadOnly = tab !== 'all', term = q.trim(), searching = term.length > 1 || hasFilter;
+    const seq = ++listSeq, unreadOnly = !history(tab), term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag, cursor: more ? next : null });
+      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag, unlabeled: tab === 'nolabel', cursor: more ? next : null });
       if (seq !== listSeq) return;
       dayStart = r.dayStart; loaded = true;
       for (const b of r.boxes) meta[bk(b)] = { tags: b.tags, members: b.members, people: b.people };
       if (r.tally) allTally = r.tally;
+      unlabeled = r.unlabeled ?? null;
       const list = adopt(r.messages), had = new Set(more ? msgs.map((m) => m.id) : []);
       msgs = more ? [...msgs, ...list.filter((m) => !had.has(m.id))] : list;
       next = r.next;
@@ -260,7 +269,7 @@
       }
       if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
       // First start: mailboxes appear as the server finishes loading them.
-      status = r.waiting ? (r.waiting < 0 ? 'Loading your shared mailboxes for the first time…' : `${r.waiting} mailbox${r.waiting === 1 ? '' : 'es'} still loading for the first time…`) : !r.history && (tab === 'all' || searching) ? 'Older emails are still loading in the background.' : '';
+      status = r.waiting ? (r.waiting < 0 ? 'Loading your shared mailboxes for the first time…' : `${r.waiting} mailbox${r.waiting === 1 ? '' : 'es'} still loading for the first time…`) : !r.history && (history(tab) || searching) ? 'Older emails are still loading in the background.' : '';
       if (r.waiting) again = setTimeout(() => { if (!open && !menu && !picked.length) { void loadBoxes(); void loadList(); } }, 5000);
       if (!more) void prefetch(msgs.slice(0, 6));
     } catch (e) { if (seq === listSeq) notice = (e as Error).message; } finally { if (seq === listSeq) loading = false; }
@@ -420,7 +429,7 @@
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t} title={hint} onclick={() => setTab(t)}>{label}{#if t !== 'all'}<i>{tabCounts[t]}</i>{/if}</button>{/each}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t} title={hint} onclick={() => setTab(t)}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : tabCounts[t]}</i>{/if}</button>{/each}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded}<div class="tiles">
         {#if scopeTags.length}<div class="trow">{#each tagTiles as t (t.key)}{@const n = tally.tag[t.key] || 0}<button class="tile tagt" class:on={fTag === t.key} class:zero={!n} style={`--h:${t.color}`} onclick={() => setFilter(fWho, fTag === t.key ? '' : t.key)}><span class="tl">{t.name}</span><b>{n}</b></button>{/each}{#if !sel && (allTags || tagTiles.length < scopeTags.length)}<button class="link" onclick={() => (allTags = !allTags)}>{allTags ? 'Only tags in use' : `All ${scopeTags.length} tags`}</button>{/if}</div>{/if}
         <div class="trow">{#each members as w (w.email)}{@const id = w.id || w.email}{@const n = tally.who[id] || 0}<button class="tile" class:on={fWho === id} class:zero={!n} style={`--h:${hue(id)}`} title={w.email} onclick={() => setFilter(fWho === id ? '' : id, fTag)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{n}</b></button>{/each}{#if !members.length || tally.rest}<button class="tile" class:on={fWho === '?'} class:zero={!tally.rest} style={`--h:${hue('?')}`} onclick={() => setFilter(fWho === '?' ? '' : '?', fTag)}><span class="av">A</span><span class="tl">{members.length ? 'Others' : 'Assigned'}</span><b>{tally.rest}</b></button>{/if}<span class="sp"></span><button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => setFilter(fWho === 'none' ? '' : 'none', fTag)}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>
@@ -440,12 +449,12 @@
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
         <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
           <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has Paid or Unpaid.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
       {#if next}<button class="more" onclick={() => { paged = true; loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
-        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div>{#if invoicePaymentBox(o)}<button class="payment" disabled={busy} onclick={() => setInvoicePayment(o)}>✓ {tagKeys(o).has('paid') ? 'Mark unpaid' : 'Mark paid'}</button>{/if}<button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
+        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div>{#if isPaymentBox(o.box)}<button class="payment" disabled={busy} onclick={() => setInvoicePayment(o)}>✓ {tagKeys(o).has('paid') ? 'Mark unpaid' : 'Mark paid'}</button>{/if}<button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
         <span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span>
         <span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span>
         <nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>

@@ -102,7 +102,7 @@ export async function changeMessage(db: Db, accountId: string, address: string, 
 export type FeedQuery = {
   boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; from?: number; to?: number; attachments?: boolean;
   /** Tag IDs (any of them); who = member ID, 'none' = unassigned, '?' = assigned to nobody in `members`. */
-  tags?: string[]; who?: string; members?: string[]; before?: { at: number; id: string } | null; limit: number;
+  tags?: string[]; withoutTags?: string[]; who?: string; members?: string[]; before?: { at: number; id: string } | null; limit: number;
 };
 export type FeedRow = StoredMessage & { accountId: string; address: string };
 const SCOPE = '(m.account_id, m.address) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND NOT m.gone';
@@ -119,6 +119,7 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   if (q.to) where.push(`m.received_at < ${put(q.to)}::bigint`);
   if (q.attachments) where.push('m.attachments');
   if (q.tags) where.push(`m.tags && ${put(q.tags)}::text[]`);
+  if (q.withoutTags) where.push(`NOT (m.tags && ${put(q.withoutTags)}::text[])`);
   if (q.who === 'none') where.push('cardinality(m.assignees) = 0');
   else if (q.who === '?') where.push(`cardinality(m.assignees) > 0 AND NOT (m.assignees && ${put(q.members || [])}::text[])`);
   else if (q.who) where.push(`${put(q.who)}::text = ANY(m.assignees)`);
@@ -126,6 +127,12 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   const r = await db.query(`SELECT m.* FROM shared_messages m WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ${put(q.limit + 1)}::int`, args);
   const rows = r.rows.slice(0, q.limit).map((m) => ({ id: m.message_id, accountId: m.account_id, address: m.address, subject: m.subject, from: m.sender, to: m.recipients, summary: m.summary, at: Number(m.received_at), unread: m.unread, attachments: m.attachments, tags: m.tags, assignees: m.assignees, threadCount: m.threads }));
   return { rows, more: r.rows.length > q.limit };
+}
+
+/** Emails stored for these mailboxes that carry none of [tagIds] (read and unread). */
+export async function countWithout(db: Db, scope: FeedQuery['boxes'], tagIds: string[]): Promise<number> {
+  const r = await db.query(`SELECT count(*)::int AS n FROM shared_messages m WHERE ${SCOPE} AND NOT (m.tags && $3::text[])`, [scope.map((b) => b.accountId), scope.map((b) => b.address), tagIds]);
+  return r.rows[0]?.n ?? 0;
 }
 
 export type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number };
