@@ -188,9 +188,89 @@ class DashboardScreenState extends State<DashboardScreen> {
                 },
               ),
             ),
+            // Benefits: one tile with a sub-tile per benefit; each opens the web Benefits page on that benefit.
+            if (SessionScope.of(context).user?.can('finance') ?? true)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
+                child: _BenefitsCard(open: (id, label) {
+                  final s = SessionScope.read(context);
+                  _push(() => WebSectionScreen(session: s, title: label, path: id.isEmpty ? '/benefits' : '/benefits?c=$id'));
+                }),
+              ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The Benefits dashboard tile. Ids match CATEGORIES in apps/web/src/lib/finance/benefits.ts.
+class _BenefitsCard extends StatelessWidget {
+  const _BenefitsCard({required this.open});
+  final void Function(String id, String label) open;
+
+  static const _items = <(String, IconData, String)>[
+    ('medical', Icons.local_hospital_outlined, 'Health'),
+    ('vision', Icons.visibility_outlined, 'Vision'),
+    ('dental', Icons.sentiment_satisfied_alt_outlined, 'Dental'),
+    ('hsa', Icons.savings_outlined, 'HSA'),
+    ('fsa', Icons.account_balance_wallet_outlined, 'FSAs'),
+    ('life', Icons.favorite_border, 'Life'),
+    ('disability', Icons.accessible_outlined, 'Disability'),
+    ('eap', Icons.support_agent_outlined, 'EAP'),
+    ('legal', Icons.gavel_outlined, 'Legal'),
+    ('voluntary', Icons.umbrella_outlined, 'Voluntary'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    const color = AppColors.accent;
+    return Material(
+      color: t.colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: t.dividerColor.withValues(alpha: 0.4))),
+      clipBehavior: Clip.antiAlias,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        InkWell(
+          onTap: () => open('', 'Benefits'),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+            child: Row(children: [
+              const Icon(Icons.health_and_safety_outlined, color: color, size: 24),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('Benefits', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
+              Text('Overview', style: t.textTheme.labelMedium?.copyWith(color: color, fontWeight: FontWeight.w700)),
+              const Icon(Icons.chevron_right, color: color, size: 20),
+            ]),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+          child: GridView.count(
+            crossAxisCount: 5,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
+            childAspectRatio: 0.95,
+            children: [
+              for (final (id, icon, label) in _items)
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => open(id, label),
+                  child: Ink(
+                    decoration: BoxDecoration(color: color.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(10)),
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(icon, color: color, size: 22),
+                      const SizedBox(height: 4),
+                      Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.colorScheme.onSurface)),
+                    ]),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ]),
     );
   }
 }

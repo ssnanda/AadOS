@@ -3,12 +3,11 @@
   import { page } from '$app/state';
   import AppShell from '$lib/components/AppShell.svelte';
   import LineChart from '$lib/components/finance/LineChart.svelte';
-  import Benefits from '$lib/components/finance/Benefits.svelte';
   import { DECISION_TYPES, KIND_META, RANGES, costBasisValue, holdingsCsv, isMuted, isStale, marketValue, periodChange, rangeStart, unitCost, type Range } from '$lib/finance/model';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
-  const TABS = [['overview', 'Overview'], ['accounts', 'Accounts'], ['positions', 'Positions'], ['watchlist', 'Watchlist'], ['plans', 'Plans & decisions'], ['insights', 'Insights'], ['history', 'History'], ['realestate', 'Real estate'], ['benefits', 'Benefits'], ['settings', 'Settings']] as const;
+  const TABS = [['overview', 'Overview'], ['accounts', 'Accounts'], ['positions', 'Positions'], ['watchlist', 'Watchlist'], ['plans', 'Plans & decisions'], ['insights', 'Insights'], ['history', 'History'], ['realestate', 'Real estate'], ['settings', 'Settings']] as const;
   type Tab = (typeof TABS)[number][0];
   const start = page.url.searchParams.get('tab') as Tab;
   let tab = $state<Tab>(TABS.some(([t]) => t === start) ? start : 'overview');
@@ -216,8 +215,6 @@
     <p class="muted small">AI: Finance data is shared with the AI assistant only when “Finance” is ticked in Settings → AI (currently {D.aiShare ? 'on' : 'off'}).</p>
     {/if}
   {/if}
-  <!-- Benefits stays mounted (hidden on other tabs) so unsaved local edits and card previews survive tab switches. -->
-  <div hidden={tab !== 'benefits'}><Benefits benefits={D.benefits} {api} /></div>
 {/if}
 {#if drill}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) drill = null; }}><section class="sheet"><div class="row"><h2>{drill.title}</h2><span class="sp"></span><button class="link" onclick={() => (drill = null)}>✕</button></div><LineChart series={drill.series} /></section></div>{/if}
 {#if editing}{@const e = editing}<div class="backdrop" role="presentation" onclick={(ev) => { if (ev.target === ev.currentTarget) editing = null; }}><form class="sheet" onsubmit={(ev) => { ev.preventDefault(); saveEdit(); }}>
