@@ -6,6 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
+  import { SHARED_GROUPS, groupOf } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -19,7 +20,10 @@
   const call = (m: Msg) => ({ accountId: m.accountId, address: m.address, id: m.mid });
 
   let accounts = $state<{ accountId: string; email: string; boxes: Box[]; error: string }[]>([]), loadingBoxes = $state(true);
-  let sel = $state<(Ref & { name: string }) | null>(null); // null = All shared mailboxes
+  // One mailbox (sel), or with sel = null every mailbox of one side of the business (group).
+  let sel = $state<(Ref & { name: string }) | null>(null), group = $state<string>(SHARED_GROUPS[0].id);
+  const groupName = (id: string) => SHARED_GROUPS.find((g) => g.id === id)?.name || 'Shared mailboxes';
+  const scopeKey = () => (sel ? bk(sel) : `*${group}`);
   let msgs = $state<Msg[]>([]), next = $state<{ at: number; id: string } | null>(null), loading = $state(false), notice = $state('');
   let open = $state<Msg | null>(null), body = $state<{ html: string; text: string; note: string } | null>(null);
   let asanaFor = $state<{ name: string; notes: string; day: string } | null>(null);
@@ -43,25 +47,30 @@
 
   // Mailboxes, each once (two Zoho accounts can share one).
   const allBoxes = $derived.by(() => { const seen = new Set<string>(); return accounts.flatMap((a) => a.boxes.map((b) => ({ accountId: a.accountId, ...b }))).filter((b) => !seen.has(b.address) && seen.add(b.address)); });
-  const allUnread = $derived(allBoxes.reduce((n, b) => n + b.unread, 0));
-  const inScope = (r: Ref) => !sel || bk(r) === bk(sel);
+  // Sidebar: this side's All, then its mailboxes (unread first); mailboxes in neither side under Other. The other side
+  // has its own menu entry.
+  const sides = $derived([...SHARED_GROUPS.filter((g) => g.id === (sel ? groupOf(sel.name) || group : group)).map((g) => ({ id: g.id as string, name: g.name as string })), { id: '', name: 'Other' }].map((g) => ({ ...g, boxes: allBoxes.filter((b) => groupOf(b.name) === g.id).sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.name.localeCompare(b.name)) })).filter((g) => g.id || g.boxes.length));
+  const inScope = (r: Ref & { box?: string }) => (sel ? bk(r) === bk(sel) : groupOf(r.box ?? allBoxes.find((b) => bk(b) === bk(r))?.name ?? '') === group);
   async function loadBoxes() {
     const first = loadingBoxes;
     try { accounts = (await api('boxes')).accounts; } catch (e) { notice = (e as Error).message; } finally { loadingBoxes = false; }
-    if (first) { const want = data.box ? accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => x.address === data.box && (!data.account || x.accountId === data.account)) : undefined; void choose(want ?? null); }
+    if (first) { const want = data.box ? accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => x.address === data.box && (!data.account || x.accountId === data.account)) : undefined; void choose(want ?? null, SHARED_GROUPS.some((g) => g.id === data.group) ? data.group : group); }
   }
-  async function choose(b: (Ref & { name: string }) | null) {
-    sel = b && { accountId: b.accountId, address: b.address, name: b.name };
+  async function choose(b: (Ref & { name: string }) | null, g = group) {
+    sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; allTags = false; paged = false;
-    if (!unreadKnown['*'] && !(sel && unreadKnown[bk(sel)])) tab = 'unread'; // the tab counts need this list
+    if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
     msgs = tab === 'all' ? [] : unreadList.filter((m) => inScope(m) && m.unread);
-    const u = new URL(page.url), had = u.searchParams.has('box');
-    if (sel) { u.searchParams.set('account', sel.accountId); u.searchParams.set('box', sel.address); } else { u.searchParams.delete('account'); u.searchParams.delete('box'); }
-    if (sel || had) replaceState(u, {});
+    const u = new URL(page.url);
+    for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
+    // The side stays in the address (the menu marks it), also with one mailbox open.
+    if (sel) { u.searchParams.set('account', sel.accountId); u.searchParams.set('box', sel.address); }
+    u.searchParams.set('group', (sel && groupOf(sel.name)) || group);
+    if (u.search !== page.url.search) replaceState(u, {});
     await loadList();
   }
-  // The sidebar's "Shared mailboxes" link always lands on All.
-  afterNavigate(({ to }) => { if (!loadingBoxes && to && !to.url.searchParams.get('box')) void choose(null); });
+  // The menu's SM NAC / SM Wozig entries land on that side's All list.
+  afterNavigate(({ to }) => { if (loadingBoxes || !to || to.url.searchParams.get('box')) return; const g = to.url.searchParams.get('group'); void choose(null, SHARED_GROUPS.some((x) => x.id === g) ? g! : SHARED_GROUPS[0].id); });
 
   // Tabs: unread by age, non-overlapping, same windows as Emails (from the AadOS day start).
   type Tab = 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
@@ -89,7 +98,7 @@
   let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
   let fWho = $state(''), fTag = $state(''), allTags = $state(false); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
   function setFilter(who: string, tag: string) { fWho = who; fTag = tag; picked = []; if (tab === 'all') void loadList(); }
-  const scopeMeta = $derived(Object.entries(meta).filter(([k]) => !sel || k === bk(sel)).map(([, v]) => v));
+  const scopeMeta = $derived(Object.entries(meta).filter(([k]) => (sel ? k === bk(sel) : groupOf(allBoxes.find((b) => bk(b) === k)?.name ?? '') === group)).map(([, v]) => v));
   const members = $derived([...new Map(scopeMeta.flatMap((x) => x.members).map((x) => [x.email, x])).values()].sort((a, b) => a.name.localeCompare(b.name)));
   const memberIds = $derived(new Set(members.map((x) => x.id || x.email)));
   const tagKeys = (m: Msg) => new Set(m.tags.map((t) => tagById.get(t)).filter((t): t is Tag => Boolean(t)).map((t) => norm(t.name)));
@@ -138,7 +147,7 @@
     let failed = 0, why = '';
     for (let i = 0; i < list.length; i += 4) for (const r of await Promise.allSettled(list.slice(i, i + 4).map(fn))) if (r.status === 'rejected') { failed++; why = (r.reason as Error).message; }
     busy = false;
-    if (tab === 'all') void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', tallyOnly: true }).then((r) => { allTally = r.tally; }, () => undefined);
+    if (tab === 'all') void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tallyOnly: true }).then((r) => { allTally = r.tally; }, () => undefined);
     const done = failed ? `${failed} of ${list.length} failed: ${why}` : list.length > 1 ? `Updated ${list.length} emails.` : '';
     if (done || extra) notice = `${done} ${extra}`.trim();
   }
@@ -217,7 +226,7 @@
     const seq = ++listSeq, unreadOnly = tab !== 'all', term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag, cursor: more ? next : null });
+      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag, cursor: more ? next : null });
       if (seq !== listSeq) return;
       dayStart = r.dayStart; loaded = true;
       for (const b of r.boxes) meta[bk(b)] = { tags: b.tags, members: b.members, people: b.people };
@@ -229,7 +238,7 @@
       if (unreadOnly && !searching) {
         const ids = new Set(msgs.map((m) => m.id));
         unreadList = [...unreadList.filter((m) => !inScope(m) && !ids.has(m.id)), ...msgs];
-        unreadKnown[sel ? bk(sel) : '*'] = true;
+        unreadKnown[scopeKey()] = true;
       }
       if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
       // First start: mailboxes appear as the server finishes loading them.
@@ -382,18 +391,15 @@
   {#if notice}<div class="alert">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}
   <div class="wrap" class:reading={Boolean(open)}>
     <aside class="boxes">
-      <button class="box all" class:on={!loadingBoxes && !sel} onclick={() => choose(null)}><span>All shared mailboxes</span>{#if allUnread}<i>{allUnread}</i>{/if}</button>
       {#if loadingBoxes}<p class="muted">Finding your shared mailboxes…</p>{/if}
-      {#each accounts.filter((x) => x.boxes.length || x.error) as a (a.accountId)}<div class="acct"><small>Zoho · {a.email}</small>
-        {#if a.error}<small class="err">{a.error}</small>{/if}
-        <!-- Boxes with unread mail on top; a box drops to "All read" once its last unread email is read. -->
-        {#snippet boxBtn(b: Box)}<button class="box" class:on={sel?.accountId === a.accountId && sel?.address === b.address} onclick={() => choose({ accountId: a.accountId, ...b })} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/snippet}
-        {#if a.boxes.some((b) => b.unread)}<small class="grp">Unread</small>{#each a.boxes.filter((b) => b.unread) as b (b.address)}{@render boxBtn(b)}{/each}{/if}
-        {#if a.boxes.some((b) => !b.unread)}<small class="grp">All read</small>{#each a.boxes.filter((b) => !b.unread) as b (b.address)}{@render boxBtn(b)}{/each}{/if}
+      {#each accounts.filter((x) => x.error) as a (a.accountId)}<small class="err">Zoho · {a.email}: {a.error}</small>{/each}
+      {#each sides as g (g.id)}<div class="acct">
+        {#if g.id}<button class="box all" class:on={!loadingBoxes && !sel && group === g.id} onclick={() => choose(null, g.id)}><span>{g.name}</span>{#if g.boxes.reduce((n, b) => n + b.unread, 0)}<i>{g.boxes.reduce((n, b) => n + b.unread, 0)}</i>{/if}</button>{:else}<small class="grp">Other</small>{/if}
+        {#each g.boxes as b (b.address)}<button class="box sub" class:on={sel?.accountId === b.accountId && sel?.address === b.address} onclick={() => choose(b)} title={b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
     <section class="list">
-      <header><strong>{sel?.name || 'All shared mailboxes'}</strong>{#if sel}<small>{sel.address}</small>{/if}
+      <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
       <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t} title={hint} onclick={() => setTab(t)}>{label}{#if t !== 'all'}<i>{tabCounts[t]}</i>{/if}</button>{/each}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
@@ -444,7 +450,7 @@
   .wrap{display:grid;grid-template-columns:230px minmax(280px,1fr);gap:12px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:200px minmax(260px,28%) minmax(0,1fr)}
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:8px;gap:6px}.acct{display:grid;gap:3px}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
-  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:7px 8px}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
+  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:7px 8px;margin-top:6px}.box.sub{padding-left:18px}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.list header{flex-wrap:wrap}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
   .tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:6px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs .on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}

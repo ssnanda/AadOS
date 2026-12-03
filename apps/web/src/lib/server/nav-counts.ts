@@ -5,6 +5,7 @@ import type { AadOSState } from './aados-store';
 import { hasDatabase, database, readState, updateStateDetached } from './aados-store';
 import { scopeState } from './scope';
 import { sharedBoxes } from './zoho-shared';
+import { groupOf } from '$lib/shared-groups';
 import { can, type SessionUser } from './auth';
 import { calendarAccounts } from './scope';
 import { agenda } from '../calendar/model';
@@ -39,23 +40,24 @@ export function localCounts(state: AadOSState, user: SessionUser | null | undefi
   return { calendar: remainingToday(state, user), room: room ? remainingToday(state, user, room) : 0 };
 }
 
-type Remote = { asana: number; finance: number; documents: number; shared: number; sharedTotal: number };
+type Remote = { asana: number; finance: number; documents: number; shared: number; sharedTotal: number; sharedGroups: Record<string, { unread: number; total: number }> };
 declare global { var __aadosNavCounts: Map<string, { at: number; value: Promise<Remote> }> | undefined; }
 const TTL_MS = 120_000;
 
 /** Unread / total across every Zoho shared mailbox this user can open (live counts; a refreshed token is saved). */
-async function sharedCounts(user: SessionUser | null | undefined): Promise<{ unread: number; total: number }> {
-  if (!can(user, 'emails')) return { unread: 0, total: 0 };
+async function sharedCounts(user: SessionUser | null | undefined): Promise<{ unread: number; total: number; groups: Remote['sharedGroups'] }> {
+  const groups: Remote['sharedGroups'] = {};
+  if (!can(user, 'emails')) return { unread: 0, total: 0, groups };
   const ids = scopeState(await readState(), user).accounts.filter((a) => a.provider === 'zoho' && !a.paused).map((a) => a.id);
   let unread = 0, total = 0;
   for (const id of ids) {
     await updateStateDetached(async (st) => {
       const account = st.accounts.find((a) => a.id === id);
       if (!account) return;
-      for (const b of await sharedBoxes(st, account, true)) { unread += b.unread; total += b.total; }
+      for (const b of await sharedBoxes(st, account, true)) { unread += b.unread; total += b.total; const g = (groups[groupOf(b.name)] ??= { unread: 0, total: 0 }); g.unread += b.unread; g.total += b.total; }
     }).catch(() => { /* this account: no badge contribution */ });
   }
-  return { unread, total };
+  return { unread, total, groups };
 }
 
 async function computeRemote(state: AadOSState, user: SessionUser | null | undefined): Promise<Remote> {
@@ -68,9 +70,9 @@ async function computeRemote(state: AadOSState, user: SessionUser | null | undef
     can(user, 'documents') && hasDatabase()
       ? database().then((q) => q.query("SELECT count(*)::int AS n FROM documents WHERE inserted_at > now() - interval '7 days'")).then((r) => Number(r.rows[0]?.n) || 0).catch(() => 0)
       : 0,
-    sharedCounts(user).catch(() => ({ unread: 0, total: 0 }))
+    sharedCounts(user).catch(() => ({ unread: 0, total: 0, groups: {} }))
   ]);
-  return { asana: asanaCount, finance, documents, shared: shared.unread, sharedTotal: shared.total };
+  return { asana: asanaCount, finance, documents, shared: shared.unread, sharedTotal: shared.total, sharedGroups: shared.groups };
 }
 
 /** Cached per user for two minutes; a failure just shows no badge. */

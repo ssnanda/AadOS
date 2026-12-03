@@ -7,6 +7,7 @@ import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
+import { groupOf } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -43,7 +44,9 @@ export const POST = async ({ request, locals }) => {
       case 'feed': {
         const db = await sharedDb(), state = await readState(), tz = state.prefs.timeZone, taken = new Set<string>();
         const rank = new Map(visible.map((a, i) => [a.id, i])), all = (await store.boxes(db, visible.map((a) => a.id))).sort((x, y) => rank.get(x.accountId)! - rank.get(y.accountId)!);
-        const boxes = all.filter((x) => (!accountId || x.accountId === accountId) && (!address || x.address === address) && !taken.has(x.address) && taken.add(x.address));
+        const group = s(b.group, 40);
+        // One mailbox (accountId + address), one side of the business (group), or every mailbox; each mailbox once.
+        const boxes = all.filter((x) => (!accountId || x.accountId === accountId) && (!address || x.address === address) && (!group || address || groupOf(x.name) === group) && !taken.has(x.address) && taken.add(x.address));
         const waiting = boxes.filter((x) => !x.syncedAt && !x.error).length;
         const first = !boxes.length && !sharedSyncState().doneAt && visible.length > 0;
         if (waiting || first) void syncShared().catch(() => undefined);
