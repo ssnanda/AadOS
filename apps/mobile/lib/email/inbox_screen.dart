@@ -9,6 +9,7 @@ import 'models.dart';
 import 'reader_screen.dart';
 import 'rule_screen.dart';
 import 'widgets.dart';
+import '../more/more_screen.dart' show MoreButton;
 
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key, required this.inbox});
@@ -229,6 +230,7 @@ class _InboxScreenState extends State<InboxScreen> {
           icon: const Icon(Icons.search),
           onPressed: () => setState(() => _searching = true),
         ),
+        const MoreButton(),
       ],
     );
   }

@@ -10,6 +10,7 @@ import '../more/web_section_screen.dart';
 import '../email/mail_api.dart';
 import '../email/models.dart';
 import '../email/widgets.dart';
+import '../more/more_screen.dart' show MoreButton;
 
 /// Home: Views, mail metrics, then the other sections with their counts (Asana due, Shared mailboxes unread,
 /// Messages unread, AJMCP activity). Mail tiles open Mail; section tiles open their tab or page.
@@ -20,7 +21,9 @@ class DashboardScreen extends StatefulWidget {
   final void Function(InboxQuery) onOpen;
   /// Switch to a bottom tab ('asana', 'shared' …).
   final void Function(String) onTab;
-  final ValueListenable<int> asanaDue, sharedUnread;
+  final ValueListenable<int> asanaDue;
+  /// Shared-mailbox unread per side ('nanda', 'wozig'; '' = neither).
+  final ValueListenable<Map<String, int>> sharedUnread;
 
   @override
   State<DashboardScreen> createState() => DashboardScreenState();
@@ -105,6 +108,7 @@ class DashboardScreenState extends State<DashboardScreen> {
             style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
           ),
         ]),
+        actions: const [MoreButton()],
       ),
       body: RefreshIndicator(
         onRefresh: () => reload(sync: true),
@@ -158,7 +162,10 @@ class DashboardScreenState extends State<DashboardScreen> {
                   final s = SessionScope.of(context), user = s.user, owner = user?.owner ?? false;
                   final tiles = <Widget>[
                     if (user?.can('asana') ?? true) _Section(icon: Icons.task_alt_outlined, label: 'Asana due', count: widget.asanaDue.value, color: AppColors.action, onTap: () => widget.onTab('asana')),
-                    if (user?.can('emails') ?? true) _Section(icon: Icons.move_to_inbox_outlined, label: 'Shared mailboxes', count: widget.sharedUnread.value, color: Colors.blue.shade600, onTap: () => widget.onTab('shared')),
+                    if (user?.can('emails') ?? true) ...[
+                      _Section(icon: Icons.move_to_inbox_outlined, label: 'SM NAC', count: widget.sharedUnread.value['nanda'] ?? 0, color: Colors.blue.shade600, onTap: () => widget.onTab('nanda')),
+                      _Section(icon: Icons.inbox_outlined, label: 'SM W', count: widget.sharedUnread.value['wozig'] ?? 0, color: Colors.blue.shade600, onTap: () => widget.onTab('wozig')),
+                    ],
                     if (user?.can('messages') ?? true) _Section(icon: Icons.sms_outlined, label: 'Messages', count: _messages ?? 0, color: AppColors.accent, onTap: () => _push(() => MessagesScreen(api: s.api))),
                     if (owner)
                       _Section(

@@ -6,6 +6,7 @@ import '../core/api.dart';
 import '../core/ui.dart';
 import 'asana_api.dart';
 import 'rich_comment.dart';
+import '../more/more_screen.dart' show MoreButton;
 
 const _filters = [('due', 'Due'), ('incoming', 'Incoming'), ('todo', 'To do'), ('doing', 'Doing'), ('upcoming', 'Upcoming'), ('nodate', 'No date'), ('all', 'All')];
 
@@ -186,6 +187,7 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
               onSelected: (k) => _ai(k, k == 'plan' ? 'Plan my day' : 'Summary'),
               itemBuilder: (_) => const [PopupMenuItem(value: 'plan', child: Text('✦ Plan my day')), PopupMenuItem(value: 'summary', child: Text('✦ Summarize my tasks'))],
             ),
+          const MoreButton(),
         ],
       ),
       floatingActionButton: d?.connected == true ? FloatingActionButton(onPressed: _newTask, child: const Icon(Icons.add)) : null,

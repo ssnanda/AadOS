@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,13 +11,51 @@ import '../email/attachments.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
 import '../email/widgets.dart' show SenderAvatar, Tag;
+import '../more/more_screen.dart' show MoreButton;
 
-/// Zoho shared mailboxes (hoa@, leads@ …), live from Zoho through /emails/shared/api — never stored.
+/// Zoho shared mailboxes (hoa@, leads@ …) through /emails/shared/api. Lists come from the server's stored copy (`feed`,
+/// kept current by shared-sync.ts); read / trash / tag / assign / body / send go to Zoho and update the stored copy.
 class SharedApi {
   SharedApi(this.api);
   final Api api;
   Future<Map<String, dynamic>> op(String op, Map<String, dynamic> body, {Duration timeout = const Duration(seconds: 45)}) async =>
       mapOf(await api.post('/emails/shared/api', {'op': op, ...body}, timeout: timeout));
+}
+
+/// The two sides of the business, each a bottom-bar tab. Same lists as the web's lib/shared-groups.ts: mailboxes match by
+/// Zoho name (case and spaces ignored); a mailbox in neither shows under "Other" in both pickers.
+class SharedGroup {
+  const SharedGroup(this.id, this.name, this.nav, this.boxes);
+  final String id, name, nav;
+  final List<String> boxes;
+}
+
+const sharedGroups = [
+  SharedGroup('nanda', 'Nanda & Company', 'SM NAC', ['hoa', 'insurance', 'invoice', 'sec8', 'VO', 'NC Registered Agent', 'leads']),
+  SharedGroup('wozig', 'Wozig', 'SM W', ['w-fountain', 'z-insurance', 'z-invoice', 'z-sales', 'closing', 'do not reply', 'Mallard Forest', 'team', 'z-grenelefe', 'z-mason', 'z-mcc', 'legal']),
+];
+
+String _norm(String v) => v.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+
+/// Group id of a mailbox by its name, or '' when it belongs to neither.
+String sharedGroupOf(String boxName) {
+  final n = _norm(boxName);
+  for (final g in sharedGroups) {
+    if (g.boxes.any((b) => _norm(b) == n)) return g.id;
+  }
+  return '';
+}
+
+/// Every shared mailbox once (the first account that sees it), from the `boxes` op.
+List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
+  final seen = <String>{}, out = <SharedBox>[];
+  for (final a in maps(r['accounts'])) {
+    for (final j in maps(a['boxes'])) {
+      final b = SharedBox(str(a['accountId']), str(a['email']), j);
+      if (seen.add(b.address.toLowerCase())) out.add(b);
+    }
+  }
+  return out;
 }
 
 extension _OrElse on String {
@@ -25,6 +64,7 @@ extension _OrElse on String {
 
 const _hues = [Color(0xFF6A4FE0), Color(0xFF2F7CF6), Color(0xFF2A9D5C), Color(0xFFE8862A), Color(0xFFD4628C), Color(0xFF239AA5), Color(0xFFB5532F), Color(0xFF5B52E0)];
 Color _hue(String id) => _hues[id.codeUnits.fold(0, (n, c) => n + c) % _hues.length];
+const _day = 86400000;
 
 /// Dashboard tile: name and count; picked = filled.
 class _Tile extends StatelessWidget {
@@ -73,17 +113,26 @@ class SharedBox {
   final String accountId, account, address, name;
   final int total;
   int unread;
+  String get group => sharedGroupOf(name);
 }
 
 class SharedMsg {
   SharedMsg(this.j);
   final Map<String, dynamic> j;
   String get id => str(j['id']);
+  String get accountId => str(j['accountId']);
+  String get address => str(j['address']);
+  String get box => str(j['box']).ifEmpty(address);
+  String get boxKey => '$accountId|$address';
+  /// Unique across mailboxes (Zoho message IDs are per mailbox).
+  String get key => '$boxKey|$id';
+  Map<String, dynamic> get ref => {'accountId': accountId, 'address': address, 'id': id};
   String get subject => str(j['subject']);
   String get from => str(j['from']);
   String get to => str(j['to']);
   String get summary => str(j['summary']);
-  DateTime? get at => numOf(j['at']) > 0 ? DateTime.fromMillisecondsSinceEpoch(numOf(j['at']).toInt()) : null;
+  int get atMs => numOf(j['at']).toInt();
+  DateTime? get at => atMs > 0 ? DateTime.fromMillisecondsSinceEpoch(atMs) : null;
   bool get unread => j['unread'] == true;
   set unread(bool v) => j['unread'] = v;
   bool get attachments => j['attachments'] == true;
@@ -94,18 +143,37 @@ class SharedMsg {
   set assignees(List<String> v) => j['assignees'] = v;
 }
 
-/// A Zoho shared-mailbox tag (name and colour from Zoho).
+/// A Zoho shared-mailbox tag (name and colour from Zoho). IDs differ per mailbox; the same name is one tag on screen.
 class SharedTag {
   SharedTag(Map<String, dynamic> j)
       : id = str(j['id']),
         name = str(j['name']),
+        hex = str(j['color']),
         color = _hex(str(j['color']));
-  final String id, name;
+  final String id, name, hex;
   final Color color;
+  String get key => name.trim().toLowerCase();
   static Color _hex(String h) {
     final v = int.tryParse(h.replaceFirst('#', ''), radix: 16);
     return v == null || h.length != 7 ? Colors.blueGrey : Color(0xFF000000 | v);
   }
+}
+
+/// One mailbox's tags, group members and known people (user ID → name), from the feed.
+class SharedBoxMeta {
+  SharedBoxMeta(Map<String, dynamic> j)
+      : tags = maps(j['tags']).map(SharedTag.new).toList(),
+        members = maps(j['members']),
+        people = mapOf(j['people']).map((k, v) => MapEntry(k, str(v)));
+  SharedBoxMeta.empty()
+      : tags = [],
+        members = [],
+        people = {};
+  List<SharedTag> tags;
+  final List<Map<String, dynamic>> members;
+  final Map<String, String> people;
+  SharedTag? tag(String id) => tags.where((t) => t.id == id).firstOrNull;
+  SharedTag? named(String key) => tags.where((t) => t.key == key).firstOrNull;
 }
 
 /// Small coloured tag pill (list rows and reader).
@@ -120,163 +188,232 @@ class TagPill extends StatelessWidget {
       );
 }
 
-/// Boxes per Zoho account with unread counts.
-class SharedBoxesScreen extends StatefulWidget {
-  const SharedBoxesScreen({super.key, required this.api});
+/// One side of the business (SM NAC / SM W): every mailbox of the side in one list, or one mailbox picked from the
+/// title. Unread tabs by age like the web (Today / Last week / Last month / Month before), All mail paged.
+/// Swipe right = read/unread, swipe left = Trash, tap to read, long-press to select.
+class SharedListScreen extends StatefulWidget {
+  const SharedListScreen({super.key, required this.api, required this.group, this.onChanged});
   final Api api;
+  final SharedGroup group;
+  /// Unread changed here (the bottom-bar badges reload).
+  final VoidCallback? onChanged;
   @override
-  State<SharedBoxesScreen> createState() => _SharedBoxesScreenState();
+  State<SharedListScreen> createState() => SharedListScreenState();
 }
 
-class _SharedBoxesScreenState extends State<SharedBoxesScreen> {
+class SharedListScreenState extends State<SharedListScreen> {
   late final SharedApi _api = SharedApi(widget.api);
-  List<Map<String, dynamic>>? _accounts;
-  String _error = '';
+
+  // Scope: null = every mailbox of this side.
+  SharedBox? _box;
+  List<SharedBox> _boxes = [];
+  final Map<String, SharedBoxMeta> _meta = {};
+  SharedBoxMeta metaOf(SharedMsg m) => _meta[m.boxKey] ??= SharedBoxMeta.empty();
+  String _accountOf(String accountId) => _boxes.where((b) => b.accountId == accountId).firstOrNull?.account ?? '';
+  List<SharedBox> get _mine => _boxes.where((b) => b.group == widget.group.id).toList();
+  List<SharedBox> get _other => _boxes.where((b) => b.group.isEmpty).toList();
+  Map<String, dynamic> get _scope => _box == null ? {'group': widget.group.id} : {'accountId': _box!.accountId, 'address': _box!.address};
+
+  // Tabs: unread ones filter `_unread` (every unread email in scope) on the phone; 'all' pages through the stored copy.
+  static const _tabs = [('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
+  String _tab = 'unread';
+  bool get _all => _tab == 'all';
+  int _dayStart = DateTime.now().copyWith(hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0).millisecondsSinceEpoch;
+  bool _inAge(SharedMsg m, String t) {
+    final d = _dayStart, at = m.atMs;
+    return switch (t) {
+      'today' => at >= d,
+      'week' => at >= d - 7 * _day && at < d,
+      'month' => at >= d - 30 * _day && at < d - 7 * _day,
+      'older' => at >= d - 60 * _day && at < d - 30 * _day,
+      _ => true,
+    };
+  }
+
+  // One object per email (by key), shared by both lists, so a change shows everywhere.
+  final Map<String, SharedMsg> _pool = {};
+  SharedMsg _take(Map<String, dynamic> j) {
+    final m = SharedMsg(j), p = _pool[m.key];
+    if (p == null) return _pool[m.key] = m;
+    p.j.addAll(j);
+    return p;
+  }
+
+  List<SharedMsg> _unread = [];
+  final List<SharedMsg> _allMsgs = [];
+  Map<String, dynamic>? _next, _tally;
+  /// What the list shows; rebuilt on load / tab / filter, otherwise edited in place (the reader walks it).
+  final List<SharedMsg> _msgs = [];
+  void _refilter() => _msgs
+    ..clear()
+    ..addAll(_all ? _allMsgs : _unread.where((m) => m.unread && _inAge(m, _tab) && _match(m)));
+
+  // Tile filters: tag = lower-cased name; who = member id, '?' = assigned to someone else, 'none'.
+  String _fTag = '', _fWho = '';
+  bool get _filtered => _fTag.isNotEmpty || _fWho.isNotEmpty;
+  Set<String> get _memberIds => {for (final x in _members) x.id};
+  bool _match(SharedMsg m) {
+    if (_fTag.isNotEmpty && !m.tags.any((id) => metaOf(m).tag(id)?.key == _fTag)) return false;
+    if (_fWho.isEmpty) return true;
+    if (_fWho == 'none') return m.assignees.isEmpty;
+    if (_fWho == '?') return m.assignees.isNotEmpty && !m.assignees.any(_memberIds.contains);
+    return m.assignees.contains(_fWho);
+  }
+
+  /// Members of the mailboxes in view (empty until the Zoho account is reconnected with the groups permission).
+  List<({String id, String name, String email})> get _members {
+    final seen = <String>{};
+    return [
+      for (final meta in _meta.values)
+        for (final x in meta.members)
+          if (seen.add(str(x['id']).ifEmpty(str(x['email'])))) (id: str(x['id']).ifEmpty(str(x['email'])), name: str(x['name']), email: str(x['email'])),
+    ];
+  }
+
+  Map<String, String> get _people => {for (final meta in _meta.values) ...meta.people};
+  String nameOf(String id) => _people[id] ?? _members.where((x) => x.id == id || x.email == id).firstOrNull?.name.ifEmpty('Assigned') ?? 'Assigned';
+  String assigneeOf(SharedMsg m) => m.assignees.map(nameOf).join(', ');
+
+  int _waiting = 0;
+  bool _history = true, _loading = false, _loadingMore = false, _searchOpen = false;
+  List<String> _errors = [];
+  String _error = '', _q = '';
+  int _seq = 0;
+  Timer? _poll, _notify;
+  final _scroll = ScrollController();
+  final _search = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    reload();
+    _scroll.addListener(() {
+      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 400) _load(more: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _notify?.cancel();
+    _scroll.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// Opening the tab: show the stored copy now, then ask the server to check Zoho and show what came in.
+  Future<void> reload() async {
+    _loadBoxes();
+    await _load();
+    unawaited(_sync());
+  }
+
+  Future<void> _sync() async {
+    try {
+      await _api.op('sync', {}, timeout: const Duration(seconds: 30));
+    } on ApiException {
+      return;
+    }
+    if (!mounted) return;
+    await _load();
+    _loadBoxes();
+  }
+
+  Future<void> _loadBoxes() async {
+    try {
+      final r = await _api.op('boxes', {'fresh': false}, timeout: const Duration(seconds: 60));
+      if (mounted) setState(() => _boxes = sharedBoxesOf(r));
+    } on ApiException {/* picker keeps the last list */}
+  }
+
+  void _changed() {
+    _notify?.cancel();
+    _notify = Timer(const Duration(seconds: 2), () => widget.onChanged?.call());
+  }
+
+  Future<void> _load({bool more = false}) async {
+    if (more && (!_all || _next == null || _loadingMore || _loading)) return;
+    final seq = ++_seq, all = _all;
+    setState(() => more ? _loadingMore = true : _loading = true);
+    try {
+      final r = await _api.op('feed', {
+        ..._scope,
+        'unreadOnly': !all,
+        if (_q.length > 1) 'q': _q,
+        if (all && _fTag.isNotEmpty) 'tag': _fTag,
+        if (all && _fWho.isNotEmpty) 'who': _fWho,
+        if (more) 'cursor': _next,
+      }, timeout: const Duration(seconds: 60));
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        for (final b in maps(r['boxes'])) {
+          _meta['${str(b['accountId'])}|${str(b['address'])}'] = SharedBoxMeta(b);
+        }
+        final list = maps(r['messages']).map(_take).toList();
+        if (all) {
+          if (!more) _allMsgs.clear();
+          _allMsgs.addAll(list);
+          _next = r['next'] is Map ? mapOf(r['next']) : null;
+          if (r['tally'] is Map) _tally = mapOf(r['tally']);
+        } else {
+          _unread = list;
+        }
+        _waiting = numOf(r['waiting']).toInt();
+        _history = r['history'] != false;
+        _errors = [for (final e in (r['errors'] as List? ?? const [])) '$e'];
+        if (numOf(r['dayStart']) > 0) _dayStart = numOf(r['dayStart']).toInt();
+        _error = '';
+        _refilter();
+      });
+      // First run: the server is still copying mail; look again shortly.
+      _poll?.cancel();
+      if (_waiting != 0) _poll = Timer(const Duration(seconds: 5), () { if (mounted) _load(); });
+      if (!more) prefetch(_msgs.take(6));
+    } on ApiException catch (e) {
+      if (mounted && seq == _seq) setState(() => _error = e.message);
+    } finally {
+      if (mounted && seq == _seq) setState(() => _loading = _loadingMore = false);
+    }
+  }
+
+  void _pick(SharedBox? b) {
+    setState(() {
+      _box = b;
+      _fTag = '';
+      _fWho = '';
+      _unread = [];
+      _allMsgs.clear();
+      _next = null;
+      _tally = null;
+      _picked.clear();
+      _refilter();
+    });
     _load();
   }
 
-  Future<void> _load({bool fresh = false}) async {
-    try {
-      final r = await _api.op('boxes', {'fresh': fresh}, timeout: const Duration(seconds: 60));
-      if (!mounted) return;
-      setState(() {
-        _accounts = maps(r['accounts']);
-        _error = '';
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final a = _accounts;
-    final cs = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Shared mailboxes')),
-      body: a == null
-          ? (_error.isNotEmpty ? ErrorPane(_error, onRetry: _load) : const Center(child: CircularProgressIndicator()))
-          : RefreshIndicator(
-              onRefresh: () => _load(fresh: true),
-              child: ListView(children: [
-                if (a.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('No Zoho account is connected.')),
-                for (final acct in a) ...[
-                  SectionLabel(str(acct['email'])),
-                  if (str(acct['error']).isNotEmpty) ListTile(leading: Icon(Icons.error_outline, color: cs.error), title: Text(str(acct['error']))),
-                  if (maps(acct['boxes']).isEmpty && str(acct['error']).isEmpty) const ListTile(title: Text('No shared mailboxes for this login.')),
-                  // Boxes with unread mail first; a box drops to "All read" once its last unread email is read.
-                  for (final group in [true, false]) ...[
-                    if (maps(acct['boxes']).any((j) => (numOf(j['unread']) > 0) == group))
-                      Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Text(group ? 'UNREAD' : 'ALL READ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: .8, color: cs.onSurfaceVariant))),
-                  for (final b in maps(acct['boxes']).where((j) => (numOf(j['unread']) > 0) == group).map((j) => SharedBox(str(acct['accountId']), str(acct['email']), j)))
-                    ListTile(
-                      leading: const Icon(Icons.inbox_outlined),
-                      title: Text(b.name, style: TextStyle(fontWeight: b.unread > 0 ? FontWeight.w800 : FontWeight.w500)),
-                      subtitle: Text(b.address),
-                      trailing: b.unread > 0 ? Badge(label: Text('${b.unread}'), backgroundColor: cs.primary) : Text('${b.total}', style: TextStyle(color: cs.onSurfaceVariant)),
-                      onTap: () async {
-                        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SharedListScreen(api: _api, box: b)));
-                        _load(fresh: true);
-                      },
-                    ),
-                  ],
-                ],
-              ]),
-            ),
-    );
-  }
-}
-
-/// One shared mailbox: Unread / All, swipe right = read/unread, swipe left = Trash, tap to read.
-class SharedListScreen extends StatefulWidget {
-  const SharedListScreen({super.key, required this.api, required this.box});
-  final SharedApi api;
-  final SharedBox box;
-  @override
-  State<SharedListScreen> createState() => _SharedListScreenState();
-}
-
-class _SharedListScreenState extends State<SharedListScreen> {
-  final List<SharedMsg> _msgs = [];
-  // Tags and assignees of this box. Zoho has no member list: `people` (user ID → name) is everyone Zoho names in the
-  // box's assigned/all views. `tagError` = why the tag list failed (shown instead of "no tags").
-  List<SharedTag> tags = [];
-  String tagError = '';
-  Map<String, String> people = {};
-  List<MapEntry<String, String>> get peopleSorted => people.entries.toList()..sort((a, b) => a.value.toLowerCase().compareTo(b.value.toLowerCase()));
-  SharedTag? tagById(String id) => tags.where((t) => t.id == id).firstOrNull;
-  String assigneeOf(SharedMsg m) => m.assignees.map(nameOf).join(', ');
-  String nameOf(String id) => people[id] ?? str(members.where((x) => str(x['id']) == id || str(x['email']) == id).firstOrNull?['name']).ifEmpty('Assigned');
-  // Members of the box's Zoho group (empty until the Zoho account is reconnected with the groups permission).
-  List<Map<String, dynamic>> members = [];
-
-  // Tiles: counts and filtered lists come from Zoho's per-tag / per-assignee / unassigned lists (`facets`), which also
-  // give each email its tags and assignee. `_pool` holds one object per email, shared with `_msgs`, so tagging or
-  // assigning updates counts and rows together. A picked tile replaces the list with the matching emails.
-  final Map<String, SharedMsg> _pool = {};
-  bool _facetsReady = false;
-  String _facetError = '', _fTag = '', _fWho = ''; // _fWho: member id, '?' = assigned (members unknown), 'none'
-  bool get _filtered => _fTag.isNotEmpty || _fWho.isNotEmpty;
-  bool _inTab(SharedMsg m) => !_unreadOnly || m.unread;
-  bool _match(SharedMsg m) =>
-      (_fWho.isEmpty || (_fWho == 'none' ? m.assignees.isEmpty : _fWho == '?' ? m.assignees.isNotEmpty : m.assignees.contains(_fWho))) && (_fTag.isEmpty || m.tags.contains(_fTag));
-
-  Future<void> loadFacets({bool fresh = false}) async {
-    try {
-      final r = await widget.api.op('facets', {..._where, 'fresh': fresh}, timeout: const Duration(seconds: 120));
-      if (!mounted) return;
-      final byId = <String, SharedMsg>{for (final m in _msgs) m.id: m};
-      SharedMsg take(Map<String, dynamic> j) => byId.putIfAbsent(str(j['id']), () => SharedMsg(j));
-      final tagsOf = <String, Set<String>>{}, whoOf = <String, Set<String>>{};
-      for (final f in maps(r['tags'])) {
-        for (final j in maps(f['messages'])) { (tagsOf[take(j).id] ??= {}).add(str(f['id'])); }
-      }
-      for (final f in maps(r['members'])) {
-        for (final j in maps(f['messages'])) { (whoOf[take(j).id] ??= {}).add(str(f['id'])); }
-      }
-      if (r['assigned'] is List) {
-        for (final j in maps(r['assigned'])) { final m = take(j); whoOf.putIfAbsent(m.id, () => m.assignees.isNotEmpty ? m.assignees.toSet() : {'?'}); }
-      }
-      for (final j in maps(r['unassigned'])) { take(j); }
-      for (final e in byId.entries) { e.value.tags = [...?tagsOf[e.key]]; e.value.assignees = [...?whoOf[e.key]]; }
-      setState(() {
-        _pool..clear()..addAll(byId);
-        if (r['unread'] is List) _unreadCount = (r['unread'] as List).length;
-        _facetsReady = true;
-        _facetError = '';
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _facetError = e.message);
-    }
+  void _setTab(String t) {
+    if (t == _tab) return;
+    final reload = t == 'all' || _all;
+    setState(() {
+      _tab = t;
+      _refilter();
+    });
+    if (reload) _load();
   }
 
   void _pickTile({String? tag, String? who}) {
     setState(() {
       if (tag != null) _fTag = _fTag == tag ? '' : tag;
       if (who != null) _fWho = _fWho == who ? '' : who;
+      _refilter();
     });
-    _applyFilter();
+    if (_all) _load();
   }
 
-  void _applyFilter() {
-    if (!_filtered) { _load(); return; }
-    final list = _pool.values.where((m) => _inTab(m) && _match(m)).toList()
-      ..sort((a, b) => (b.at?.millisecondsSinceEpoch ?? 0).compareTo(a.at?.millisecondsSinceEpoch ?? 0));
-    setState(() {
-      _msgs..clear()..addAll(list);
-      _next = null;
-      _searchInfo = '';
-    });
-  }
-
-  // Selection: tap an email's avatar (or long-press it) to tick it; then Tag / Assign them all.
+  // Selection: tap an email's avatar (or long-press it) to tick it; then Tag / Assign / Read them all.
   final Set<String> _picked = {};
-  List<SharedMsg> get _pickedMsgs => _msgs.where((m) => _picked.contains(m.id)).toList();
-  void _togglePick(SharedMsg m) => setState(() => _picked.contains(m.id) ? _picked.remove(m.id) : _picked.add(m.id));
+  List<SharedMsg> get _pickedMsgs => _msgs.where((m) => _picked.contains(m.key)).toList();
+  void _togglePick(SharedMsg m) => setState(() => _picked.contains(m.key) ? _picked.remove(m.key) : _picked.add(m.key));
 
   /// Runs [fn] on each email, four at a time; returns a summary of failures (null = all fine).
   Future<String?> _each(List<SharedMsg> list, Future<String?> Function(SharedMsg) fn) async {
@@ -284,18 +421,59 @@ class _SharedListScreenState extends State<SharedListScreen> {
     String? last;
     for (var i = 0; i < list.length; i += 4) {
       final errs = await Future.wait(list.skip(i).take(4).map(fn));
-      for (final e in errs.whereType<String>()) { failed++; last = e; }
+      for (final e in errs.whereType<String>()) {
+        failed++;
+        last = e;
+      }
     }
     return failed == 0 ? null : list.length == 1 ? last : '$failed of ${list.length} failed: $last';
   }
 
-  Future<String?> tagMany(List<SharedMsg> list, SharedTag t) {
-    final add = !list.every((m) => m.tags.contains(t.id));
-    return _each(list.where((m) => m.tags.contains(t.id) != add).toList(), (m) => toggleTag(m, t));
+  bool _hasTag(SharedMsg m, String key) => m.tags.any((id) => metaOf(m).tag(id)?.key == key);
+
+  /// Tag names across these emails' mailboxes, one entry per name.
+  List<SharedTag> _tagsFor(Iterable<String> boxKeys) {
+    final seen = <String>{};
+    return [
+      for (final k in boxKeys)
+        for (final t in _meta[k]?.tags ?? const <SharedTag>[])
+          if (seen.add(t.key)) t,
+    ]..sort((a, b) => a.key.compareTo(b.key));
   }
 
-  Future<String?> assignMany(List<SharedMsg> list, {String? assigneeId, String? assigneeEmail, String? memberId}) =>
-      _each(list, (m) => assign(m, assigneeId: assigneeId, assigneeEmail: assigneeEmail, memberId: memberId));
+  /// Adds the tag [name] to all of [list] (or removes it when all have it). A mailbox without that tag gets it first,
+  /// with the same name and colour.
+  Future<String?> tagMany(List<SharedMsg> list, String name, {String? hex}) async {
+    final key = name.trim().toLowerCase();
+    final add = !list.every((m) => _hasTag(m, key));
+    final todo = list.where((m) => _hasTag(m, key) != add).toList();
+    if (add) {
+      const palette = ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'];
+      final color = hex ?? _tagsFor(_meta.keys).where((t) => t.key == key).firstOrNull?.hex ?? palette[_meta.length % palette.length];
+      for (final m in {for (final m in todo) m.boxKey: m}.values) {
+        if (metaOf(m).named(key) != null) continue;
+        try {
+          final r = await _api.op('newTag', {'accountId': m.accountId, 'address': m.address, 'name': name.trim(), 'color': color});
+          if (mounted) setState(() => metaOf(m).tags = [...metaOf(m).tags, SharedTag(mapOf(r['tag']))]);
+        } on ApiException catch (e) {
+          return '${m.box}: ${e.message}';
+        }
+      }
+    }
+    return _each(todo, (m) => _setTag(m, metaOf(m).named(key)!, add));
+  }
+
+  Future<String?> _setTag(SharedMsg m, SharedTag t, bool add) async {
+    final before = m.tags;
+    setState(() => m.tags = add ? [...m.tags, t.id] : m.tags.where((x) => x != t.id).toList());
+    try {
+      await _api.op('tag', {...m.ref, 'tagIds': [t.id], 'add': add});
+      return null;
+    } on ApiException catch (e) {
+      if (mounted) setState(() => m.tags = before);
+      return e.message;
+    }
+  }
 
   // Messages go through the messenger captured before the sheet opens (no BuildContext across awaits).
   void _toastHere(ScaffoldMessengerState messenger, String? error) {
@@ -312,34 +490,35 @@ class _SharedListScreenState extends State<SharedListScreen> {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (c) => StatefulBuilder(builder: (c, set) {
+        final all = _tagsFor({for (final m in list) m.boxKey});
         final q = find.text.toLowerCase().replaceAll(' ', '');
-        final shown = tags.where((t) => t.name.toLowerCase().replaceAll(' ', '').contains(q)).toList();
+        final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
           padding: EdgeInsets.fromLTRB(8, 0, 8, MediaQuery.of(c).viewInsets.bottom + 12),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 6), child: Text(list.length == 1 ? 'Tags' : 'Tags · ${list.length} emails', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              child: TextField(controller: find, autofocus: tags.length > 8, onChanged: (_) => set(() {}), decoration: const InputDecoration(hintText: 'Find a tag', isDense: true, prefixIcon: Icon(Icons.search, size: 18), border: OutlineInputBorder())),
+              child: TextField(controller: find, autofocus: all.length > 8, onChanged: (_) => set(() {}), decoration: const InputDecoration(hintText: 'Find a tag', isDense: true, prefixIcon: Icon(Icons.search, size: 18), border: OutlineInputBorder())),
             ),
-            if (tags.isEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(tagError.isNotEmpty ? "Couldn't load tags: $tagError" : 'No tags in this mailbox yet.')),
+            if (all.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No tags in this mailbox yet.')),
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.45),
               child: ListView(shrinkWrap: true, children: [
                 for (final t in shown)
                   Builder(builder: (_) {
-                    final n = list.where((m) => m.tags.contains(t.id)).length;
+                    final n = list.where((m) => _hasTag(m, t.key)).length;
                     return CheckboxListTile(
                       dense: true,
                       tristate: true,
                       value: n == 0 ? false : n == list.length ? true : null,
                       title: Align(alignment: Alignment.centerLeft, child: TagPill(t)),
                       onChanged: (_) async {
-                        final err = tagMany(list, t);
+                        final err = tagMany(list, t.name, hex: t.hex);
                         set(() {});
                         _toastHere(messenger, await err);
                         set(() {});
-                        if (mounted) setState(() {});
+                        if (mounted) setState(_refilter);
                       },
                     );
                   }),
@@ -355,10 +534,9 @@ class _SharedListScreenState extends State<SharedListScreen> {
                     final n = name.text.trim();
                     if (n.isEmpty || list.isEmpty) return;
                     name.clear();
-                    final err = await createTag(list.first, n);
-                    _toastHere(messenger, err ?? (list.length > 1 ? await tagMany(list, tags.last) : null));
+                    _toastHere(messenger, await tagMany(list, n));
                     set(() {});
-                    if (mounted) setState(() {});
+                    if (mounted) setState(_refilter);
                   },
                   child: const Text('Add'),
                 ),
@@ -372,16 +550,30 @@ class _SharedListScreenState extends State<SharedListScreen> {
     find.dispose();
   }
 
-  /// Assign one or many emails: Unassigned, the group's members (else Me and anyone seen assigned here), or an email.
+  /// [assigneeId] from `people`, or an email (a member's email maps to its member id on the server); neither = unassign.
+  Future<String?> assign(SharedMsg m, {String? assigneeId, String? assigneeEmail, String? memberId}) async {
+    final before = m.assignees;
+    setState(() => m.assignees = assigneeId != null ? [assigneeId] : memberId != null ? [memberId] : assigneeEmail != null ? ['?'] : []);
+    try {
+      await _api.op('assign', {...m.ref, 'assigneeId': ?assigneeId, 'assigneeEmail': ?assigneeEmail});
+      return null;
+    } on ApiException catch (e) {
+      if (mounted) setState(() => m.assignees = before);
+      return e.message;
+    }
+  }
+
+  /// Assign one or many emails: Unassigned, the mailboxes' members (else Me and anyone seen assigned), or an email.
   Future<void> assignSheet(BuildContext context, List<SharedMsg> list) async {
     final email = TextEditingController();
-    final me = widget.box.account;
+    final me = list.isEmpty ? '' : _accountOf(list.first.accountId);
     final cs = Theme.of(context).colorScheme;
     final messenger = ScaffoldMessenger.of(context);
+    final members = _members, people = _people.entries.toList()..sort((a, b) => a.value.toLowerCase().compareTo(b.value.toLowerCase()));
     Future<void> pick(BuildContext c, {String? id, String? mail, String? memberId}) async {
       Navigator.pop(c);
-      _toastHere(messenger, await assignMany(list, assigneeId: id, assigneeEmail: mail, memberId: memberId));
-      if (mounted) setState(() {});
+      _toastHere(messenger, await _each(list, (m) => assign(m, assigneeId: id, assigneeEmail: mail, memberId: memberId)));
+      if (mounted) setState(_refilter);
     }
 
     bool all(String id) => list.isNotEmpty && list.every((m) => m.assignees.contains(id));
@@ -401,16 +593,15 @@ class _SharedListScreenState extends State<SharedListScreen> {
                 for (final x in members)
                   ListTile(
                     dense: true,
-                    leading: CircleAvatar(radius: 14, backgroundColor: _hue(str(x['id']).ifEmpty(str(x['email']))), child: Text(initials(str(x['name'])), style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w800))),
-                    title: Text(str(x['name'])),
-                    subtitle: Text(str(x['email']), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                    selected: all(str(x['id']).ifEmpty(str(x['email']))),
-                    onTap: () => pick(c, mail: str(x['email']), memberId: str(x['id']).ifEmpty(str(x['email']))),
+                    leading: CircleAvatar(radius: 14, backgroundColor: _hue(x.id), child: Text(initials(x.name), style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w800))),
+                    title: Text(x.name.ifEmpty(x.email)),
+                    subtitle: Text(x.email, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                    selected: all(x.id),
+                    onTap: () => pick(c, mail: x.email.isEmpty ? null : x.email, id: x.email.isEmpty ? x.id : null, memberId: x.id),
                   )
               else ...[
                 if (me.contains('@')) ListTile(dense: true, leading: const Icon(Icons.person_outline), title: Text('Me ($me)'), onTap: () => pick(c, mail: me)),
-                for (final e in peopleSorted)
-                  ListTile(dense: true, leading: const Icon(Icons.groups_outlined), title: Text(e.value), selected: all(e.key), onTap: () => pick(c, id: e.key)),
+                for (final e in people) ListTile(dense: true, leading: const Icon(Icons.groups_outlined), title: Text(e.value), selected: all(e.key), onTap: () => pick(c, id: e.key)),
               ],
             ]),
           ),
@@ -419,7 +610,12 @@ class _SharedListScreenState extends State<SharedListScreen> {
             child: Row(children: [
               Expanded(child: TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(hintText: 'Assign to email', isDense: true, border: OutlineInputBorder()))),
               const SizedBox(width: 8),
-              FilledButton(onPressed: () { final v = email.text.trim(); if (v.isNotEmpty) pick(c, mail: v); }, child: const Text('Assign')),
+              FilledButton(
+                  onPressed: () {
+                    final v = email.text.trim();
+                    if (v.isNotEmpty) pick(c, mail: v);
+                  },
+                  child: const Text('Assign')),
             ]),
           ),
         ]),
@@ -428,213 +624,138 @@ class _SharedListScreenState extends State<SharedListScreen> {
     email.dispose();
   }
 
-  Future<void> loadTags() async {
-    try {
-      final r = await widget.api.op('tags', _where);
-      if (!mounted) return;
-      setState(() {
-        tags = maps(r['tags']).map(SharedTag.new).toList();
-        members = maps(r['members']);
-        tagError = '';
-        people = {...people, ...mapOf(r['people']).map((k, v) => MapEntry(k, str(v)))};
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() => tagError = e.message);
-    }
-  }
-
-  /// Re-reads one message's tags and assignee from Zoho when it is opened (list rows may not carry them).
+  /// Re-reads one message's tags and assignee from Zoho when it is opened.
   Future<void> loadMeta(SharedMsg m) async {
     try {
-      final r = await widget.api.op('meta', {..._where, 'id': m.id});
+      final r = await _api.op('meta', m.ref);
       if (!mounted) return;
       setState(() {
-        if (r['tags'] is List) m.tags = [for (final t in r['tags'] as List) '$t'];
-        if (r['assignees'] is List) m.assignees = [for (final t in r['assignees'] as List) '$t'];
-        people = {...people, ...mapOf(r['people']).map((k, v) => MapEntry(k, str(v)))};
+        if (r['tags'] is List && (r['tags'] as List).isNotEmpty) m.tags = [for (final t in r['tags'] as List) '$t'];
+        if (r['assignees'] is List && (r['assignees'] as List).isNotEmpty) m.assignees = [for (final t in r['assignees'] as List) '$t'];
+        metaOf(m).people.addAll(mapOf(r['people']).map((k, v) => MapEntry(k, str(v))));
       });
     } on ApiException {/* keep what the list said */}
   }
 
-  Future<String?> toggleTag(SharedMsg m, SharedTag t) async {
-    final add = !m.tags.contains(t.id), before = m.tags;
-    setState(() => m.tags = add ? [...m.tags, t.id] : m.tags.where((x) => x != t.id).toList());
-    try {
-      await widget.api.op('tag', {..._where, 'id': m.id, 'tagIds': [t.id], 'add': add});
-      return null;
-    } on ApiException catch (e) {
-      if (mounted) setState(() => m.tags = before);
-      return e.message;
-    }
-  }
-
-  Future<String?> createTag(SharedMsg m, String name) async {
-    const palette = ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'];
-    try {
-      final r = await widget.api.op('newTag', {..._where, 'name': name, 'color': palette[tags.length % palette.length]});
-      final t = SharedTag(mapOf(r['tag']));
-      setState(() => tags = [...tags, t]);
-      return await toggleTag(m, t);
-    } on ApiException catch (e) {
-      return e.message;
-    }
-  }
-
-  /// [assigneeId] from `people`, or an email; neither = unassign.
-  Future<String?> assign(SharedMsg m, {String? assigneeId, String? assigneeEmail, String? memberId}) async {
-    final before = m.assignees;
-    setState(() => m.assignees = assigneeId != null ? [assigneeId] : memberId != null ? [memberId] : []);
-    try {
-      await widget.api.op('assign', {..._where, 'id': m.id, 'assigneeId': ?assigneeId, 'assigneeEmail': ?assigneeEmail});
-      if (assigneeEmail != null && memberId == null && !_filtered) _load(); // the new assignee's ID and name come with the list
-      return null;
-    } on ApiException catch (e) {
-      if (mounted) setState(() => m.assignees = before);
-      return e.message;
-    }
-  }
-  void _bumpUnread(int d) { if (mounted) setState(() => _unreadCount = (_unreadCount + d).clamp(0, 1 << 30)); }
-  bool _unreadOnly = true, _loading = false, _searchOpen = false;
-  /// Live unread count for the Unread chip: the box list's count, then the box's Unread view (facets), then ±1 per change.
-  late int _unreadCount = widget.box.unread;
-  int? _next = 0;
-  String _error = '';
-  final _scroll = ScrollController();
-  // Search (server scans the newest messages of this view; Zoho has no shared-mailbox search API).
-  final _search = TextEditingController();
-  bool _searching = false;
-  String _searchInfo = '';
-
   // Bodies fetched ahead so opening a message is instant. Fetching never marks it read. Newest 100 kept.
   final Map<String, Future<Map<String, dynamic>>> _bodies = {};
   Future<Map<String, dynamic>> bodyFor(SharedMsg m) {
-    final hit = _bodies[m.id];
+    final hit = _bodies[m.key];
     if (hit != null) return hit;
-    final f = widget.api.op('body', {..._where, 'id': m.id});
-    _bodies[m.id] = f;
-    f.catchError((_) { _bodies.remove(m.id); return <String, dynamic>{}; });
-    while (_bodies.length > 100) { _bodies.remove(_bodies.keys.first); }
+    final f = _api.op('body', m.ref);
+    _bodies[m.key] = f;
+    f.catchError((_) {
+      _bodies.remove(m.key);
+      return <String, dynamic>{};
+    });
+    while (_bodies.length > 100) {
+      _bodies.remove(_bodies.keys.first);
+    }
     return f;
   }
 
   /// Two at a time, in order; failures are skipped (they load normally when opened).
   Future<void> prefetch(Iterable<SharedMsg> list) async {
-    final todo = list.where((m) => !_bodies.containsKey(m.id)).toList();
+    final todo = list.where((m) => !_bodies.containsKey(m.key)).toList();
     for (var i = 0; i < todo.length; i += 2) {
       await Future.wait(todo.skip(i).take(2).map((m) => bodyFor(m).then((_) => null, onError: (_) => null)));
     }
   }
 
-  Future<void> _runSearch() async {
-    final q = _search.text.trim();
-    if (q.length < 2) { _load(); return; }
-    setState(() { _searching = true; _error = ''; _fTag = ''; _fWho = ''; });
-    try {
-      final r = await widget.api.op('search', {..._where, 'unreadOnly': _unreadOnly, 'q': q}, timeout: const Duration(seconds: 90));
-      if (!mounted) return;
-      final found = maps(r['messages']).map(SharedMsg.new).toList();
-      setState(() {
-        _msgs..clear()..addAll(found);
-        _next = null;
-        final n = found.length, scanned = numOf(r['scanned']).toInt();
-        _searchInfo = '$n match${n == 1 ? '' : 'es'} in ${r['complete'] == true ? 'all' : 'the newest'} $scanned';
-      });
-      prefetch(found.take(6));
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _searching = false);
-    }
-  }
-
-  Map<String, dynamic> get _where => {'accountId': widget.box.accountId, 'address': widget.box.address};
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-    loadTags();
-    loadFacets();
-    _scroll.addListener(() {
-      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 400) _load(more: true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    _search.dispose();
-    super.dispose();
-  }
-
-  Future<void> _load({bool more = false}) async {
-    if (_loading || (more && _next == null)) return;
-    setState(() => _loading = true);
-    try {
-      final r = await widget.api.op('list', {..._where, 'unreadOnly': _unreadOnly, 'start': more ? _next : 0, 'limit': 50});
-      if (!mounted) return;
-      setState(() {
-        if (!more) _msgs.clear();
-        final seen = _msgs.map((m) => m.id).toSet();
-        // Known emails reuse their pooled object (tags/assignee from the facets); fresh unread state comes from the list.
-        _msgs.addAll(maps(r['messages']).where((j) => !seen.contains(str(j['id']))).map((j) {
-          final p = _pool[str(j['id'])];
-          if (p == null) return SharedMsg(j);
-          p.unread = j['unread'] == true;
-          return p;
-        }));
-        _next = r['next'] == null ? null : numOf(r['next']).toInt();
-        people = {...people, ...mapOf(r['people']).map((k, v) => MapEntry(k, str(v)))};
-        _error = '';
-        if (!more) _searchInfo = '';
-      });
-      if (!more) prefetch(_msgs.take(6));
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<bool> setRead(SharedMsg m, bool read) async {
+  /// Read state in Zoho. Unread tabs drop an email once read (the reader keeps it until you leave).
+  Future<bool> setRead(SharedMsg m, bool read, {bool keep = false}) async {
     final was = m.unread;
     setState(() {
-      if (was == read) _unreadCount = (_unreadCount + (read ? -1 : 1)).clamp(0, 1 << 30);
       m.unread = !read;
-      if (_unreadOnly && read) _msgs.remove(m);
+      if (!read && !_unread.contains(m)) _unread = [..._unread, m]..sort((a, b) => b.atMs.compareTo(a.atMs));
+      if (!_all && read && !keep) _msgs.remove(m);
     });
-    final ok = await guarded(context, () => widget.api.op('read', {..._where, 'id': m.id, 'read': read}));
-    if (ok == null && mounted) {
+    try {
+      await _api.op('read', {...m.ref, 'read': read});
+      _changed();
+      return true;
+    } on ApiException catch (e) {
+      if (!mounted) return false;
       setState(() {
-        if (was == read) _unreadCount = (_unreadCount + (read ? 1 : -1)).clamp(0, 1 << 30);
         m.unread = was;
-        if (!_msgs.contains(m)) _msgs.add(m);
+        if (!keep && !_msgs.contains(m)) _refilter();
       });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
       return false;
     }
-    return true;
+  }
+
+  Future<bool> setReadMany(List<SharedMsg> list, bool read) async {
+    final err = await _each(list.where((m) => m.unread == read).toList(), (m) async => await setRead(m, read) ? null : 'failed');
+    if (mounted) setState(() => _picked.clear());
+    return err == null;
   }
 
   Future<bool> trash(SharedMsg m) async {
     final i = _msgs.indexOf(m);
-    setState(() => _msgs.remove(m));
-    final ok = await guarded(context, () => widget.api.op('trash', {..._where, 'id': m.id}));
+    setState(() {
+      _msgs.remove(m);
+      _unread.remove(m);
+      _allMsgs.remove(m);
+    });
+    final ok = await guarded(context, () => _api.op('trash', m.ref));
     if (ok == null && mounted) {
-      setState(() => _msgs.insert(i.clamp(0, _msgs.length), m));
+      setState(() {
+        _msgs.insert(i.clamp(0, _msgs.length), m);
+        if (m.unread) _unread = [..._unread, m]..sort((a, b) => b.atMs.compareTo(a.atMs));
+      });
       return false;
     }
+    _changed();
     return true;
   }
 
   Future<void> _open(int index) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _SharedReader(list: this, start: index)));
-    // Unread view: what was read in the reader leaves the list now that you are back (like the web).
-    if (mounted) setState(() { if (_unreadOnly) _msgs.removeWhere((m) => !m.unread); });
+    // Unread tabs: what was read in the reader leaves the list now that you are back (like the web).
+    if (mounted) setState(_refilter);
+  }
+
+  /// Title tap: All of this side, each of its mailboxes, then mailboxes in neither side.
+  Future<void> _picker() async {
+    final cs = Theme.of(context).colorScheme;
+    Widget tile(BuildContext c, SharedBox? b) {
+      final n = b?.unread ?? _mine.fold<int>(0, (s, x) => s + x.unread);
+      return ListTile(
+        dense: true,
+        selected: _box?.address == b?.address,
+        leading: Icon(b == null ? Icons.all_inbox_outlined : Icons.inbox_outlined),
+        title: Text(b?.name ?? 'All ${widget.group.name}', style: TextStyle(fontWeight: n > 0 ? FontWeight.w800 : FontWeight.w500)),
+        subtitle: b == null ? null : Text(b.address, style: const TextStyle(fontSize: 12)),
+        trailing: n > 0 ? Badge(label: Text('$n'), backgroundColor: cs.primary) : null,
+        onTap: () {
+          Navigator.pop(c);
+          _pick(b);
+        },
+      );
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.75),
+        child: ListView(shrinkWrap: true, children: [
+          tile(c, null),
+          for (final b in _mine) tile(c, b),
+          if (_mine.isEmpty) const ListTile(dense: true, title: Text('No mailboxes for this side yet.')),
+          if (_other.isNotEmpty) ...[const SectionLabel('Other'), for (final b in _other) tile(c, b)],
+        ]),
+      ),
+    );
   }
 
   Widget _assigneeChip(SharedMsg m, ColorScheme cs) => Row(mainAxisSize: MainAxisSize.min, children: [
         Container(
-          width: 16, height: 16, alignment: Alignment.center,
+          width: 16,
+          height: 16,
+          alignment: Alignment.center,
           decoration: BoxDecoration(color: _hue(m.assignees.first), borderRadius: BorderRadius.circular(4)),
           child: Text(initials(assigneeOf(m)), style: const TextStyle(fontSize: 8, color: Colors.white, fontWeight: FontWeight.w800)),
         ),
@@ -642,13 +763,13 @@ class _SharedListScreenState extends State<SharedListScreen> {
         Text(assigneeOf(m), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
       ]);
 
-  /// Tags row (every tag, 0 included), then members with Unassigned last. Counts follow the Unread / All tab.
-  /// One email, laid out like Mail's EmailTile: unread dot + highlight, sender avatar, bold/blue time when unread,
-  /// subject, muted preview, then tags / assignee / thread count underneath.
+  /// One email, laid out like Mail's EmailTile: unread dot, sender avatar, bold/blue time when unread, subject, muted
+  /// preview, then mailbox (in a combined list) / tags / assignee / thread count underneath.
   Widget _row(SharedMsg m, int i, ColorScheme cs) {
-    final t = Theme.of(context), muted = cs.onSurfaceVariant, picked = _picked.contains(m.id), selecting = _picked.isNotEmpty;
+    final t = Theme.of(context), muted = cs.onSurfaceVariant, picked = _picked.contains(m.key), selecting = _picked.isNotEmpty;
     final chips = <Widget>[
-      for (final tag in m.tags.map(tagById).whereType<SharedTag>()) TagPill(tag),
+      if (_box == null) Tag(m.box, icon: Icons.inbox_outlined),
+      for (final tag in m.tags.map(metaOf(m).tag).whereType<SharedTag>()) TagPill(tag),
       if (m.assignees.isNotEmpty) _assigneeChip(m, cs),
       if (m.threadCount > 1) Tag('${m.threadCount}', icon: Icons.forum_outlined),
     ];
@@ -689,56 +810,112 @@ class _SharedListScreenState extends State<SharedListScreen> {
     );
   }
 
+  /// Tag tiles (one per name, 0 included), then members, others and Unassigned. Unread tabs count the tab's unread
+  /// emails; All counts everything stored (server tally).
   Widget _tiles(ColorScheme cs) {
+    final tags = _tagsFor(_meta.keys);
     final tagN = <String, int>{}, whoN = <String, int>{};
-    var none = 0, any = 0;
-    for (final m in _pool.values) {
-      if (!_inTab(m)) continue;
-      if (m.assignees.isEmpty) { none++; } else { any++; }
-      for (final a in m.assignees) { whoN[a] = (whoN[a] ?? 0) + 1; }
-      for (final t in m.tags) { tagN[t] = (tagN[t] ?? 0) + 1; }
+    var none = 0, rest = 0;
+    final ids = _memberIds;
+    if (_all) {
+      final tally = _tally ?? const {};
+      final byId = {for (final meta in _meta.values) for (final t in meta.tags) t.id: t.key};
+      mapOf(tally['tag']).forEach((id, n) => byId[id] == null ? null : tagN[byId[id]!] = (tagN[byId[id]!] ?? 0) + numOf(n).toInt());
+      mapOf(tally['who']).forEach((id, n) => whoN[id] = numOf(n).toInt());
+      none = numOf(tally['none']).toInt();
+      rest = numOf(tally['rest']).toInt();
+    } else {
+      for (final m in _unread) {
+        if (!m.unread || !_inAge(m, _tab)) continue;
+        if (m.assignees.isEmpty) none++;
+        if (m.assignees.isNotEmpty && !m.assignees.any(ids.contains)) rest++;
+        for (final a in m.assignees) {
+          whoN[a] = (whoN[a] ?? 0) + 1;
+        }
+        for (final k in {for (final id in m.tags) metaOf(m).tag(id)?.key}.whereType<String>()) {
+          tagN[k] = (tagN[k] ?? 0) + 1;
+        }
+      }
     }
-    final who = members.isNotEmpty
-        ? [for (final x in members) (id: str(x['id']).ifEmpty(str(x['email'])), name: str(x['name']))]
-        : _pool.values.any((m) => m.assignees.contains('?')) || any > 0 ? [(id: '?', name: 'Assigned')] : <({String id, String name})>[];
+    final ready = !_all || _tally != null;
     Widget row(List<Widget> children) => SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 0, 6, 6), child: Row(children: children));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (tags.isNotEmpty)
-        row([for (final t in tags) _Tile(label: t.name.toUpperCase(), count: _facetsReady ? '${tagN[t.id] ?? 0}' : '…', color: t.color, on: _fTag == t.id, onTap: () => _pickTile(tag: t.id))]),
-      if (_facetsReady)
+      if (tags.isNotEmpty) row([for (final t in tags) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))]),
+      if (ready)
         row([
-          for (final w in who)
+          for (final w in _members)
             _Tile(
-              label: w.name,
-              count: '${w.id == '?' ? any : whoN[w.id] ?? 0}',
+              label: w.name.ifEmpty(w.email),
+              count: '${whoN[w.id] ?? 0}',
               color: _hue(w.id),
               on: _fWho == w.id,
               lead: CircleAvatar(radius: 9, backgroundColor: _hue(w.id), child: Text(initials(w.name), style: const TextStyle(fontSize: 8, color: Colors.white, fontWeight: FontWeight.w800))),
               onTap: () => _pickTile(who: w.id),
             ),
+          if (rest > 0 || _fWho == '?') _Tile(label: _members.isEmpty ? 'Assigned' : 'Others', count: '$rest', color: Colors.indigo, on: _fWho == '?', onTap: () => _pickTile(who: '?')),
           _Tile(label: 'Unassigned', count: '$none', color: Colors.blueGrey, on: _fWho == 'none', onTap: () => _pickTile(who: 'none')),
         ]),
-      if (_facetError.isNotEmpty || _filtered)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 12, 4),
-          child: Row(children: [
-            if (_facetError.isNotEmpty) Expanded(child: Text('Counts unavailable: $_facetError', style: TextStyle(fontSize: 11, color: cs.error), maxLines: 1, overflow: TextOverflow.ellipsis)) else const Spacer(),
-            if (_filtered) TextButton(onPressed: () { setState(() { _fTag = ''; _fWho = ''; }); _load(); }, child: const Text('Clear filter')),
-          ]),
+      if (_filtered)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+              onPressed: () {
+                setState(() {
+                  _fTag = '';
+                  _fWho = '';
+                  _refilter();
+                });
+                if (_all) _load();
+              },
+              child: const Text('Clear filter')),
         ),
     ]);
+  }
+
+  /// Unread · Today · Last week · Last month · Month before · All. Age tabs show only when they would differ from Unread.
+  Widget _tabBar() {
+    final n = {for (final (t, _) in _tabs) t: _unread.where((m) => m.unread && _inAge(m, t)).length};
+    return SizedBox(
+      height: 46,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+        children: [
+          for (final (t, label) in _tabs)
+            if (t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  avatar: t == 'unread' ? const Icon(Icons.mark_email_unread_outlined, size: 16) : t == 'all' ? const Icon(Icons.all_inbox_outlined, size: 16) : null,
+                  label: Text(t == 'all' ? label : '$label ${n[t]}'),
+                  selected: _tab == t,
+                  onSelected: (_) => _setTab(t),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  String? get _status {
+    if (_waiting < 0) return 'Copying shared mail for the first time…';
+    if (_waiting > 0) return 'Copying $_waiting mailbox${_waiting == 1 ? '' : 'es'} for the first time…';
+    if (_all && !_history) return 'Older emails are still loading.';
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final status = _status;
     return Scaffold(
       appBar: _picked.isNotEmpty
           ? AppBar(
               leading: IconButton(tooltip: 'Clear selection', icon: const Icon(Icons.close), onPressed: () => setState(_picked.clear)),
-              title: Text('${_picked.length} selected'),
+              title: Text('${_picked.length}'),
               actions: [
-                IconButton(tooltip: 'Select all shown', icon: const Icon(Icons.select_all), onPressed: () => setState(() => _picked.addAll(_msgs.map((m) => m.id)))),
+                IconButton(tooltip: 'Select all shown', icon: const Icon(Icons.select_all), onPressed: () => setState(() => _picked.addAll(_msgs.map((m) => m.key)))),
+                IconButton(tooltip: 'Mark read', icon: const Icon(Icons.drafts_outlined), onPressed: () => setReadMany(_pickedMsgs, true)),
                 IconButton(tooltip: 'Tag', icon: const Icon(Icons.sell_outlined), onPressed: () => tagSheet(context, _pickedMsgs)),
                 IconButton(tooltip: 'Assign', icon: const Icon(Icons.person_add_alt_outlined), onPressed: () => assignSheet(context, _pickedMsgs)),
               ],
@@ -748,72 +925,79 @@ class _SharedListScreenState extends State<SharedListScreen> {
                   leading: IconButton(
                     icon: const Icon(Icons.arrow_back),
                     onPressed: () {
-                      final had = _search.text.trim().isNotEmpty;
+                      final had = _q.isNotEmpty;
                       setState(() => _searchOpen = false);
-                      if (had) { _search.clear(); _load(); }
+                      _search.clear();
+                      _q = '';
+                      if (had) _load();
                     },
                   ),
                   title: TextField(
                     controller: _search,
                     autofocus: true,
                     textInputAction: TextInputAction.search,
-                    onSubmitted: (_) => _runSearch(),
+                    onSubmitted: (v) {
+                      _q = v.trim();
+                      _load();
+                    },
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
-                      hintText: 'Search ${widget.box.name}',
+                      hintText: 'Search ${_box?.name ?? widget.group.nav}',
                       border: InputBorder.none,
-                      suffixIcon: _search.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () { _search.clear(); _load(); }),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _search.clear();
+                                _q = '';
+                                _load();
+                              }),
                     ),
                   ),
                 )
               : AppBar(
-                  title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.box.name), Text(widget.box.address, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))]),
-                  actions: [IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: () => setState(() => _searchOpen = true))],
+                  title: InkWell(
+                    onTap: _picker,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Flexible(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(_box?.name ?? widget.group.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          Text(_box?.address ?? '${_mine.length} mailboxes', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                        ]),
+                      ),
+                      const Icon(Icons.arrow_drop_down),
+                    ]),
+                  ),
+                  actions: [
+                    IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: () => setState(() => _searchOpen = true)),
+                    const MoreButton(),
+                  ],
                 ),
       body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        // Unread / All as chips, like Mail.
-        SizedBox(
-          height: 46,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-            children: [
-              for (final unread in [true, false])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    avatar: Icon(unread ? Icons.mark_email_unread_outlined : Icons.all_inbox_outlined, size: 16),
-                    label: Text(unread ? 'Unread $_unreadCount' : 'All'),
-                    selected: _unreadOnly == unread,
-                    onSelected: (_) {
-                      if (_unreadOnly == unread) return;
-                      setState(() => _unreadOnly = unread);
-                      _filtered ? _applyFilter() : _search.text.trim().length > 1 ? _runSearch() : _load();
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (tags.isNotEmpty || _facetsReady) _tiles(cs),
-        if (_searchInfo.isNotEmpty) Padding(padding: const EdgeInsets.only(left: 16, bottom: 4), child: Align(alignment: Alignment.centerLeft, child: Text(_searchInfo, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)))),
-        if (_loading || _searching) const LinearProgressIndicator(minHeight: 2),
+        _tabBar(),
+        if (_meta.isNotEmpty) _tiles(cs),
+        if (status != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text(status, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
+        for (final e in _errors) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text(e, style: TextStyle(fontSize: 12, color: cs.error), maxLines: 2, overflow: TextOverflow.ellipsis)),
+        if (_loading) const LinearProgressIndicator(minHeight: 2),
         if (_error.isNotEmpty) MaterialBanner(content: Text(_error), actions: [TextButton(onPressed: _load, child: const Text('Retry'))]),
         Expanded(
           child: RefreshIndicator(
             onRefresh: () async {
-              if (_filtered) { await loadFacets(fresh: true); _applyFilter(); } else { _search.text.trim().length > 1 ? await _runSearch() : await _load(); }
+              _loadBoxes();
+              await _sync();
             },
-            child: _msgs.isEmpty && !_loading && !_searching
-                ? ListView(children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_searchInfo.isNotEmpty ? 'No matches.' : _unreadOnly ? 'No unread mail.' : 'No mail.')))])
+            child: _msgs.isEmpty && !_loading
+                ? ListView(children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(_q.isNotEmpty ? 'No matches.' : _filtered ? 'Nothing matches this filter.' : _all ? 'No mail.' : 'No unread mail.')))])
                 : ListView.separated(
                     controller: _scroll,
-                    itemCount: _msgs.length,
+                    itemCount: _msgs.length + (_loadingMore ? 1 : 0),
                     separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
                     itemBuilder: (context, i) {
+                      if (i >= _msgs.length) return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()));
                       final m = _msgs[i];
                       return Dismissible(
-                        key: ValueKey(m.id),
+                        key: ValueKey(m.key),
                         background: Container(color: cs.primary, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), child: Icon(m.unread ? Icons.drafts_outlined : Icons.mark_email_unread_outlined, color: Colors.white)),
                         secondaryBackground: Container(color: cs.error, alignment: Alignment.centerRight, padding: const EdgeInsets.only(right: 20), child: const Icon(Icons.delete_outline, color: Colors.white)),
                         confirmDismiss: (dir) async {
@@ -835,10 +1019,11 @@ class _SharedListScreenState extends State<SharedListScreen> {
   }
 }
 
-/// Reader with the mail app's flow: Delete / Unread move to the next message; swipe or ↑ ↓ to move; Reply from the box.
+/// Reader with the mail app's flow: Delete / Unread move to the next message; swipe or ↑ ↓ to move; Reply from the
+/// email's own mailbox.
 class _SharedReader extends StatefulWidget {
   const _SharedReader({required this.list, required this.start});
-  final _SharedListScreenState list;
+  final SharedListScreenState list;
   final int start;
   @override
   State<_SharedReader> createState() => _SharedReaderState();
@@ -851,6 +1036,7 @@ class _SharedReaderState extends State<_SharedReader> {
   String _note = '';
 
   List<SharedMsg> get _msgs => widget.list._msgs;
+  Api get _raw => widget.list.widget.api;
 
   @override
   void initState() {
@@ -870,7 +1056,9 @@ class _SharedReaderState extends State<_SharedReader> {
       _body = null;
       _note = '';
     });
-    widget.list.loadMeta(m).then((_) { if (mounted) setState(() {}); });
+    widget.list.loadMeta(m).then((_) {
+      if (mounted) setState(() {});
+    });
     try {
       // The next few are fetched while this one is read.
       widget.list.prefetch(_msgs.skip(i + 1).take(3));
@@ -889,21 +1077,11 @@ class _SharedReaderState extends State<_SharedReader> {
       }
     }
     // Opening marks it read (in Zoho too), like the web; it stays in this list while the reader is open.
-    if (m.unread && mounted) {
-      m.unread = false;
-      widget.list._bumpUnread(-1);
-      try {
-        await widget.list.widget.api.op('read', {...widget.list._where, 'id': m.id, 'read': true});
-      } on ApiException {
-        m.unread = true;
-        widget.list._bumpUnread(1);
-      }
-    }
+    if (m.unread && mounted) await widget.list.setRead(m, true, keep: true);
   }
 
-  Map<String, String> _attQuery(SharedMsg m) => {'accountId': str(widget.list._where['accountId']), 'address': str(widget.list._where['address']), 'id': m.id};
+  Map<String, String> _attQuery(SharedMsg m) => {'accountId': m.accountId, 'address': m.address, 'id': m.id};
 
-  // Same sheets as the list's bulk Tag / Assign, for this one email.
   Future<void> _tagSheet(SharedMsg m) async {
     await widget.list.tagSheet(context, [m]);
     if (mounted) setState(() {});
@@ -936,8 +1114,7 @@ class _SharedReaderState extends State<_SharedReader> {
   Future<void> _unread() async {
     final m = _m;
     if (m == null) return;
-    final before = _msgs.length;
-    if (await widget.list.setRead(m, false)) _advance(removed: _msgs.length < before);
+    if (await widget.list.setRead(m, false, keep: true)) _advance(removed: false);
   }
 
   Future<void> _reply() async {
@@ -948,7 +1125,14 @@ class _SharedReaderState extends State<_SharedReader> {
     final quoted = (_body?.text.isNotEmpty ?? false ? _body!.text : (_body?.html ?? '').replaceAll(RegExp(r'<[^>]*>'), ' ').replaceAll(RegExp(r'\s+'), ' ')).trim();
     final sent = await Navigator.of(context).push<String>(MaterialPageRoute(
       fullscreenDialog: true,
-      builder: (_) => _SharedCompose(list: widget.list, to: to, subject: subject, quote: '\n\n— On ${longTime(m.at)}, ${m.from} wrote:\n${quoted.length > 4000 ? quoted.substring(0, 4000) : quoted}'),
+      builder: (_) => _SharedCompose(
+        api: widget.list._api,
+        msg: m,
+        account: widget.list._accountOf(m.accountId),
+        to: to,
+        subject: subject,
+        quote: '\n\n— On ${longTime(m.at)}, ${m.from} wrote:\n${quoted.length > 4000 ? quoted.substring(0, 4000) : quoted}',
+      ),
     ));
     if (sent != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reply sent from $sent.')));
   }
@@ -958,6 +1142,7 @@ class _SharedReaderState extends State<_SharedReader> {
     final m = _m;
     final cs = Theme.of(context).colorScheme;
     if (m == null) return const Scaffold();
+    final meta = widget.list.metaOf(m);
     return Scaffold(
       appBar: AppBar(
         title: Text('${_i + 1} of ${_msgs.length}'),
@@ -981,15 +1166,15 @@ class _SharedReaderState extends State<_SharedReader> {
               Text(m.subject, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 4),
               Text(m.from, style: const TextStyle(fontWeight: FontWeight.w600)),
-              Text('To ${m.to.isEmpty ? widget.list.widget.box.address : m.to} · ${longTime(m.at)}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-              if (m.tags.any((t) => widget.list.tagById(t) != null) || m.assignees.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Wrap(spacing: 4, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    for (final t in m.tags.map(widget.list.tagById).whereType<SharedTag>()) TagPill(t),
-                    if (m.assignees.isNotEmpty) Text('👤 ${widget.list.assigneeOf(m)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
-                  ]),
-                ),
+              Text('To ${m.to.isEmpty ? m.address : m.to} · ${longTime(m.at)}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Wrap(spacing: 4, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  Tag(m.box, icon: Icons.inbox_outlined),
+                  for (final t in m.tags.map(meta.tag).whereType<SharedTag>()) TagPill(t),
+                  if (m.assignees.isNotEmpty) Text('👤 ${widget.list.assigneeOf(m)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
+                ]),
+              ),
               if (_note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_note, style: TextStyle(fontSize: 12, color: cs.error))),
             ]),
           ),
@@ -1006,17 +1191,16 @@ class _SharedReaderState extends State<_SharedReader> {
                 ),
               ),
             ),
-          Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.id), body: _body!)),
+          Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.key), body: _body!)),
           // Attachments (PDFs and images preview in the app), streamed through AadOS like regular email attachments.
           AttachmentStrip.custom(
-            emailKey: m.id,
+            emailKey: m.key,
             load: () async {
-              final api = widget.list.widget.api.api;
-              final r = mapOf(await api.get('/emails/shared/attachment', query: _attQuery(m), timeout: const Duration(seconds: 60)));
+              final r = mapOf(await _raw.get('/emails/shared/attachment', query: _attQuery(m), timeout: const Duration(seconds: 60)));
               return maps(r['attachments']);
             },
-            uri: (a) => widget.list.widget.api.api.uri('/emails/shared/attachment', {..._attQuery(m), 'att': str(a['id']), 'name': str(a['name'])}),
-            headers: {if (widget.list.widget.api.api.token != null) 'authorization': 'Bearer ${widget.list.widget.api.api.token}'},
+            uri: (a) => _raw.uri('/emails/shared/attachment', {..._attQuery(m), 'att': str(a['id']), 'name': str(a['name'])}),
+            headers: {if (_raw.token != null) 'authorization': 'Bearer ${_raw.token}'},
           ),
         ]),
       ),
@@ -1035,9 +1219,10 @@ class _SharedReaderState extends State<_SharedReader> {
 }
 
 class _SharedCompose extends StatefulWidget {
-  const _SharedCompose({required this.list, required this.to, required this.subject, required this.quote});
-  final _SharedListScreenState list;
-  final String to, subject, quote;
+  const _SharedCompose({required this.api, required this.msg, required this.account, required this.to, required this.subject, required this.quote});
+  final SharedApi api;
+  final SharedMsg msg;
+  final String account, to, subject, quote;
   @override
   State<_SharedCompose> createState() => _SharedComposeState();
 }
@@ -1047,11 +1232,11 @@ class _SharedComposeState extends State<_SharedCompose> {
   late final _subject = TextEditingController(text: widget.subject);
   late final _text = TextEditingController(text: widget.quote);
   bool _busy = false;
-  /// From: the shared mailbox (default) or the member's own Zoho address.
-  late String _from = widget.list.widget.box.address;
+  /// From: the email's own shared mailbox (default) or the member's own Zoho address.
+  late String _from = widget.msg.address;
   List<String> get _fromChoices {
-    final box = widget.list.widget.box;
-    return [box.address, if (box.account.isNotEmpty && box.account.toLowerCase() != box.address.toLowerCase()) box.account];
+    final box = widget.msg.address, me = widget.account;
+    return [box, if (me.isNotEmpty && me.toLowerCase() != box.toLowerCase()) me];
   }
 
   @override
@@ -1064,7 +1249,8 @@ class _SharedComposeState extends State<_SharedCompose> {
 
   Future<void> _send() async {
     setState(() => _busy = true);
-    final r = await guarded(context, () => widget.list.widget.api.op('send', {...widget.list._where, 'from': _from, 'to': _to.text, 'subject': _subject.text, 'text': _text.text}, timeout: const Duration(seconds: 90)));
+    final m = widget.msg;
+    final r = await guarded(context, () => widget.api.op('send', {'accountId': m.accountId, 'address': m.address, 'from': _from, 'to': _to.text, 'subject': _subject.text, 'text': _text.text}, timeout: const Duration(seconds: 90)));
     if (!mounted) return;
     setState(() => _busy = false);
     if (r != null) Navigator.of(context).pop(_from);
@@ -1081,8 +1267,7 @@ class _SharedComposeState extends State<_SharedCompose> {
             isExpanded: true,
             decoration: const InputDecoration(labelText: 'From'),
             items: [
-              for (final a in _fromChoices)
-                DropdownMenuItem(value: a, child: Text(a == widget.list.widget.box.address ? '${widget.list.widget.box.name} <$a>' : '$a (you)', overflow: TextOverflow.ellipsis)),
+              for (final a in _fromChoices) DropdownMenuItem(value: a, child: Text(a == widget.msg.address ? '${widget.msg.box} <$a>' : '$a (you)', overflow: TextOverflow.ellipsis)),
             ],
             onChanged: (v) => setState(() => _from = v ?? _from),
           ),

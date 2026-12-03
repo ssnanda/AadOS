@@ -172,3 +172,14 @@ class _MoreScreenState extends State<MoreScreen> {
     );
   }
 }
+
+/// Top-right button on every tab: More moved out of the bottom bar to make room for SM NAC and SM W.
+class MoreButton extends StatelessWidget {
+  const MoreButton({super.key});
+  @override
+  Widget build(BuildContext context) => IconButton(
+        tooltip: 'More',
+        icon: const Icon(Icons.apps),
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoreScreen())),
+      );
+}
