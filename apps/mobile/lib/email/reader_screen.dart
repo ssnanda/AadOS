@@ -579,6 +579,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 label: 'Unread',
                 onTap: _keepUnread,
               ),
+              if (widget.inbox.query.view == 'cashapp' || row.achFailure)
+                _BarButton(
+                  icon: Icons.task_alt,
+                  label: row.achFailure
+                      ? (row.posted ? 'Not handled' : 'Mark handled')
+                      : (row.posted ? 'Not posted' : 'Mark posted'),
+                  color: row.posted ? null : AppColors.follow,
+                  onTap: () => _run(
+                    () => widget.inbox.setPosted([row.key], !row.posted),
+                  ),
+                ),
               _BarButton(icon: Icons.reply, label: 'Reply', onTap: _replySheet),
               _BarButton(
                 icon: Icons.person_search_outlined,

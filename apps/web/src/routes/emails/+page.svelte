@@ -273,6 +273,17 @@
     if (next) openViewing(next); else viewing = null;
     await act('mark-unread', [current.key]);
   }
+  async function resolveViewing() {
+    if (!viewing) return;
+    const current = viewing;
+    const resolving = !current.posted;
+    const replacement = rows[viewingIndex + 1] ?? rows[viewingIndex - 1] ?? null;
+    if (await act(resolving ? 'posted' : 'clear-posted', [current.key])) {
+      if (resolving && data.query.read !== 'all') {
+        if (replacement) openViewing(replacement); else viewing = null;
+      } else viewing = { ...current, posted: resolving ? new Date().toISOString() : '' };
+    }
+  }
 </script>
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape' && (headerOpen || showFilters || saveFor)) { headerOpen = false; showFilters = false; saveFor = null; } else undoKey(e); }} />
 {#if asanaRow}<AsanaFromEmail emailKey={asanaRow.key} subject={asanaRow.subject} onclose={() => (asanaRow = null)} oncreated={(note) => { notice = note; invalidateAll(); }} />{/if}
@@ -359,7 +370,7 @@
         </form>{/if}
       </div>
     </li>{/each}</ul></section>
-  {#if viewing}<div class="pane"><EmailViewer embedded accountId={viewing.accountId || viewing.key.split(':')[0]} onopen={(r) => openViewing(rows.find((x) => x.key === r.key) ?? r)} item={viewing} unread={viewing.unread} onmarkread={() => viewing && act('mark-read', [viewing.key])} onmarkunread={markViewingUnread} onkeepunread={keepUnreadNext} onchanged={() => invalidateAll()} ai={data.aiAvailable} aiBlocked={data.aiBlocked} onclose={() => viewing = null} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={deleteViewing} ondeleteclose={deleteViewingClose} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < rows.length - 1} residentialPrimary={data.query.view === 'leads'} onallinone={data.query.view === 'leads' && ajops.configured ? () => viewing && previewResidential([viewing.key], 'all') : undefined} /></div>{/if}
+  {#if viewing}<div class="pane"><EmailViewer embedded accountId={viewing.accountId || viewing.key.split(':')[0]} onopen={(r) => openViewing(rows.find((x) => x.key === r.key) ?? r)} item={viewing} unread={viewing.unread} onmarkread={() => viewing && act('mark-read', [viewing.key])} onmarkunread={markViewingUnread} onkeepunread={keepUnreadNext} onchanged={() => invalidateAll()} ai={data.aiAvailable} aiBlocked={data.aiBlocked} onclose={() => viewing = null} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={deleteViewing} ondeleteclose={deleteViewingClose} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < rows.length - 1} primaryAction={payTab && canPost(viewing) ? (viewing.posted ? `Mark not ${postedLabel.toLowerCase()}` : `Mark ${postedLabel.toLowerCase()}`) : ''} onprimary={resolveViewing} residentialPrimary={data.query.view === 'leads'} onallinone={data.query.view === 'leads' && ajops.configured ? () => viewing && previewResidential([viewing.key], 'all') : undefined} /></div>{/if}
   </div>
   {#if data.pages > 1}<div class="pager">{#if data.page > 1}<a href={href({ page: data.page - 1 })}>← Newer</a>{/if}<span>Page {data.page} of {data.pages} · {data.total} messages</span>{#if data.page < data.pages}<a href={href({ page: data.page + 1 })}>Older →</a>{/if}</div>{/if}
   {/if}
