@@ -1038,6 +1038,9 @@ class _SharedReaderState extends State<_SharedReader> {
   List<SharedMsg> get _msgs => widget.list._msgs;
   Api get _raw => widget.list.widget.api;
 
+  bool _hasTag(SharedMsg m, String key) => m.tags.any((id) => widget.list.metaOf(m).tag(id)?.key == key);
+  bool _invoicePaymentBox(SharedMsg m) => const {'invoice', 'z-invoice'}.contains(_norm(m.box));
+
   @override
   void initState() {
     super.initState();
@@ -1092,6 +1095,21 @@ class _SharedReaderState extends State<_SharedReader> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _toggleInvoicePayment(SharedMsg m) async {
+    final markPaid = !_hasTag(m, 'paid');
+    final add = markPaid ? 'Paid' : 'Unpaid';
+    final remove = markPaid ? 'unpaid' : 'paid';
+    final old = widget.list.metaOf(m).named(remove);
+    String? error;
+    if (!_hasTag(m, add.toLowerCase())) {
+      error = await widget.list.tagMany([m], add, hex: markPaid ? '#2a9d5c' : '#d83a3a');
+    }
+    if (error == null && old != null && m.tags.contains(old.id)) error = await widget.list._setTag(m, old, false);
+    if (!mounted) return;
+    setState(() {});
+    if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+  }
+
   void _advance({required bool removed}) {
     // The current message left the list: the next one now sits at the same index.
     if (removed) {
@@ -1143,6 +1161,9 @@ class _SharedReaderState extends State<_SharedReader> {
     final cs = Theme.of(context).colorScheme;
     if (m == null) return const Scaffold();
     final meta = widget.list.metaOf(m);
+    final event = Platform.isIOS && _body != null
+        ? CalendarEventDraft.eventFromMessage(subject: m.subject, sender: m.from, body: _body!)
+        : null;
     return Scaffold(
       appBar: AppBar(
         title: Text('${_i + 1} of ${_msgs.length}'),
@@ -1179,7 +1200,7 @@ class _SharedReaderState extends State<_SharedReader> {
             ]),
           ),
           const Divider(height: 1),
-          if (_body != null && Platform.isIOS)
+          if (event != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
               child: SizedBox(
@@ -1187,7 +1208,7 @@ class _SharedReaderState extends State<_SharedReader> {
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.event_available_outlined),
                   label: const Text('Add event to Apple Calendar'),
-                  onPressed: () => AppleCalendar.create(context, CalendarEventDraft.fromMessage(subject: m.subject, sender: m.from, body: _body!)),
+                  onPressed: () => AppleCalendar.create(context, event),
                 ),
               ),
             ),
@@ -1210,6 +1231,14 @@ class _SharedReaderState extends State<_SharedReader> {
           child: Row(children: [
             Expanded(child: TextButton.icon(icon: Icon(Icons.delete_outline, color: cs.error), label: Text('Delete', style: TextStyle(color: cs.error)), onPressed: _delete)),
             Expanded(child: TextButton.icon(icon: const Icon(Icons.mark_email_unread_outlined), label: const Text('Unread'), onPressed: _unread)),
+            if (_invoicePaymentBox(m))
+              Expanded(
+                child: FilledButton.icon(
+                  icon: Icon(_hasTag(m, 'paid') ? Icons.money_off : Icons.check_circle_outline),
+                  label: Text(_hasTag(m, 'paid') ? 'Mark unpaid' : 'Mark paid'),
+                  onPressed: () => _toggleInvoicePayment(m),
+                ),
+              ),
             Expanded(child: FilledButton.tonalIcon(icon: const Icon(Icons.reply), label: const Text('Reply'), onPressed: _reply)),
           ]),
         ),

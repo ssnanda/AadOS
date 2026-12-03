@@ -179,6 +179,7 @@
   }
   const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
   const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
+  const invoicePaymentBox = (m: Msg) => ['invoice', 'z-invoice'].includes(norm(m.box));
   // Ticks the tag on every email, or unticks it when all of them have it. Each mailbox has its own copy of the tag.
   function applyTag(list: Msg[], key: string, force = false) {
     const can = list.filter((m) => tagIn(m, key)), add = force || tagged(can, key) < can.length, skipped = list.length - can.length;
@@ -202,6 +203,23 @@
       tagQuery = ''; newTag = '';
       await applyTag(list, key, true);
     } catch (e) { notice = (e as Error).message; }
+  }
+  async function setInvoicePayment(m: Msg) {
+    if (busy || !invoicePaymentBox(m)) return;
+    busy = true;
+    const paid = tagKeys(m).has('paid');
+    const add = paid ? { key: 'unpaid', name: 'Unpaid', color: '#d83a3a' } : { key: 'paid', name: 'Paid', color: '#2a9d5c' };
+    const remove = paid ? 'paid' : 'unpaid';
+    try {
+      const x = meta[bk(m)];
+      if (!x) throw new Error('Tags could not be loaded.');
+      if (!x.tags.some((t) => norm(t.name) === add.key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: add.name, color: add.color })).tag];
+      const addId = tagIn(m, add.key);
+      if (!m.tags.includes(addId)) { await api('tag', { ...call(m), tagIds: [addId], add: true }); m.tags = [...m.tags, addId]; }
+      const removeId = tagIn(m, remove);
+      if (removeId && m.tags.includes(removeId)) { await api('tag', { ...call(m), tagIds: [removeId], add: false }); m.tags = m.tags.filter((id) => id !== removeId); }
+    } catch (e) { notice = (e as Error).message; }
+    finally { busy = false; }
   }
   function assignTo(to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
     const list = target; menu = '';
@@ -427,7 +445,7 @@
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
-        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
+        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div>{#if invoicePaymentBox(o)}<button class="payment" disabled={busy} onclick={() => setInvoicePayment(o)}>✓ {tagKeys(o).has('paid') ? 'Mark unpaid' : 'Mark paid'}</button>{/if}<button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
         <span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span>
         <span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span>
         <nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>
@@ -461,7 +479,7 @@
   .r1{display:flex;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{margin-left:auto;flex:none}.r1 .meta{margin:0 0 0 auto;flex-wrap:nowrap;overflow:hidden}.r1 .meta + time{margin-left:8px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
-  .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
+  .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.payment{background:#21833f;border-color:#21833f;color:#fff}.payment:hover{background:#196b33}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px}.alt{max-width:0;opacity:0;overflow:hidden;white-space:nowrap;padding-left:0;padding-right:0;border-width:1px 0;pointer-events:none;transition:.15s}.pair:hover>button:first-child,.pair:focus-within>button:first-child{border-radius:7px 0 0 7px}.pair:hover .alt,.pair:focus-within .alt{max-width:120px;opacity:1;padding:5px 10px;border-width:1px;border-left:0;border-radius:0 7px 7px 0;pointer-events:auto}.acts nav{display:flex;gap:4px}.acts button.on{background:#eef1ff;color:#3157de}.find{padding:7px 12px;border-bottom:1px solid #eef0f5}.find input{width:100%;box-sizing:border-box}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}

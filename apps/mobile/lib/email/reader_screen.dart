@@ -784,7 +784,7 @@ class _EmailPage extends StatelessWidget {
               }
               if (!s.hasData)
                 return const Center(child: CircularProgressIndicator());
-            final event = Platform.isIOS ? CalendarEventDraft.fromEmail(row, s.data!) : null;
+            final event = Platform.isIOS ? CalendarEventDraft.eventFromEmail(row, s.data!) : null;
               return Column(
                 children: [
                   if (event != null)

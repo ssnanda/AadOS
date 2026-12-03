@@ -25,8 +25,27 @@ class CalendarEventDraft {
   static CalendarEventDraft fromEmail(EmailRow row, MessageBody body) =>
       fromMessage(subject: row.subject, sender: row.sender, body: body, due: row.due);
 
-  /// A draft for any email (Gmail, Zoho, shared mailboxes). Always returns one: the dialog lets the user fix
-  /// the date, time and place, so when nothing is found it starts at the next whole hour today.
+  /// Only offer the calendar action when the message itself looks like an event or meeting.
+  static CalendarEventDraft? eventFromEmail(EmailRow row, MessageBody body) =>
+      eventFromMessage(subject: row.subject, sender: row.sender, body: body, due: row.due);
+
+  static CalendarEventDraft? eventFromMessage({required String subject, required String sender, required MessageBody body, String due = ''}) {
+    final plain = _ownText(_plain(body));
+    final text = '$subject\n$plain';
+    final link = _meetingLink('${body.html} $text');
+    final eventWords = RegExp(
+      r'\b(meeting|appointment|interview|conference|webinar|orientation|hearing|consultation|reservation|class|lesson|tour|showing|video call|phone call|conference call|calendar invitation|event invitation)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final invitation = RegExp(
+      r'\b(join (the |this |our )?(meeting|call|webinar)|you(?:’|\x27| a)re invited|invitation to|meeting id|scheduled (for|on)|starts? at|when\s*:)',
+      caseSensitive: false,
+    ).hasMatch(text);
+    if (link.isEmpty && !eventWords && !invitation) return null;
+    return fromMessage(subject: subject, sender: sender, body: body, due: due);
+  }
+
+  /// Builds the editable draft after event evidence has been established by [eventFromMessage].
   static CalendarEventDraft fromMessage({required String subject, required String sender, required MessageBody body, String due = ''}) {
     final plain = _ownText(_plain(body));
     final text = plain.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -61,7 +80,7 @@ class CalendarEventDraft {
   /// First online-meeting link in the email (an href or plain text), without tracking wrappers' trailing junk.
   static String _meetingLink(String value) {
     final m = RegExp(
-      r'https?://[\w.-]*(?:zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com)/[^\s"<>]+',
+      r'https?://[\w.-]*(?:zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com|gotomeeting\.com|meet\.jit\.si)/[^\s"<>]+',
       caseSensitive: false,
     ).firstMatch(value);
     return m == null ? '' : m[0]!.replaceAll('&amp;', '&').replaceFirst(RegExp(r'[).,;]+$'), '');
