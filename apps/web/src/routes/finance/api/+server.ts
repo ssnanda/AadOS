@@ -5,6 +5,7 @@ import { refreshPrices, connectionAlert } from '$lib/server/finance/refresh';
 import { fetchHistory } from '$lib/server/finance/quotes';
 import * as etrade from '$lib/server/finance/etrade';
 import * as plaid from '$lib/server/finance/plaid';
+import { normalizeBenefits } from '$lib/finance/benefits';
 import { autoCategories, mutedUntil, parseHoldingsCsv, DECISION_TYPES, type MuteDuration } from '$lib/finance/model';
 
 // Every Finance action. Read-only toward brokerages (no orders). Provider setup is owner-only; secrets never leave the server.
@@ -73,6 +74,8 @@ export const POST = async ({ request, locals }) => {
       case 'history.account': return json({ series: await F.accountSeries(q, s(b.id, 60)) });
       case 'history.holding': return json({ series: await F.holdingSeries(q, s(b.ticker, 30)), prices: await fetchHistory(s(b.ticker, 30), s(b.range, 5) || '1y') });
       case 'alerts.save': { const cur = await F.alertSettings(q); await F.setSetting(q, 'alerts', { ...cur, enabled: b.enabled !== false, movementThresholdPercent: n(b.movementThresholdPercent) ?? cur.movementThresholdPercent, costBasisDiscountPercent: n(b.costBasisDiscountPercent) ?? cur.costBasisDiscountPercent, allocationAlerts: b.allocationAlerts !== false, earningsAlerts: b.earningsAlerts !== false, reviewAlerts: b.reviewAlerts !== false, staleDataAlerts: b.staleDataAlerts !== false, connectionAlerts: b.connectionAlerts !== false }); return json({ ok: true }); }
+      // ---- benefits (one JSON record; the page sends it whole) ----
+      case 'benefits.save': await F.setSetting(q, 'benefits', normalizeBenefits(b.benefits)); return json({ ok: true });
       // ---- E*TRADE ----
       case 'etrade.config': await updateState((st) => { const e = st.integrations.etrade; e.sandbox = b.sandbox === true; if (s(b.consumerKey)) e.consumerKey = s(b.consumerKey, 200); if (s(b.consumerSecret)) e.consumerSecret = s(b.consumerSecret, 200); }); return json({ ok: true });
       case 'etrade.start': return json({ url: await etrade.startConnect() });
