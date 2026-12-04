@@ -15,12 +15,12 @@
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "0.1.211",
-          "buildVersion": "296",
+          "version": "0.1.212",
+          "buildVersion": "298",
           "date": "2026-12-04",
-          "localizedDescription": "AadOS 0.1.211 build 296",
+          "localizedDescription": "AadOS 0.1.212 build 298",
           "downloadURL": "https://github.com/ssnanda/AadOS/releases/download/ios-latest/aados.ipa",
-          "size": 10302910,
+          "size": 10302934,
           "minOSVersion": "15.0"
         }
       ]
