@@ -1174,6 +1174,26 @@ class _SharedReaderState extends State<_SharedReader> {
     if (await widget.list.setRead(m, false, keep: true)) _advance(removed: false);
   }
 
+  Future<void> _moreFromSender() async {
+    final m = _m;
+    if (m == null) return;
+    final picked = await showModalBottomSheet<SharedMsg>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (_) => _SharedRelatedSheet(list: widget.list, item: m),
+    );
+    if (!mounted || picked == null) return;
+    var index = _msgs.indexWhere((x) => x.key == picked.key);
+    if (index < 0) {
+      index = _i + 1;
+      if (index > _msgs.length) index = _msgs.length;
+      _msgs.insert(index, picked);
+    }
+    _show(index);
+  }
+
   Future<void> _reply() async {
     final m = _m;
     if (m == null) return;
@@ -1287,10 +1307,130 @@ class _SharedReaderState extends State<_SharedReader> {
           child: Row(children: [
             Expanded(child: TextButton.icon(icon: Icon(Icons.delete_outline, color: cs.error), label: Text('Delete', style: TextStyle(color: cs.error)), onPressed: _delete)),
             Expanded(child: TextButton.icon(icon: const Icon(Icons.mark_email_unread_outlined), label: const Text('Unread'), onPressed: _unread)),
+            Expanded(child: TextButton.icon(icon: const Icon(Icons.person_search_outlined), label: const Text('More'), onPressed: _moreFromSender)),
             Expanded(child: FilledButton.tonalIcon(icon: const Icon(Icons.reply), label: const Text('Reply'), onPressed: _reply)),
           ]),
         ),
       ),
+    );
+  }
+}
+
+class _SharedRelatedSheet extends StatefulWidget {
+  const _SharedRelatedSheet({required this.list, required this.item});
+  final SharedListScreenState list;
+  final SharedMsg item;
+
+  @override
+  State<_SharedRelatedSheet> createState() => _SharedRelatedSheetState();
+}
+
+class _SharedRelatedSheetState extends State<_SharedRelatedSheet> {
+  bool _domain = false, _loading = true, _busy = false;
+  String _error = '';
+  List<SharedMsg> _all = [];
+
+  String _sender(String value) => (emailAddress(value) ?? value).trim().toLowerCase();
+  String _senderDomain(String value) => _sender(value).split('@').last;
+  List<SharedMsg> get _shown => _all.where((m) => _domain ? _senderDomain(m.from) == _senderDomain(widget.item.from) : _sender(m.from) == _sender(widget.item.from)).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final found = <SharedMsg>[], seen = <String>{};
+      num? start = 0;
+      for (var page = 0; page < 5 && start != null; page++) {
+        final r = await widget.list._api.op('list', {'accountId': widget.item.accountId, 'address': widget.item.address, 'unreadOnly': false, 'start': start, 'limit': 200});
+        for (final raw in maps(r['messages'])) {
+          final m = widget.list._take({...raw, 'accountId': widget.item.accountId, 'address': widget.item.address, 'box': widget.item.box});
+          if (seen.add(m.key)) found.add(m);
+        }
+        start = r['next'] is num ? r['next'] as num : null;
+      }
+      if (mounted) setState(() => _all = found);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _read(SharedMsg m) async {
+    setState(() => _busy = true);
+    await widget.list.setRead(m, m.unread, keep: true);
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _delete(SharedMsg m) async {
+    setState(() => _busy = true);
+    try {
+      await widget.list._api.op('trash', m.ref);
+      widget.list.setState(() {
+        widget.list._msgs.remove(m);
+        widget.list._unread.remove(m);
+        widget.list._allMsgs.remove(m);
+      });
+      widget.list._changed();
+      if (mounted) setState(() => _all.removeWhere((x) => x.key == m.key));
+    } on ApiException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _shown, who = _domain ? '@${_senderDomain(widget.item.from)}' : _sender(widget.item.from);
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (context, scroll) => Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+          child: Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('More from ${_domain ? 'domain' : 'sender'}', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)), Text('$who · ${rows.length} email${rows.length == 1 ? '' : 's'}', style: Theme.of(context).textTheme.bodySmall)])),
+            SegmentedButton<bool>(
+              segments: const [ButtonSegment(value: false, label: Text('Sender')), ButtonSegment(value: true, label: Text('Domain'))],
+              selected: {_domain},
+              showSelectedIcon: false,
+              onSelectionChanged: (v) => setState(() => _domain = v.first),
+            ),
+          ]),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error.isNotEmpty
+                  ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error, textAlign: TextAlign.center)))
+                  : rows.isEmpty
+                      ? const Center(child: Text('No other messages.'))
+                      : ListView.separated(
+                          controller: scroll,
+                          itemCount: rows.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1, indent: 16),
+                          itemBuilder: (_, i) {
+                            final m = rows[i];
+                            return ListTile(
+                              enabled: !_busy,
+                              leading: IconButton(tooltip: m.unread ? 'Mark read' : 'Mark unread', icon: Icon(m.unread ? Icons.mark_email_read_outlined : Icons.mark_email_unread_outlined), onPressed: _busy ? null : () => _read(m)),
+                              title: Text(m.subject.isEmpty ? '(no subject)' : m.subject, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: m.unread ? FontWeight.w800 : FontWeight.w500)),
+                              subtitle: Text('${shortTime(m.at)} · ${m.summary}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                              trailing: IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, color: Colors.red), onPressed: _busy ? null : () => _delete(m)),
+                              onTap: () => Navigator.pop(context, m),
+                            );
+                          },
+                        ),
+        ),
+      ]),
     );
   }
 }

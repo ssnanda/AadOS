@@ -157,7 +157,7 @@ Keep scope small: deliver useful inbox access before extending to household task
 86. [x] Swipe read/unread and delete; long-press multi-select bulk actions
 87. [x] Reader: HTML (JS off, CSP), swipe between emails, Delete/Unread advance, “& close” variants, next prefetched
 88. [x] Reply / Reply all / Forward / Residential template; AI draft & polish; Send
-89. [x] More from sender (sender/domain, per-row + bulk), details, unsubscribe, find (highlight)
+89. [x] More from sender (sender/domain, per-row + bulk), including shared-mailbox reader access; details, unsubscribe, find (highlight) — shared reader awaiting owner device verification
 90. [x] AI insight card, Summarize, Suggest follow-up; Important / Follow-up / Needs action / Reviewed
 91. [x] More tab: other sections (Calendar, Tasks, Finance, …) in a signed-in web view; settings; sign out; version; dark mode
 92. [ ] Owner: build + run the Flutter app on iPhone and Android; report issues
