@@ -9,7 +9,7 @@ import 'calendar_api.dart';
 import 'event_sheet.dart';
 import 'room_screen.dart';
 import 'time_grid.dart';
-import '../more/more_screen.dart' show MoreButton;
+import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 /// Calendar tab: Calendar (month / week / day / agenda) and Conference Room, as two top tabs.
 class CalendarTab extends StatelessWidget {
@@ -23,7 +23,7 @@ class CalendarTab extends StatelessWidget {
           body: SafeArea(
             bottom: false,
             child: Column(children: [
-              const Row(children: [Expanded(child: TabBar(tabs: [Tab(text: 'Calendar'), Tab(text: 'Conference Room')])), MoreButton()]),
+              const Row(children: [MenuButton(), Expanded(child: TabBar(tabs: [Tab(text: 'Calendar'), Tab(text: 'Conference Room')])), MoreButton()]),
               Expanded(child: TabBarView(physics: const NeverScrollableScrollPhysics(), children: [CalendarScreen(api: api), RoomScreen(api: api)])),
             ]),
           ),

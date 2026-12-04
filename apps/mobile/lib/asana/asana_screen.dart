@@ -6,7 +6,7 @@ import '../core/api.dart';
 import '../core/ui.dart';
 import 'asana_api.dart';
 import 'rich_comment.dart';
-import '../more/more_screen.dart' show MoreButton;
+import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 const _filters = [('due', 'Due'), ('incoming', 'Incoming'), ('todo', 'To do'), ('doing', 'Doing'), ('upcoming', 'Upcoming'), ('nodate', 'No date'), ('all', 'All')];
 
@@ -170,6 +170,7 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
+        leading: const MenuButton(),
         title: _searching
             ? TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search tasks', border: InputBorder.none), onChanged: (v) => setState(() => _q = v))
             : const Text('Asana'),

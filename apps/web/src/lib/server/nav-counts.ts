@@ -5,7 +5,7 @@ import type { AadOSState } from './aados-store';
 import { hasDatabase, database, readState, updateStateDetached } from './aados-store';
 import { scopeState } from './scope';
 import { sharedBoxes } from './zoho-shared';
-import { groupOf } from '$lib/shared-groups';
+import { groupIn, layoutOf } from '$lib/shared-groups';
 import { can, type SessionUser } from './auth';
 import { calendarAccounts } from './scope';
 import { agenda } from '../calendar/model';
@@ -54,7 +54,7 @@ async function sharedCounts(user: SessionUser | null | undefined): Promise<{ unr
     await updateStateDetached(async (st) => {
       const account = st.accounts.find((a) => a.id === id);
       if (!account) return;
-      for (const b of await sharedBoxes(st, account, true)) { unread += b.unread; total += b.total; const g = (groups[groupOf(b.name)] ??= { unread: 0, total: 0 }); g.unread += b.unread; g.total += b.total; }
+      for (const b of await sharedBoxes(st, account, true)) { unread += b.unread; total += b.total; const g = (groups[groupIn(layoutOf(st.sharedLayout), b.name)] ??= { unread: 0, total: 0 }); g.unread += b.unread; g.total += b.total; }
     }).catch(() => { /* this account: no badge contribution */ });
   }
   return { unread, total, groups };

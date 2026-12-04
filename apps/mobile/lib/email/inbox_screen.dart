@@ -9,7 +9,7 @@ import 'models.dart';
 import 'reader_screen.dart';
 import 'rule_screen.dart';
 import 'widgets.dart';
-import '../more/more_screen.dart' show MoreButton;
+import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key, required this.inbox});
@@ -206,6 +206,7 @@ class _InboxScreenState extends State<InboxScreen> {
       );
     }
     return AppBar(
+      leading: const MenuButton(),
       title: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

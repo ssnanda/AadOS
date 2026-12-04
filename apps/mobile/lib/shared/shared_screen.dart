@@ -12,7 +12,7 @@ import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
 import '../core/theme.dart' show AppColors;
 import '../email/widgets.dart' show MailBarButton, SenderAvatar, Tag;
-import '../more/more_screen.dart' show MoreButton;
+import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 /// Zoho shared mailboxes (hoa@, leads@ …) through /emails/shared/api. Lists come from the server's stored copy (`feed`,
 /// kept current by shared-sync.ts); read / trash / tag / assign / body / send go to Zoho and update the stored copy.
@@ -48,17 +48,27 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'not an invoice': (label: 'NOT AN INVOICE', hex: '#6b7280'),
 };
 
+/// The owner's saved layout (web Settings → Mail & People → Shared mailboxes), sent with every `boxes` reply: mailbox
+/// names per side in order, and whether mailboxes with no unread mail sort below. Until one arrives, [sharedGroups].
+Map<String, List<String>> _layout = {for (final g in sharedGroups) g.id: g.boxes};
+bool _readBelow = true;
+
 /// Group id of a mailbox by its name, or '' when it belongs to neither.
 String sharedGroupOf(String boxName) {
   final n = _norm(boxName);
-  for (final g in sharedGroups) {
-    if (g.boxes.any((b) => _norm(b) == n)) return g.id;
+  for (final e in _layout.entries) {
+    if (e.value.any((b) => _norm(b) == n)) return e.key;
   }
   return '';
 }
 
-/// Every shared mailbox once (the first account that sees it), from the `boxes` op.
+/// Every shared mailbox once (the first account that sees it), from the `boxes` op, in the saved layout's order.
 List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
+  final layout = r['layout'];
+  if (layout is Map && layout['groups'] is Map) {
+    _layout = {for (final e in (layout['groups'] as Map).entries) '${e.key}': [for (final n in (e.value as List? ?? const [])) '$n']};
+    _readBelow = layout['readBelow'] != false;
+  }
   final seen = <String>{}, out = <SharedBox>[];
   for (final a in maps(r['accounts'])) {
     for (final j in maps(a['boxes'])) {
@@ -66,6 +76,13 @@ List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
       if (seen.add(b.address.toLowerCase())) out.add(b);
     }
   }
+  final rank = <String, int>{for (final names in _layout.values) for (var i = 0; i < names.length; i++) _norm(names[i]): i};
+  int pos(SharedBox b) => rank[_norm(b.name)] ?? 1 << 30;
+  out.sort((a, b) {
+    if (_readBelow && (a.unread > 0) != (b.unread > 0)) return a.unread > 0 ? -1 : 1;
+    final p = pos(a).compareTo(pos(b));
+    return p != 0 ? p : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  });
   return out;
 }
 
@@ -1004,6 +1021,7 @@ class SharedListScreenState extends State<SharedListScreen> {
                   ),
                 )
               : AppBar(
+                  leading: const MenuButton(),
                   title: InkWell(
                     onTap: _picker,
                     child: Row(mainAxisSize: MainAxisSize.min, children: [

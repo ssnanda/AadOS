@@ -1,3 +1,4 @@
+import { layoutOf } from '$lib/shared-groups';
 import { resetContactCache } from '$lib/server/contacts';
 import { security } from '$lib/server/auth';
 import { fail, redirect, type Actions } from '@sveltejs/kit';
@@ -10,8 +11,16 @@ import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
 export const actions: Actions = {
+  // Shared mailboxes: which belong to SM NAC / SM Wozig, their order, read below (SharedLayoutEditor autosaves here).
+  sharedLayout: async ({ request }) => {
+    let raw: unknown;
+    try { raw = JSON.parse(String((await request.formData()).get('layout') || '')); } catch { return fail(400, { error: 'Bad shared mailbox layout.' }); }
+    const layout = layoutOf(raw);
+    await updateState((state) => { state.sharedLayout = layout; });
+    return { saved: 'sharedLayout' };
+  },
   create: async ({ request }) => {
     const form = await request.formData();
     // Each choice is `accountId|folderId`, so one view can mix folders from several accounts.

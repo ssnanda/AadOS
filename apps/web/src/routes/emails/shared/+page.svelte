@@ -6,7 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupOf, isPaymentBox, PAYMENT_TAGS } from '$lib/shared-groups';
+  import { SHARED_GROUPS, groupIn, isPaymentBox, PAYMENT_TAGS, sortBoxes } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -46,10 +46,11 @@
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
   // Mailboxes, each once (two Zoho accounts can share one).
+  const groupOf = (name: string) => groupIn(data.layout, name);
   const allBoxes = $derived.by(() => { const seen = new Set<string>(); return accounts.flatMap((a) => a.boxes.map((b) => ({ accountId: a.accountId, ...b }))).filter((b) => !seen.has(b.address) && seen.add(b.address)); });
   // Sidebar: this side's All, then its mailboxes (unread first); mailboxes in neither side under Other. The other side
   // has its own menu entry.
-  const sides = $derived([...SHARED_GROUPS.filter((g) => g.id === (sel ? groupOf(sel.name) || group : group)).map((g) => ({ id: g.id as string, name: g.name as string })), { id: '', name: 'Other' }].map((g) => ({ ...g, boxes: allBoxes.filter((b) => groupOf(b.name) === g.id).sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.name.localeCompare(b.name)) })).filter((g) => g.id || g.boxes.length));
+  const sides = $derived([...SHARED_GROUPS.filter((g) => g.id === (sel ? groupOf(sel.name) || group : group)).map((g) => ({ id: g.id as string, name: g.name as string })), { id: '', name: 'Other' }].map((g) => ({ ...g, boxes: sortBoxes(data.layout, allBoxes.filter((b) => groupOf(b.name) === g.id)) })).filter((g) => g.id || g.boxes.length));
   const inScope = (r: Ref & { box?: string }) => (sel ? bk(r) === bk(sel) : groupOf(r.box ?? allBoxes.find((b) => bk(b) === bk(r))?.name ?? '') === group);
   async function loadBoxes() {
     const first = loadingBoxes;

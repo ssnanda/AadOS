@@ -10,7 +10,7 @@ import '../more/web_section_screen.dart';
 import '../email/mail_api.dart';
 import '../email/models.dart';
 import '../email/widgets.dart';
-import '../more/more_screen.dart' show MoreButton;
+import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 /// Home: Views, mail metrics, then the other sections with their counts (Asana due, Shared mailboxes unread,
 /// Messages unread, AJMCP activity). Mail tiles open Mail; section tiles open their tab or page.
@@ -101,6 +101,7 @@ class DashboardScreenState extends State<DashboardScreen> {
     ];
     return Scaffold(
       appBar: AppBar(
+        leading: const MenuButton(),
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Dashboard'),
           Text(

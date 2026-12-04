@@ -7,7 +7,7 @@ import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupOf, isPaymentBox, PAYMENT_TAGS } from '$lib/shared-groups';
+import { groupIn, isPaymentBox, layoutOf, PAYMENT_TAGS } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -16,7 +16,9 @@ const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
 export const POST = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 20), accountId = s(b.accountId), address = s(b.address).toLowerCase(), id = s(b.id);
-  const visible = scopeState(await readState(), locals.user).accounts.filter((a) => a.provider === 'zoho' && !a.paused);
+  const fullState = await readState(), visible = scopeState(fullState, locals.user).accounts.filter((a) => a.provider === 'zoho' && !a.paused);
+  // The owner's menu layout goes out with the mailbox list, so the app groups and orders them the same way.
+  const layout = layoutOf(fullState.sharedLayout);
   // Run with a private snapshot so a refreshed token is saved without blocking other writes.
   const withAccount = async <T>(acct: string, fn: (st: AadOSState, a: MailAccount) => Promise<T>): Promise<T> => {
     if (!visible.some((a) => a.id === acct)) throw new Error('Account not found.');
@@ -29,14 +31,14 @@ export const POST = async ({ request, locals }) => {
       case 'boxes': {
         if (b.fresh !== true && hasDatabase()) {
           const rows = await sharedDb().then((db) => store.boxes(db, visible.map((a) => a.id))).catch(() => []), { errors } = sharedSyncState();
-          if (rows.length) return json({ accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0 })) })) });
+          if (rows.length) return json({ layout, accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0 })) })) });
         }
         const out: { accountId: string; email: string; boxes: Awaited<ReturnType<typeof sharedBoxes>>; error: string }[] = [];
         for (const a of visible) {
           try { out.push({ accountId: a.id, email: a.email, boxes: await withAccount(a.id, (st, x) => sharedBoxes(st, x, b.fresh === true)), error: '' }); }
           catch (e) { out.push({ accountId: a.id, email: a.email, boxes: [], error: e instanceof Error ? e.message : 'failed' }); }
         }
-        return json({ accounts: out });
+        return json({ layout, accounts: out });
       }
       // Check Zoho for new mail now; answers after 20 s at most (the sync itself carries on).
       case 'sync': { const p = syncShared().catch(() => undefined); await Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]); return json({ ok: true }); }
@@ -46,7 +48,7 @@ export const POST = async ({ request, locals }) => {
         const rank = new Map(visible.map((a, i) => [a.id, i])), all = (await store.boxes(db, visible.map((a) => a.id))).sort((x, y) => rank.get(x.accountId)! - rank.get(y.accountId)!);
         const group = s(b.group, 40);
         // One mailbox (accountId + address), one side of the business (group), or every mailbox; each mailbox once.
-        const boxes = all.filter((x) => (!accountId || x.accountId === accountId) && (!address || x.address === address) && (!group || address || groupOf(x.name) === group) && !taken.has(x.address) && taken.add(x.address));
+        const boxes = all.filter((x) => (!accountId || x.accountId === accountId) && (!address || x.address === address) && (!group || address || groupIn(layout, x.name) === group) && !taken.has(x.address) && taken.add(x.address));
         const waiting = boxes.filter((x) => !x.syncedAt && !x.error).length;
         const first = !boxes.length && !sharedSyncState().doneAt && visible.length > 0;
         if (waiting || first) void syncShared().catch(() => undefined);

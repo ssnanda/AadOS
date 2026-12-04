@@ -21,30 +21,70 @@ import '../settings/views_settings.dart';
 import 'web_section_screen.dart';
 
 /// One More entry. `permission` '' = everyone; `owner` = owner only (the Settings pages).
-class _Entry {
-  const _Entry(this.id, this.icon, this.title, this.subtitle, this.build, {this.permission = '', this.owner = false});
+class MoreEntry {
+  const MoreEntry(this.id, this.icon, this.title, this.subtitle, this.build, {this.permission = '', this.owner = false});
   final String id, title, subtitle, permission;
   final IconData icon;
   final bool owner;
   final Widget Function(Session) build;
+  bool visibleTo(Session s) => owner ? (s.user?.owner ?? false) : (permission.isEmpty || (s.user?.can(permission) ?? true));
 }
 
 /// Everything in More: sections (Calendar and Asana are bottom tabs) and the Settings pages, in one list.
 /// The order is the starting order; after that, entries move up the more often they are opened on this phone.
-final _entries = <_Entry>[
-  _Entry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true),
-  _Entry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
-  _Entry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
-  _Entry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
-  _Entry('emails', Icons.mail_outline, 'Mail & People', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
-  _Entry('views', Icons.view_agenda_outlined, 'Email views', '', (_) => const ViewsSettingsScreen(), owner: true),
-  _Entry('general', Icons.tune, 'General', 'Time zone, password, sessions', (_) => const GeneralSettingsScreen(), owner: true),
-  _Entry('family', Icons.family_restroom, 'Family', '', (_) => const FamilySettingsScreen(), owner: true),
-  _Entry('messages-settings', Icons.settings_outlined, 'Messages settings', 'BlueBubbles server', (_) => const MessagesSettingsScreen(), owner: true),
-  _Entry('ai', Icons.auto_awesome_outlined, 'AI', 'AJMCP gateway, triage', (_) => const AiSettingsScreen(), owner: true),
-  _Entry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true),
-  _Entry('storage', Icons.inventory_2_outlined, 'Storage', 'Documents bucket', (_) => const StorageSettingsScreen(), owner: true),
+final moreEntries = <MoreEntry>[
+  MoreEntry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true),
+  MoreEntry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
+  MoreEntry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
+  MoreEntry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
+  MoreEntry('emails', Icons.mail_outline, 'Mail & People', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
+  MoreEntry('views', Icons.view_agenda_outlined, 'Email views', '', (_) => const ViewsSettingsScreen(), owner: true),
+  MoreEntry('general', Icons.tune, 'General', 'Time zone, password, sessions', (_) => const GeneralSettingsScreen(), owner: true),
+  MoreEntry('family', Icons.family_restroom, 'Family', '', (_) => const FamilySettingsScreen(), owner: true),
+  MoreEntry('messages-settings', Icons.settings_outlined, 'Messages settings', 'BlueBubbles server', (_) => const MessagesSettingsScreen(), owner: true),
+  MoreEntry('ai', Icons.auto_awesome_outlined, 'AI', 'AJMCP gateway, triage', (_) => const AiSettingsScreen(), owner: true),
+  MoreEntry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true),
+  MoreEntry('storage', Icons.inventory_2_outlined, 'Storage', 'Documents bucket', (_) => const StorageSettingsScreen(), owner: true),
 ];
+
+const _usesKey = 'more.usage.v1';
+
+/// The More entries this user can open, most opened on this phone first (ties keep the starting order) — the order
+/// More shows, also used to fill free bottom-bar slots and the ☰ menu.
+Future<List<MoreEntry>> moreByUse(Session s) async {
+  var uses = <String, int>{};
+  try {
+    final raw = (await SharedPreferences.getInstance()).getString(_usesKey);
+    if (raw != null) uses = (jsonDecode(raw) as Map).map((k, v) => MapEntry('$k', (v as num).toInt()));
+  } catch (_) {/* starting order */}
+  final order = {for (var i = 0; i < moreEntries.length; i++) moreEntries[i].id: i};
+  return [for (final e in moreEntries) if (e.visibleTo(s)) e]
+    ..sort((a, b) {
+      final d = (uses[b.id] ?? 0).compareTo(uses[a.id] ?? 0);
+      return d != 0 ? d : order[a.id]!.compareTo(order[b.id]!);
+    });
+}
+
+/// Counts one opening of a More entry (More, the ☰ menu and bottom-bar slots all count).
+Future<void> noteMoreUse(String id) async {
+  final prefs = await SharedPreferences.getInstance();
+  var uses = <String, dynamic>{};
+  try {
+    uses = Map<String, dynamic>.from(jsonDecode(prefs.getString(_usesKey) ?? '{}') as Map);
+  } catch (_) {/* start fresh */}
+  uses[id] = ((uses[id] as num?) ?? 0).toInt() + 1;
+  await prefs.setString(_usesKey, jsonEncode(uses));
+}
+
+/// The home shell's Scaffold, so any tab's ☰ button can open its menu drawer.
+final homeScaffoldKey = GlobalKey<ScaffoldState>();
+
+/// Top-left ☰ on every main tab: opens the whole menu (tabs, every More entry, settings).
+class MenuButton extends StatelessWidget {
+  const MenuButton({super.key});
+  @override
+  Widget build(BuildContext context) => IconButton(tooltip: 'Menu', icon: const Icon(Icons.menu), onPressed: () => homeScaffoldKey.currentState?.openDrawer());
+}
 
 class MoreScreen extends StatefulWidget {
   const MoreScreen({super.key});
@@ -53,7 +93,7 @@ class MoreScreen extends StatefulWidget {
 }
 
 class _MoreScreenState extends State<MoreScreen> {
-  static const _key = 'more.usage.v1', _recentKey = 'more.recent.v1';
+  static const _key = _usesKey, _recentKey = 'more.recent.v1';
   Map<String, int> _uses = {};
   List<String> _recent = []; // ids, most recently opened first
   String _mailWarning = ''; // accounts that need reconnecting (shown on Mail & People)
@@ -89,7 +129,7 @@ class _MoreScreenState extends State<MoreScreen> {
     }
   }
 
-  Future<void> _open(_Entry e, Session s) async {
+  Future<void> _open(MoreEntry e, Session s) async {
     setState(() {
       _uses = {..._uses, e.id: (_uses[e.id] ?? 0) + 1};
       _recent = [e.id, ..._recent.where((id) => id != e.id)].take(10).toList();
@@ -108,9 +148,9 @@ class _MoreScreenState extends State<MoreScreen> {
     final user = session.user;
     final t = Theme.of(context);
     final owner = user?.owner ?? false;
-    final visible = [for (final e in _entries) if (e.owner ? owner : (e.permission.isEmpty || (user?.can(e.permission) ?? true))) e];
+    final visible = [for (final e in moreEntries) if (e.owner ? owner : (e.permission.isEmpty || (user?.can(e.permission) ?? true))) e];
     // Most opened first; ties keep the starting order.
-    final order = {for (var i = 0; i < _entries.length; i++) _entries[i].id: i};
+    final order = {for (var i = 0; i < moreEntries.length; i++) moreEntries[i].id: i};
     visible.sort((a, b) {
       final d = (_uses[b.id] ?? 0).compareTo(_uses[a.id] ?? 0);
       return d != 0 ? d : order[a.id]!.compareTo(order[b.id]!);
@@ -118,7 +158,7 @@ class _MoreScreenState extends State<MoreScreen> {
     // Last 3 opened (newest first), from what this user can see.
     final byId = {for (final e in visible) e.id: e};
     final recent = [for (final id in _recent) if (byId[id] != null) byId[id]!].take(3).toList();
-    Widget tile(_Entry e) => ListTile(leading: Icon(e.icon), title: Text(e.title), trailing: const Icon(Icons.history, size: 18), onTap: () => _open(e, session));
+    Widget tile(MoreEntry e) => ListTile(leading: Icon(e.icon), title: Text(e.title), trailing: const Icon(Icons.history, size: 18), onTap: () => _open(e, session));
     Widget header(String s) => Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 4), child: Text(s, style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1, fontWeight: FontWeight.w700)));
     return Scaffold(
       appBar: AppBar(title: const Text('More')),

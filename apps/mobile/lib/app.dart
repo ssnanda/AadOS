@@ -17,6 +17,7 @@ import 'email/inbox_controller.dart';
 import 'email/inbox_screen.dart';
 import 'email/mail_api.dart';
 import 'email/models.dart';
+import 'more/more_screen.dart' show MoreEntry, MoreScreen, homeScaffoldKey, moreByUse, noteMoreUse;
 import 'shared/shared_screen.dart' show SharedApi, SharedListScreen, SharedListScreenState, sharedBoxesOf, sharedGroups;
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -76,9 +77,10 @@ class _AadOSAppState extends State<AadOSApp> {
   }
 }
 
-/// Bottom navigation: Dashboard, Mail, SM NAC, SM W (the two sides' shared mailboxes), Asana and Calendar (with
-/// Conference Room). More (Messages, Finance, other sections, settings, sign out) is the top-right button on every tab.
-/// Shared, Asana and Calendar show only with their permission.
+/// Bottom navigation, six slots: Dashboard, Mail, SM NAC, SM W (the two sides' shared mailboxes), Asana and Calendar (with
+/// Conference Room). Mail, the SM tabs and Asana show only while they have a count (or are open); the free slots go to
+/// the most-opened More entries. ☰ (top left on each tab, or swipe from the left edge) opens the whole menu; More
+/// (settings, sign out) stays the top-right button. Shared, Asana and Calendar show only with their permission.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.session});
   final Session session;
@@ -108,9 +110,38 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool get _canCalendar => widget.session.user?.can('calendar') ?? true;
   bool get _canAsana => widget.session.user?.can('asana') ?? true;
   bool get _canShared => widget.session.user?.can('emails') ?? true;
-  List<String> get _tabs => ['dashboard', 'mail', if (_canShared) ...sharedGroups.map((g) => g.id), if (_canAsana) 'asana', if (_canCalendar) 'calendar'];
+  /// Every screen the shell can show (bar or ☰ menu); More entries are `more:<id>`.
+  List<String> get _tabs => ['dashboard', 'mail', if (_canShared) ...sharedGroups.map((g) => g.id), if (_canAsana) 'asana', if (_canCalendar) 'calendar', for (final e in _more) 'more:${e.id}'];
+  List<MoreEntry> _more = [];
+  static const _slots = 6;
+
+  /// The bottom bar: tabs with something to do (or open), then the most-opened More entries in the free slots.
+  List<String> _bar() {
+    final shared = _sharedUnread.value;
+    bool show(String t) => t == _tab || switch (t) {
+          'mail' => _inbox.unreadAll > 0,
+          'nanda' || 'wozig' => (shared[t] ?? 0) > 0,
+          'asana' => _asanaDue.value > 0,
+          _ => !t.startsWith('more:'),
+        };
+    final bar = _tabs.where((t) => !t.startsWith('more:') && show(t)).toList();
+    if (_tab.startsWith('more:')) bar.add(_tab);
+    for (final e in _more) {
+      if (bar.length >= _slots) break;
+      if (!bar.contains('more:${e.id}')) bar.add('more:${e.id}');
+    }
+    return bar;
+  }
+
+  MoreEntry? _entry(String t) => t.startsWith('more:') ? _more.where((e) => 'more:${e.id}' == t).firstOrNull : null;
+
+  Future<void> _loadMore() async {
+    final list = await moreByUse(widget.session);
+    if (mounted) setState(() => _more = list);
+  }
 
   void _select(String t) {
+    if (t.startsWith('more:') && t != _tab) noteMoreUse(t.substring(5));
     setState(() {
       _tab = t;
       _opened.add(t);
@@ -154,6 +185,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _inbox.start();
     _shake.start();
     _loadShared();
+    _loadMore();
     _sharedTimer = Timer.periodic(const Duration(minutes: 5), (_) => _loadShared());
   }
 
@@ -222,38 +254,93 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         'calendar' => CalendarTab(api: _calendar),
         'asana' => AsanaScreen(key: _asanaTab, api: _asana, onCount: (n) => _asanaDue.value = n),
         'nanda' || 'wozig' => SharedListScreen(key: _sharedTabs[t], api: widget.session.api, group: sharedGroups.firstWhere((g) => g.id == t), onChanged: _loadShared),
+        _ when t.startsWith('more:') => _entry(t)?.build(widget.session) ?? const SizedBox(),
         _ => DashboardScreen(key: _dashboard, mail: _mail, onOpen: _openInMail, onTab: _select, asanaDue: _asanaDue, sharedUnread: _sharedUnread),
       };
+
+  /// Icon, label and count of a tab, for the bar and the ☰ menu.
+  ({IconData icon, IconData selected, String label, int count, Color? color}) _look(String t) {
+    final shared = _sharedUnread.value, e = _entry(t);
+    return switch (t) {
+      'mail' => (icon: Icons.mail_outline, selected: Icons.mail, label: 'Mail', count: _inbox.unreadAll, color: null),
+      'nanda' || 'wozig' => (
+          icon: t == 'nanda' ? Icons.move_to_inbox_outlined : Icons.inbox_outlined,
+          selected: t == 'nanda' ? Icons.move_to_inbox : Icons.inbox,
+          label: sharedGroups.firstWhere((g) => g.id == t).nav,
+          count: shared[t] ?? 0,
+          color: Colors.blue.shade600
+        ),
+      'calendar' => (icon: Icons.calendar_month_outlined, selected: Icons.calendar_month, label: 'Calendar', count: 0, color: null),
+      'asana' => (icon: Icons.task_alt_outlined, selected: Icons.task_alt, label: 'Asana', count: _asanaDue.value, color: null),
+      _ when e != null => (icon: e.icon, selected: e.icon, label: e.title, count: 0, color: null),
+      _ => (icon: Icons.dashboard_outlined, selected: Icons.dashboard, label: 'Dashboard', count: 0, color: null),
+    };
+  }
+
+  Widget _count(int n, Widget icon, {Color? color}) =>
+      Badge(isLabelVisible: n > 0, label: Text(n > 999 ? '999+' : '$n'), backgroundColor: color, textColor: color == null ? null : Colors.white, child: icon);
+
+  /// ☰: every tab (with its count, hidden ones included), every More entry, then More (settings, sign out).
+  Widget _drawer(BuildContext context) => NavigationDrawer(
+        selectedIndex: null,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 16, 16, 8),
+            child: Text('AadOS', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          for (final t in _tabs) ...[
+            if (t.startsWith('more:') && !_tabs[_tabs.indexOf(t) - 1].startsWith('more:')) const Divider(indent: 28, endIndent: 28),
+            Builder(builder: (_) {
+              final l = _look(t);
+              return ListTile(
+                selected: t == _tab,
+                leading: _count(l.count, Icon(t == _tab ? l.selected : l.icon), color: l.color),
+                title: Text(l.label),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 28),
+                onTap: () {
+                  Navigator.pop(context);
+                  _select(t);
+                },
+              );
+            }),
+          ],
+          const Divider(indent: 28, endIndent: 28),
+          ListTile(
+            leading: const Icon(Icons.apps),
+            title: const Text('Settings & account'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 28),
+            onTap: () async {
+              Navigator.pop(context);
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoreScreen()));
+              _loadMore(); // More reorders by use
+            },
+          ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
     final tabs = _tabs;
     final index = tabs.indexOf(_tab).clamp(0, tabs.length - 1);
-    Widget count(int n, Widget icon, {Color? color}) => Badge(isLabelVisible: n > 0, label: Text(n > 999 ? '999+' : '$n'), backgroundColor: color, textColor: color == null ? null : Colors.white, child: icon);
     return Scaffold(
+      key: homeScaffoldKey,
+      drawer: ListenableBuilder(listenable: Listenable.merge([_inbox, _asanaDue, _sharedUnread]), builder: (context, _) => _drawer(context)),
       body: IndexedStack(index: index, children: [for (final t in tabs) KeyedSubtree(key: ValueKey(t), child: _opened.contains(t) ? _screen(t) : const SizedBox())]),
       bottomNavigationBar: ListenableBuilder(
         listenable: Listenable.merge([_inbox, _asanaDue, _sharedUnread]),
         builder: (context, _) {
-          // Six tabs: short labels so they fit on a phone. More is the top-right button on each tab.
-          final unread = _inbox.unreadAll, shared = _sharedUnread.value;
+          final bar = _bar();
           return NavigationBar(
             height: 64,
-            selectedIndex: index,
-            onDestinationSelected: (i) => _select(tabs[i]),
+            selectedIndex: bar.indexOf(_tab).clamp(0, bar.length - 1),
+            onDestinationSelected: (i) => _select(bar[i]),
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             destinations: [
-              for (final t in tabs)
-                switch (t) {
-                  'mail' => NavigationDestination(icon: count(unread, const Icon(Icons.mail_outline)), selectedIcon: count(unread, const Icon(Icons.mail)), label: 'Mail'),
-                  'nanda' || 'wozig' => NavigationDestination(
-                      icon: count(shared[t] ?? 0, Icon(t == 'nanda' ? Icons.move_to_inbox_outlined : Icons.inbox_outlined), color: Colors.blue.shade600),
-                      selectedIcon: count(shared[t] ?? 0, Icon(t == 'nanda' ? Icons.move_to_inbox : Icons.inbox), color: Colors.blue.shade600),
-                      label: sharedGroups.firstWhere((g) => g.id == t).nav),
-                  'calendar' => const NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Calendar'),
-                  'asana' => NavigationDestination(icon: count(_asanaDue.value, const Icon(Icons.task_alt_outlined)), selectedIcon: count(_asanaDue.value, const Icon(Icons.task_alt)), label: 'Asana'),
-                  _ => const NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Dashboard'),
-                },
+              for (final t in bar)
+                () {
+                  final l = _look(t);
+                  return NavigationDestination(icon: _count(l.count, Icon(l.icon), color: l.color), selectedIcon: _count(l.count, Icon(l.selected), color: l.color), label: l.label);
+                }(),
             ],
           );
         },

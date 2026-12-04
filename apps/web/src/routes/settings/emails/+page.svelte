@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import SharedLayoutEditor from '$lib/components/SharedLayoutEditor.svelte';
   import type { SubmitFunction } from '@sveltejs/kit';
   import type { ActionData, PageData } from './$types';
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -69,6 +70,7 @@
 </nav><div class="provider-panel">
 {#if selectedProvider === 'zoho'}
 <section class="conn" id="zoho"><div class="outer"><div class="provider"><span class="zoho">Z</span><div><h2>Zoho Mail</h2><p>{zohoAccounts.length?`${zohoAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={zohoAccounts.length>0} title={zohoAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? zohoAccounts.filter((a) => a.id === selectedAccount) : zohoAccounts)}
+{#if zohoAccounts.length}<SharedLayoutEditor layout={data.sharedLayout} />{/if}
 <details class="setup" open={!data.configured}><summary>Zoho API Console app credentials &amp; setup</summary><ol>
   <li><a href="https://api-console.zoho.com/" target="_blank" rel="noreferrer">Open Zoho API Console ↗</a> and sign in with the personal Zoho account you will connect.</li>
   <li>Select <strong>Add Client</strong>, then <strong>Server-based Applications</strong>.</li>
