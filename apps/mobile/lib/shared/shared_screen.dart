@@ -776,37 +776,79 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 
   /// Title tap: All of this side, each of its mailboxes, then mailboxes in neither side.
+  /// Mailbox picker, like the web list: "All", then mailboxes with unread mail, a READ divider and the read ones (when
+  /// the saved layout puts read below), alternating shades. Rows share the sheet's height, 40–52 px each, and scroll
+  /// past that.
   Future<void> _picker() async {
     final cs = Theme.of(context).colorScheme;
-    Widget tile(BuildContext c, SharedBox? b) {
-      final n = b?.unread ?? _mine.fold<int>(0, (s, x) => s + x.unread);
-      return ListTile(
-        dense: true,
-        selected: _box?.address == b?.address,
-        leading: Icon(b == null ? Icons.all_inbox_outlined : Icons.inbox_outlined),
-        title: Text(b?.name ?? 'All ${widget.group.name}', style: TextStyle(fontWeight: n > 0 ? FontWeight.w800 : FontWeight.w500)),
-        subtitle: b == null ? null : Text(b.address, style: const TextStyle(fontSize: 12)),
-        trailing: n > 0 ? Badge(label: Text('$n'), backgroundColor: cs.primary) : null,
-        onTap: () {
-          Navigator.pop(c);
-          _pick(b);
-        },
+    Widget row(BuildContext c, SharedBox? b, double h, {bool alt = false}) {
+      final n = b?.unread ?? _mine.fold<int>(0, (s, x) => s + x.unread), on = _box?.address == b?.address;
+      return Material(
+        color: on ? cs.primaryContainer.withValues(alpha: 0.7) : alt ? cs.surfaceContainerHighest.withValues(alpha: 0.45) : Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Navigator.pop(c);
+            _pick(b);
+          },
+          child: SizedBox(
+            height: h,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Row(children: [
+                Icon(b == null ? Icons.all_inbox_outlined : Icons.inbox_outlined, size: 20, color: on ? cs.primary : n > 0 ? cs.onSurface : cs.onSurfaceVariant),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    b?.name ?? 'All ${widget.group.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: n > 0 || b == null ? 15 : 14.5,
+                      fontWeight: b == null ? FontWeight.w800 : n > 0 ? FontWeight.w700 : FontWeight.w500,
+                      color: on ? cs.primary : n > 0 || b == null ? cs.onSurface : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (n > 0) Badge(label: Text('$n'), backgroundColor: cs.primary),
+              ]),
+            ),
+          ),
+        ),
       );
     }
 
+    Widget divider(String label) => Padding(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 4),
+          child: Row(children: [
+            Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: cs.onSurfaceVariant)),
+            const SizedBox(width: 8),
+            Expanded(child: Divider(height: 1, color: cs.outlineVariant)),
+          ]),
+        );
+
+    final unread = _readBelow ? _mine.where((b) => b.unread > 0).toList() : _mine;
+    final read = _readBelow ? _mine.where((b) => b.unread == 0).toList() : <SharedBox>[];
+    final count = 1 + _mine.length + _other.length;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (c) => ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.75),
-        child: ListView(shrinkWrap: true, children: [
-          tile(c, null),
-          for (final b in _mine) tile(c, b),
-          if (_mine.isEmpty) const ListTile(dense: true, title: Text('No mailboxes for this side yet.')),
-          if (_other.isNotEmpty) ...[const SectionLabel('Other'), for (final b in _other) tile(c, b)],
-        ]),
-      ),
+      builder: (c) {
+        final maxH = MediaQuery.of(c).size.height * 0.75;
+        // Room left after dividers / labels; each row gets its share, kept between 40 and 52.
+        final h = ((maxH - 90) / count).clamp(40.0, 52.0);
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 12), children: [
+            row(c, null, h),
+            for (var i = 0; i < unread.length; i++) row(c, unread[i], h, alt: i.isOdd),
+            if (read.isNotEmpty && unread.isNotEmpty) divider('READ'),
+            for (var i = 0; i < read.length; i++) row(c, read[i], h, alt: i.isOdd),
+            if (_mine.isEmpty) const ListTile(dense: true, title: Text('No mailboxes for this side yet.')),
+            if (_other.isNotEmpty) ...[divider('OTHER'), for (var i = 0; i < _other.length; i++) row(c, _other[i], h, alt: i.isOdd)],
+          ]),
+        );
+      },
     );
   }
 
