@@ -6,7 +6,7 @@ import { beginOAuth as beginZoho } from '$lib/server/zoho';
 import { clearCalendarData } from '$lib/server/calendar-sync';
 
 // My accounts: a family member links their own Gmail / Zoho (mail + calendar). Those accounts are private to them.
-// Uses the owner's OAuth apps (Settings → Emails & Calendar); only reachable for members allowed to link accounts.
+// Uses the owner's OAuth apps (Settings → Mail & People); only reachable for members allowed to link accounts.
 export const load: PageServerLoad = async ({ locals, url }) => {
   if (!locals.user || locals.user.owner) throw redirect(303, '/settings/emails');
   const s = await readState(), me = locals.user.id;

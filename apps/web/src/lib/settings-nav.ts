@@ -2,7 +2,7 @@
 // This is the starting order; both menus then show the most-opened pages first (byUsage, per browser).
 export const SETTINGS_PAGES = [
   { href: '/settings/rules', label: 'Rules', icon: '☰' },
-  { href: '/settings/emails', label: 'Emails & Calendar', icon: '✉' },
+  { href: '/settings/emails', label: 'Mail & People', icon: '✉' },
   { href: '/settings/views', label: 'Views', icon: '▦' },
   { href: '/settings', label: 'General', icon: '⚙' },
   { href: '/settings/family', label: 'Family', icon: '👪' },

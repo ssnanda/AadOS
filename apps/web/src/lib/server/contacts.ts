@@ -133,7 +133,7 @@ export const usPhoneDisplay = (raw: string) => {
 
 /** Create one Google Contact for a Messages sender group, or add missing addresses to its single existing contact. */
 export async function upsertSenderGroupContact(state: AadOSState, account: MailAccount, group: { name: string; addresses: string[] }) {
-  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Emails & Calendar to allow Google Contact creation.`);
+  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Mail & People to allow Google Contact creation.`);
   const addresses = [...new Map(group.addresses.map((value) => [addressKey(value), value.trim()])).entries()].filter(([key]) => key);
   if (!addresses.length) throw new Error('This sender group has no usable addresses.');
   const contacts = await googleContacts(state, account);
@@ -166,7 +166,7 @@ async function googleJson(response: Response) {
 }
 
 const writable = async (state: AadOSState, account: MailAccount) => {
-  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Emails & Calendar to allow contact cleanup.`);
+  if (!account.contactsWrite) throw new Error(`${account.email} needs to be reconnected in Settings → Mail & People to allow contact cleanup.`);
   return gmailAccessToken(state, account);
 };
 

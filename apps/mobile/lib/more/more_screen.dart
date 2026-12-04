@@ -36,7 +36,7 @@ final _entries = <_Entry>[
   _Entry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
   _Entry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
   _Entry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
-  _Entry('emails', Icons.mail_outline, 'Emails & Calendar', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
+  _Entry('emails', Icons.mail_outline, 'Mail & People', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
   _Entry('views', Icons.view_agenda_outlined, 'Email views', '', (_) => const ViewsSettingsScreen(), owner: true),
   _Entry('general', Icons.tune, 'General', 'Time zone, password, sessions', (_) => const GeneralSettingsScreen(), owner: true),
   _Entry('family', Icons.family_restroom, 'Family', '', (_) => const FamilySettingsScreen(), owner: true),
@@ -56,7 +56,7 @@ class _MoreScreenState extends State<MoreScreen> {
   static const _key = 'more.usage.v1', _recentKey = 'more.recent.v1';
   Map<String, int> _uses = {};
   List<String> _recent = []; // ids, most recently opened first
-  String _mailWarning = ''; // accounts that need reconnecting (shown on Emails & Calendar)
+  String _mailWarning = ''; // accounts that need reconnecting (shown on Mail & People)
 
   @override
   void initState() {

@@ -6,7 +6,7 @@ import '../core/theme.dart';
 import '../core/ui.dart';
 import 'settings_api.dart';
 
-/// Settings → Emails & Calendar, native: connected Gmail/Zoho accounts (reconnect, change access, what syncs, calendars),
+/// Settings → Mail & People, native: connected Gmail/Zoho accounts (reconnect, change access, what syncs, calendars),
 /// connecting another account and the provider app credentials. Same actions as the web page (`/settings/emails`).
 class EmailSettingsScreen extends StatefulWidget {
   const EmailSettingsScreen({super.key});
@@ -22,7 +22,7 @@ class _EmailSettingsState extends SettingsPageState<EmailSettingsScreen> {
   Future<void> _sync(String id, String kind, bool on) => run('setSync', fields: {'id': id, 'kind': kind, 'on': on.toString()});
 
   @override
-  Widget build(BuildContext context) => scaffold('Emails & Calendar', (d) {
+  Widget build(BuildContext context) => scaffold('Mail & People', (d) {
     final accounts = maps(d['accounts']);
     final calendars = maps(d['calendars']);
     return [

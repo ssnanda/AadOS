@@ -43,7 +43,7 @@ export const load: PageServerLoad = async () => {
   // Native Gmail filters, live from Gmail (one call per account that granted filter access).
   const gmail = [];
   for (const a of accounts.filter((x) => x.provider === 'gmail')) {
-    if (!a.canFilter) { gmail.push({ account: a, filters: [], labels: [], error: 'Filter access not granted (Settings → Emails & Calendar → reconnect with “Allow changes”).' }); continue; }
+    if (!a.canFilter) { gmail.push({ account: a, filters: [], labels: [], error: 'Filter access not granted (Settings → Mail & People → reconnect with “Allow changes”).' }); continue; }
     try { const r = await gmailRules(a.id); gmail.push({ account: a, filters: r.filters, labels: r.labels, error: '' }); }
     catch (cause) { gmail.push({ account: a, filters: [], labels: [], error: cause instanceof Error ? cause.message : 'Could not load Gmail filters.' }); }
   }
