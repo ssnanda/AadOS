@@ -55,7 +55,7 @@ export const POST = async ({ request, locals }) => {
         const c = b.cursor && typeof b.cursor === 'object' && Number.isFinite(Number(b.cursor.at)) ? { at: Number(b.cursor.at), id: s(b.cursor.id, 100) } : null;
         // Unread is always complete (its tabs and tiles count it); All mail pages through the history.
         const counts = unreadOnly ? null : await store.tally(db, boxes, members);
-        // Invoice mailbox: emails (read and unread) carrying neither Paid nor Unpaid, for its "No Paid/Unpaid" tab.
+        // Invoice mailbox: emails (read and unread) carrying no invoice-status tag, for its "No Status" tab.
         const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(t.name.trim().toLowerCase())).map((t) => t.id);
         const payBox = boxes.length === 1 && isPaymentBox(boxes[0].name), unlabeled = payBox && b.unlabeled === true;
         const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;

@@ -37,8 +37,15 @@ const sharedGroups = [
 
 String _norm(String v) => v.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
 
-/// Invoice mailboxes: emails get a Paid or Unpaid tag (quick button, and a tab for emails with neither).
+/// Invoice mailboxes: every email gets exactly one invoice-status tag.
 bool _isPaymentBox(String boxName) => const {'invoice', 'z-invoice'}.contains(_norm(boxName));
+
+const _invoiceStatuses = <String, ({String label, String hex})>{
+  'unpaid': (label: 'UNPAID', hex: '#d83a3a'),
+  'paid': (label: 'PAID', hex: '#2a9d5c'),
+  'autopay': (label: 'AUTOPAY', hex: '#2f7cf6'),
+  'not an invoice': (label: 'NOT AN INVOICE', hex: '#6b7280'),
+};
 
 /// Group id of a mailbox by its name, or '' when it belongs to neither.
 String sharedGroupOf(String boxName) {
@@ -218,12 +225,12 @@ class SharedListScreenState extends State<SharedListScreen> {
   Map<String, dynamic> get _scope => _box == null ? {'group': widget.group.id} : {'accountId': _box!.accountId, 'address': _box!.address};
 
   // Tabs: unread ones filter `_unread` (every unread email in scope) on the phone; 'all' pages through the stored copy.
-  static const _tabs = [('nolabel', 'No Paid/Unpaid'), ('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
+  static const _tabs = [('nolabel', 'No Status'), ('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
   String _tab = 'unread';
-  /// All and No Paid/Unpaid page through the stored copy (read and unread).
+  /// All and No Status page through the stored copy (read and unread).
   bool get _all => _tab == 'all' || _tab == 'nolabel';
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
-  /// Invoice mailbox: emails with neither Paid nor Unpaid (server count over the whole history).
+  /// Invoice mailbox: emails with no invoice-status tag (server count over the whole history).
   int? _unlabeled;
   Timer? _unlabeledTimer;
   int _dayStart = DateTime.now().copyWith(hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0).millisecondsSinceEpoch;
@@ -454,11 +461,12 @@ class SharedListScreenState extends State<SharedListScreen> {
     ]..sort((a, b) => a.key.compareTo(b.key));
   }
 
-  /// Adds the tag [name] to all of [list] (or removes it when all have it). A mailbox without that tag gets it first,
-  /// with the same name and colour.
+  /// Adds the tag [name] to all of [list] (or removes it when all have it). Invoice statuses are mutually exclusive
+  /// and cannot be unticked without choosing a replacement status.
   Future<String?> tagMany(List<SharedMsg> list, String name, {String? hex}) async {
     final key = name.trim().toLowerCase();
-    final add = !list.every((m) => _hasTag(m, key));
+    final invoiceStatus = _invoiceStatuses.containsKey(key);
+    final add = invoiceStatus || !list.every((m) => _hasTag(m, key));
     final todo = list.where((m) => _hasTag(m, key) != add).toList();
     if (add) {
       const palette = ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'];
@@ -473,10 +481,17 @@ class SharedListScreenState extends State<SharedListScreen> {
         }
       }
     }
-    return _each(todo, (m) => _setTag(m, metaOf(m).named(key)!, add));
+    final error = await _each(todo, (m) => _setTag(m, metaOf(m).named(key)!, add));
+    if (error != null || !invoiceStatus || !add) return error;
+    for (final other in _invoiceStatuses.keys.where((x) => x != key)) {
+      final remove = list.where((m) => _isPaymentBox(m.box) && _hasTag(m, other)).toList();
+      final removeError = await _each(remove, (m) => _setTag(m, metaOf(m).named(other)!, false));
+      if (removeError != null) return removeError;
+    }
+    return null;
   }
 
-  /// The No Paid/Unpaid count after tags changed (once per burst of changes).
+  /// The No Status count after tags changed (once per burst of changes).
   void _refreshUnlabeled() {
     if (_unlabeled == null) return;
     _unlabeledTimer?.cancel();
@@ -836,10 +851,12 @@ class SharedListScreenState extends State<SharedListScreen> {
     );
   }
 
-  /// Tag tiles (one per name, 0 included), then members, others and Unassigned. Unread tabs count the tab's unread
+  /// Invoice status first, property/community tags second, then members, others and Unassigned. Unread tabs count the tab's unread
   /// emails; All counts everything stored (server tally).
   Widget _tiles(ColorScheme cs) {
     final tags = _tagsFor(_meta.keys);
+    final statuses = tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
+    final secondary = tags.where((t) => !_invoiceStatuses.containsKey(t.key)).toList();
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;
     final ids = _memberIds;
@@ -865,8 +882,11 @@ class SharedListScreenState extends State<SharedListScreen> {
     }
     final ready = !_all || _tally != null;
     Widget row(List<Widget> children) => SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 0, 6, 6), child: Row(children: children));
+    Widget heading(String text) => Padding(padding: const EdgeInsets.fromLTRB(12, 1, 12, 4), child: Text(text, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.blueGrey)));
+    final secondaryLabel = _box == null ? 'Tags' : _norm(_box!.name) == 'z-invoice' ? 'Communities' : _norm(_box!.name) == 'invoice' ? 'Properties' : 'Tags';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (tags.isNotEmpty) row([for (final t in tags) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))]),
+      if (statuses.isNotEmpty) ...[heading('INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
+      if (secondary.isNotEmpty) ...[heading(secondaryLabel.toUpperCase()), row([for (final t in secondary) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
       if (ready)
         row([
           for (final w in _members)
@@ -1120,16 +1140,10 @@ class _SharedReaderState extends State<_SharedReader> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _toggleInvoicePayment(SharedMsg m) async {
-    final markPaid = !_hasTag(m, 'paid');
-    final add = markPaid ? 'Paid' : 'Unpaid';
-    final remove = markPaid ? 'unpaid' : 'paid';
-    final old = widget.list.metaOf(m).named(remove);
-    String? error;
-    if (!_hasTag(m, add.toLowerCase())) {
-      error = await widget.list.tagMany([m], add, hex: markPaid ? '#2a9d5c' : '#d83a3a');
-    }
-    if (error == null && old != null && m.tags.contains(old.id)) error = await widget.list._setTag(m, old, false);
+  Future<void> _setInvoiceStatus(SharedMsg m, String key) async {
+    final status = _invoiceStatuses[key];
+    if (status == null) return;
+    final error = await widget.list.tagMany([m], status.label, hex: status.hex);
     if (!mounted) return;
     setState(() {});
     if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
@@ -1225,25 +1239,21 @@ class _SharedReaderState extends State<_SharedReader> {
             ]),
           ),
           const Divider(height: 1),
-          // Invoice mailboxes: the main action, between the header and the body.
+          // Invoice mailboxes: exactly one status, between the header and the body.
           if (_isPaymentBox(m.box))
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: SizedBox(
-                width: double.infinity,
-                child: _hasTag(m, 'paid')
-                    ? FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD83A3A)),
-                        icon: const Icon(Icons.money_off),
-                        label: const Text('Mark unpaid'),
-                        onPressed: () => _toggleInvoicePayment(m),
-                      )
-                    : FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF21833F)),
-                        icon: const Icon(Icons.check_circle_outline),
-                        label: const Text('Mark paid'),
-                        onPressed: () => _toggleInvoicePayment(m),
-                      ),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final e in _invoiceStatuses.entries)
+                    ChoiceChip(
+                      label: Text(e.value.label),
+                      selected: _hasTag(m, e.key),
+                      onSelected: (_) => _setInvoiceStatus(m, e.key),
+                    ),
+                ],
               ),
             ),
           if (event != null)

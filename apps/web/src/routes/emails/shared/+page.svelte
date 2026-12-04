@@ -6,7 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupOf, isPaymentBox } from '$lib/shared-groups';
+  import { SHARED_GROUPS, groupOf, isPaymentBox, PAYMENT_TAGS } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -75,11 +75,11 @@
 
   // Tabs: unread by age, non-overlapping, same windows as Emails (from the AadOS day start).
   type Tab = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
-  // All mail and No Paid/Unpaid page through the stored history (read and unread); the other tabs are the unread list.
+  // All mail and No Status page through the stored history (read and unread); the other tabs are the unread list.
   const history = (t: Tab) => t === 'all' || t === 'nolabel';
-  let unlabeled = $state<number | null>(null); // invoice mailbox: emails with neither Paid nor Unpaid
+  let unlabeled = $state<number | null>(null); // invoice mailbox: emails with no invoice-status tag
   const DAY = 86_400_000;
-  const TABS: [Tab, string, string][] = [['nolabel', 'No Paid/Unpaid', 'Read and unread emails with neither the Paid nor the Unpaid tag'], ['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
+  const TABS: [Tab, string, string][] = [['nolabel', 'No Status', 'Read and unread emails with no invoice status'], ['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
   let tab = $state<Tab>('unread'), dayStart = $state(new Date().setHours(0, 0, 0, 0));
   let unreadList = $state<Msg[]>([]), unreadKnown: Record<string, boolean> = {};
   const inAge = (m: Msg, t: Tab = tab) => { const d = dayStart; return t === 'today' ? m.at >= d : t === 'week' ? m.at >= d - 7 * DAY && m.at < d : t === 'month' ? m.at >= d - 30 * DAY && m.at < d - 7 * DAY : t === 'older' ? m.at >= d - 60 * DAY && m.at < d - 30 * DAY : true; };
@@ -131,6 +131,9 @@
   const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
   const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
+  const visibleStatusTags = $derived(tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  const visibleOtherTags = $derived(tagTiles.filter((t) => !PAYMENT_TAGS.includes(t.key)));
+  const secondaryTagLabel = $derived(sel && norm(sel.name) === 'z-invoice' ? 'Communities' : sel && norm(sel.name) === 'invoice' ? 'Properties' : 'Tags');
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
   const hue = (id: string) => HUES[[...id].reduce((n, c) => n + c.charCodeAt(0), 0) % HUES.length];
@@ -146,7 +149,7 @@
   let picked = $state<string[]>([]), busy = $state(false);
   const pickedMsgs = $derived.by(() => { const all = new Map(msgs.map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
   const allShown = $derived(visibleMsgs.length > 0 && visibleMsgs.every((m) => picked.includes(m.id)));
-  // Counts over the whole history (All mail tiles, No Paid/Unpaid tab) after tags or assignees changed.
+  // Counts over the whole history (All mail tiles, No Status tab) after tags or assignees changed.
   function refreshTally() {
     if (!history(tab) && unlabeled === null) return;
     void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tallyOnly: true }).then((r) => { if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; }, () => undefined);
@@ -188,14 +191,20 @@
   }
   const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
   const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
-  // Ticks the tag on every email, or unticks it when all of them have it. Each mailbox has its own copy of the tag.
-  function applyTag(list: Msg[], key: string, force = false) {
-    const can = list.filter((m) => tagIn(m, key)), add = force || tagged(can, key) < can.length, skipped = list.length - can.length;
-    return each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
+  // Ticks a normal tag. Invoice-status tags are radio-like: adding one removes every other status.
+  async function applyTag(list: Msg[], key: string, force = false) {
+    const can = list.filter((m) => tagIn(m, key)), add = PAYMENT_TAGS.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
+    await each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
       const before = m.tags, id = tagIn(m, key);
       m.tags = add ? [...m.tags, id] : m.tags.filter((x) => x !== id);
       try { await api('tag', { ...call(m), tagIds: [id], add }); } catch (e) { m.tags = before; throw e; }
     }, skipped ? `${skipped} skipped: their mailbox doesn't have this tag (add it as a new tag to create it there).` : '');
+    if (add && PAYMENT_TAGS.includes(key)) {
+      for (const otherKey of PAYMENT_TAGS.filter((x) => x !== key)) {
+        const remove = list.filter((m) => { const id = tagIn(m, otherKey); return id && m.tags.includes(id); });
+        if (remove.length) await each(remove, async (m) => { const id = tagIn(m, otherKey); await api('tag', { ...call(m), tagIds: [id], add: false }); m.tags = m.tags.filter((x) => x !== id); });
+      }
+    }
   }
   /** Create the tag in each target mailbox that lacks it, then put it on the emails. */
   async function createTag(typed: string) {
@@ -212,20 +221,17 @@
       await applyTag(list, key, true);
     } catch (e) { notice = (e as Error).message; }
   }
-  async function setInvoicePayment(m: Msg) {
+  async function setInvoiceStatus(m: Msg, key: string) {
     if (busy || !isPaymentBox(m.box)) return;
     busy = true;
-    const paid = tagKeys(m).has('paid');
-    const add = paid ? { key: 'unpaid', name: 'Unpaid', color: '#d83a3a' } : { key: 'paid', name: 'Paid', color: '#2a9d5c' };
-    const remove = paid ? 'paid' : 'unpaid';
+    const specs: Record<string, { name: string; color: string }> = { unpaid: { name: 'UNPAID', color: '#d83a3a' }, paid: { name: 'PAID', color: '#2a9d5c' }, autopay: { name: 'AUTOPAY', color: '#2f7cf6' }, 'not an invoice': { name: 'NOT AN INVOICE', color: '#6b7280' } };
     try {
       const x = meta[bk(m)];
       if (!x) throw new Error('Tags could not be loaded.');
-      if (!x.tags.some((t) => norm(t.name) === add.key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: add.name, color: add.color })).tag];
-      const addId = tagIn(m, add.key);
-      if (!m.tags.includes(addId)) { await api('tag', { ...call(m), tagIds: [addId], add: true }); m.tags = [...m.tags, addId]; }
-      const removeId = tagIn(m, remove);
-      if (removeId && m.tags.includes(removeId)) { await api('tag', { ...call(m), tagIds: [removeId], add: false }); m.tags = m.tags.filter((id) => id !== removeId); }
+      const spec = specs[key];
+      if (!spec) throw new Error('Unknown invoice status.');
+      if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: spec.name, color: spec.color })).tag];
+      await applyTag([m], key, true);
     } catch (e) { notice = (e as Error).message; }
     finally { busy = false; refreshTally(); }
   }
@@ -431,7 +437,8 @@
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
       <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t} title={hint} onclick={() => setTab(t)}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : tabCounts[t]}</i>{/if}</button>{/each}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded}<div class="tiles">
-        {#if scopeTags.length}<div class="trow">{#each tagTiles as t (t.key)}{@const n = tally.tag[t.key] || 0}<button class="tile tagt" class:on={fTag === t.key} class:zero={!n} style={`--h:${t.color}`} onclick={() => setFilter(fWho, fTag === t.key ? '' : t.key)}><span class="tl">{t.name}</span><b>{n}</b></button>{/each}{#if !sel && (allTags || tagTiles.length < scopeTags.length)}<button class="link" onclick={() => (allTags = !allTags)}>{allTags ? 'Only tags in use' : `All ${scopeTags.length} tags`}</button>{/if}</div>{/if}
+        {#if visibleStatusTags.length}<small class="grp">Invoice Status</small><div class="trow">{#each visibleStatusTags as t (t.key)}{@const n = tally.tag[t.key] || 0}<button class="tile tagt" class:on={fTag === t.key} class:zero={!n} style={`--h:${t.color}`} onclick={() => setFilter(fWho, fTag === t.key ? '' : t.key)}><span class="tl">{t.name.toUpperCase()}</span><b>{n}</b></button>{/each}</div>{/if}
+        {#if visibleOtherTags.length}<small class="grp">{secondaryTagLabel}</small><div class="trow">{#each visibleOtherTags as t (t.key)}{@const n = tally.tag[t.key] || 0}<button class="tile tagt" class:on={fTag === t.key} class:zero={!n} style={`--h:${t.color}`} onclick={() => setFilter(fWho, fTag === t.key ? '' : t.key)}><span class="tl">{t.name}</span><b>{n}</b></button>{/each}{#if !sel && (allTags || tagTiles.length < scopeTags.length)}<button class="link" onclick={() => (allTags = !allTags)}>{allTags ? 'Only tags in use' : `All ${scopeTags.length} tags`}</button>{/if}</div>{/if}
         <div class="trow">{#each members as w (w.email)}{@const id = w.id || w.email}{@const n = tally.who[id] || 0}<button class="tile" class:on={fWho === id} class:zero={!n} style={`--h:${hue(id)}`} title={w.email} onclick={() => setFilter(fWho === id ? '' : id, fTag)}><span class="av">{initials(w.name)}</span><span class="tl">{w.name}</span><b>{n}</b></button>{/each}{#if !members.length || tally.rest}<button class="tile" class:on={fWho === '?'} class:zero={!tally.rest} style={`--h:${hue('?')}`} onclick={() => setFilter(fWho === '?' ? '' : '?', fTag)}><span class="av">A</span><span class="tl">{members.length ? 'Others' : 'Assigned'}</span><b>{tally.rest}</b></button>{/if}<span class="sp"></span><button class="tile" class:on={fWho === 'none'} style="--h:#8a95a8" onclick={() => setFilter(fWho === 'none' ? '' : 'none', fTag)}><span class="av">–</span><span class="tl">Unassigned</span><b>{tally.none}</b></button></div>
         {#if fWho || fTag}<button class="link tnote" onclick={() => setFilter('', '')}>Clear filter</button>{/if}
       </div>{/if}
@@ -449,12 +456,12 @@
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
         <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
           <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has Paid or Unpaid.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
       {#if next}<button class="more" onclick={() => { paged = true; loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
-        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div>{#if isPaymentBox(o.box)}<button class="payment" disabled={busy} onclick={() => setInvoicePayment(o)}>✓ {tagKeys(o).has('paid') ? 'Mark unpaid' : 'Mark paid'}</button>{/if}<button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
+        <div class="acts"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>Delete &amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>Unread &amp; close</button></div>{#if isPaymentBox(o.box)}<div class="pair status">{#each [['unpaid', 'UNPAID'], ['paid', 'PAID'], ['autopay', 'AUTOPAY'], ['not an invoice', 'NOT AN INVOICE']] as [key, label]}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}<button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button><button onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}
         <span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span>
         <span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span>
         <nav><button disabled={openIndex <= 0} onclick={() => move(-1)}>↑</button><button disabled={openIndex < 0 || openIndex >= visibleMsgs.length - 1} onclick={() => move(1)}>↓</button></nav></div></header>
@@ -488,7 +495,7 @@
   .r1{display:flex;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{margin-left:auto;flex:none}.r1 .meta{margin:0 0 0 auto;flex-wrap:nowrap;overflow:hidden}.r1 .meta + time{margin-left:8px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
-  .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.payment{background:#21833f;border-color:#21833f;color:#fff}.payment:hover{background:#196b33}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
+  .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px}.alt{max-width:0;opacity:0;overflow:hidden;white-space:nowrap;padding-left:0;padding-right:0;border-width:1px 0;pointer-events:none;transition:.15s}.pair:hover>button:first-child,.pair:focus-within>button:first-child{border-radius:7px 0 0 7px}.pair:hover .alt,.pair:focus-within .alt{max-width:120px;opacity:1;padding:5px 10px;border-width:1px;border-left:0;border-radius:0 7px 7px 0;pointer-events:auto}.acts nav{display:flex;gap:4px}.acts button.on{background:#eef1ff;color:#3157de}.find{padding:7px 12px;border-bottom:1px solid #eef0f5}.find input{width:100%;box-sizing:border-box}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}
