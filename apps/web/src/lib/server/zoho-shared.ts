@@ -1,7 +1,9 @@
 // Zoho Shared Mailboxes (e.g. hoa@, leads@), ported from the Toolbox. Read live, never stored.
 // - Discovery: there is no list endpoint. Candidates are the account's group send-as identities (/api/accounts →
-//   sendMailDetails with mode "group", grouped by display name since one box has several aliases); each is probed with
-//   GET /api/v2/sharedmailbox/{address}/counts and only HTTP 200 ones are real boxes the user can read.
+//   sendMailDetails with mode "group", grouped by display name since one box has several aliases), the organization's
+//   groups (a box this login can read but not send as — e.g. shop@ — is only there) and addresses the owner added in
+//   Settings (AadOSState.sharedExtra). Each is probed with GET /api/v2/sharedmailbox/{address}/counts; only HTTP 200
+//   ones are real boxes the user can read. Full discovery every 30 minutes; in between `fresh` re-probes the known boxes.
 // - Messages: /api/v2/sharedmailbox/{address}/messages/{all|unread}; fields are nested, so they are looked up by key.
 // - Body: V2 "Get a message" returns the shared message directly. Fallback for older Zoho responses: request explicit
 //   content fields, then try the member's own delivered copy (v1 search by subject + nearest time).
@@ -31,29 +33,53 @@ const bool = (v: unknown) => v === true || v === 1 || v === 'true' || v === '1';
 declare global { var __aadosSharedBoxes: Map<string, { at: number; boxes: SharedBox[] }> | undefined; var __aadosSharedMsgs: Map<string, SharedMessage> | undefined; }
 const msgCache = () => (globalThis.__aadosSharedMsgs ??= new Map());
 
-/** Shared mailboxes this Zoho account can read (cached 10 minutes; `fresh` re-probes for live unread counts). */
+/** Shared mailboxes this Zoho account can read (cached 10 minutes; `fresh` re-probes the known boxes for live unread
+ *  counts; every 30 minutes, or when the owner's added addresses change, every candidate is probed again). */
+declare global { var __aadosSharedFound: Map<string, { at: number; extra: string; boxes: { address: string; name: string }[] }> | undefined; }
 export async function sharedBoxes(state: AadOSState, account: MailAccount, fresh = false): Promise<SharedBox[]> {
   const cache = (globalThis.__aadosSharedBoxes ??= new Map());
   const hit = cache.get(account.id);
   if (!fresh && hit && Date.now() - hit.at < 600_000) return hit.boxes;
-  const accounts = await zohoRequest(state, account, 'GET', '/accounts');
-  const me = (Array.isArray(accounts.data) ? accounts.data : []).find((a: Raw) => String(a.accountId) === account.remoteId) || accounts.data?.[0] || {};
-  const byName = new Map<string, string[]>();
-  for (const e of Array.isArray(me.sendMailDetails) ? me.sendMailDetails : []) {
-    if (e?.mode !== 'group' || !e.fromAddress) continue;
-    const name = String(e.displayName || e.fromAddress), address = String(e.fromAddress).toLowerCase();
-    const list = byName.get(name) || []; if (!list.includes(address)) list.push(address); byName.set(name, list);
-  }
-  const boxes: SharedBox[] = [];
-  await Promise.all([...byName].map(async ([name, addresses]) => {
-    for (const address of addresses) {
-      try {
-        const c = (await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/counts`)).data || {};
-        boxes.push({ address, name, total: Number(c.total || 0), unread: Number(c.unread || 0) });
-        return; // first alias that answers is the box
-      } catch { /* not a shared mailbox (or no access): try the next alias */ }
+  const extra = (state.sharedExtra ?? []).map((x) => x.toLowerCase()).sort().join(',');
+  const found = (globalThis.__aadosSharedFound ??= new Map()), known = found.get(account.id);
+  const probe = async (address: string, name: string): Promise<SharedBox | null> => {
+    try {
+      const c = (await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/counts`)).data || {};
+      return { address, name, total: Number(c.total || 0), unread: Number(c.unread || 0) };
+    } catch { return null; } // not a shared mailbox (or no access)
+  };
+  let boxes: SharedBox[];
+  if (known && known.extra === extra && Date.now() - known.at < 1_800_000) {
+    boxes = (await Promise.all(known.boxes.map((k: { address: string; name: string }) => probe(k.address, k.name)))).filter((x): x is SharedBox => !!x);
+  } else {
+    // Candidate addresses per display name (one box has several aliases: the first that answers is the box).
+    const byName = new Map<string, string[]>(), seen = new Set<string>();
+    const add = (name: string, address: string) => {
+      address = address.toLowerCase().trim();
+      if (!/^[^@\s]+@[^@\s]+$/.test(address) || seen.has(address)) return;
+      seen.add(address);
+      const list = byName.get(name) || []; list.push(address); byName.set(name, list);
+    };
+    const accounts = await zohoRequest(state, account, 'GET', '/accounts');
+    const me = (Array.isArray(accounts.data) ? accounts.data : []).find((a: Raw) => String(a.accountId) === account.remoteId) || accounts.data?.[0] || {};
+    for (const e of Array.isArray(me.sendMailDetails) ? me.sendMailDetails : []) {
+      if (e?.mode === 'group' && e.fromAddress) add(String(e.displayName || e.fromAddress), String(e.fromAddress));
     }
-  }));
+    const org = await orgGroups(state, account).catch(() => null);
+    for (const g of org?.groups ?? []) {
+      const address = String(g?.emailId ?? g?.mailGroupEmailId ?? g?.groupEmailId ?? '');
+      if (address) add(String(g?.name ?? g?.groupName ?? g?.mailGroupName ?? g?.displayName ?? address.split('@')[0]), address);
+    }
+    for (const address of state.sharedExtra ?? []) add(address.split('@')[0], address);
+    boxes = (await Promise.all([...byName].map(async ([name, addresses]) => {
+      for (const address of addresses) { const box = await probe(address, name); if (box) return box; }
+      return null;
+    }))).filter((x): x is SharedBox => !!x);
+    // Two display names for one real box (send-as vs group name): keep the first.
+    const byAddress = new Set<string>();
+    boxes = boxes.filter((x) => !byAddress.has(x.address) && byAddress.add(x.address));
+    found.set(account.id, { at: Date.now(), extra, boxes: boxes.map(({ address, name }) => ({ address, name })) });
+  }
   boxes.sort((a, b) => a.name.localeCompare(b.name));
   cache.set(account.id, { at: Date.now(), boxes });
   return boxes;

@@ -126,7 +126,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         };
     final bar = _tabs.where((t) => !t.startsWith('more:') && show(t)).toList();
     if (_tab.startsWith('more:')) bar.add(_tab);
-    for (final e in _more) {
+    // Sections (Messages, Finance…) before settings pages; each group most-opened first.
+    for (final e in [..._more.where((e) => e.section), ..._more.where((e) => !e.section)]) {
       if (bar.length >= _slots) break;
       if (!bar.contains('more:${e.id}')) bar.add('more:${e.id}');
     }
@@ -158,9 +159,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _select('mail');
   }
 
-  // Home-screen icon: all unread mail (every account and folder) + shared mailboxes. One number is all iOS allows.
+  // Home-screen icon: all unread mail (every account and folder) + shared mailboxes + Asana tasks due (overdue or today).
+  // One number is all iOS allows.
   void _badge() {
-    AppBadge.set(_inbox.unreadAll + _sharedTotal);
+    AppBadge.set(_inbox.unreadAll + _sharedTotal + _asanaDue.value);
   }
 
   /// Shared mailboxes' unread total (Zoho; slower, so every 5 minutes and on resume). Errors keep the last number.
@@ -182,6 +184,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _inbox.addListener(_badge);
     _sharedUnread.addListener(_badge);
+    _asanaDue.addListener(_badge);
     _inbox.start();
     _shake.start();
     _loadShared();
@@ -241,6 +244,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _shake.stop();
     _sharedTimer?.cancel();
     _sharedUnread.removeListener(_badge);
+    _asanaDue.removeListener(_badge);
     _sharedUnread.dispose();
     _inbox.removeListener(_badge);
     _inbox.dispose();
@@ -272,7 +276,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
       'calendar' => (icon: Icons.calendar_month_outlined, selected: Icons.calendar_month, label: 'Calendar', count: 0, color: null),
       'asana' => (icon: Icons.task_alt_outlined, selected: Icons.task_alt, label: 'Asana', count: _asanaDue.value, color: null),
-      _ when e != null => (icon: e.icon, selected: e.icon, label: e.title, count: 0, color: null),
+      _ when e != null => (icon: e.icon, selected: e.icon, label: e.barLabel, count: 0, color: null),
       _ => (icon: Icons.dashboard_outlined, selected: Icons.dashboard, label: 'Dashboard', count: 0, color: null),
     };
   }

@@ -21,6 +21,13 @@ export const actions: Actions = {
     await updateState((state) => { state.sharedLayout = layout; });
     return { saved: 'sharedLayout' };
   },
+  // A shared mailbox Zoho lists neither as send-as nor as a group: discovery probes this address too.
+  sharedAdd: async ({ request }) => {
+    const address = String((await request.formData()).get('address') || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return fail(400, { error: 'Enter the mailbox address, e.g. shop@example.com.' });
+    await updateState((state) => { state.sharedExtra = [...new Set([...(state.sharedExtra ?? []), address])]; });
+    return { saved: 'sharedAdd' };
+  },
   create: async ({ request }) => {
     const form = await request.formData();
     // Each choice is `accountId|folderId`, so one view can mix folders from several accounts.

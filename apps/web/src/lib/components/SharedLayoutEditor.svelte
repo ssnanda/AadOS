@@ -19,15 +19,19 @@
   const other = $derived(found.filter((b) => !listed.has(key(b.name))).map((b) => b.name).sort((a, b) => a.localeCompare(b)));
   const cols = $derived([...SHARED_GROUPS.map((g) => ({ id: g.id as string, title: g.nav as string, names: groups[g.id] })), { id: '', title: 'Not in a menu', names: other }]);
 
-  onMount(async () => {
+  let adding = $state(''), addNote = $state('');
+  onMount(() => load());
+  // Live from Zoho (not the synced copy), so a mailbox found or added just now shows at once.
+  async function load() {
+    loading = true;
     try {
-      const r = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'boxes', fresh: false }) }).then((x) => x.json());
+      const r = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'boxes', fresh: true }) }).then((x) => x.json());
       const seen = new Set<string>();
       found = (r.accounts ?? []).flatMap((a: { boxes?: Box[] }) => a.boxes ?? []).filter((b: Box) => !seen.has(key(b.name)) && seen.add(key(b.name)));
       error = (r.accounts ?? []).map((a: { error?: string }) => a.error).filter(Boolean).join(' · ');
     } catch { error = 'Could not load shared mailboxes.'; }
     loading = false;
-  });
+  }
 
   async function save() { await tick(); form?.requestSubmit(); }
 
@@ -77,6 +81,14 @@
       </div>
     {/each}
   </div>
+  <form class="add" method="POST" action="?/sharedAdd" use:enhance={() => async ({ result }) => {
+    if (result.type !== 'success') { addNote = result.type === 'failure' ? String(result.data?.error ?? 'Not added') : 'Not added'; return; }
+    const want = adding.split('@')[0].toLowerCase(); await load();
+    addNote = found.some((b) => b.name.toLowerCase() === want || b.name.toLowerCase().includes(want)) ? '' : 'Zoho did not accept this as a shared mailbox you can read.';
+    adding = '';
+  }}>
+    <input name="address" bind:value={adding} placeholder="Missing one? shop@example.com" aria-label="Shared mailbox address"><button disabled={!adding.trim()}>Add</button>{#if addNote}<small class="errs">{addNote}</small>{/if}
+  </form>
   <form method="POST" action="?/sharedLayout" bind:this={form} use:enhance={() => async ({ result }) => { saved = result.type === 'success' ? 'Saved' : 'Not saved'; setTimeout(() => (saved = ''), 1500); }}>
     <input type="hidden" name="layout" value={JSON.stringify({ groups, readBelow })}>
   </form>
@@ -96,4 +108,5 @@
   .acts{display:flex;gap:2px;opacity:.35}.row:hover .acts{opacity:1}
   .acts button{border:1px solid #d9dfeb;background:#fff;border-radius:5px;padding:1px 6px;font-size:11.5px;cursor:pointer}.acts button:disabled{opacity:.35;cursor:default}.acts .x{color:#b53c50}
   .empty{margin:6px 2px;color:#a3acbd;font-size:12px}
+  .add{display:flex;gap:6px;align-items:center;margin-top:10px}.add input{border:1px solid #dbe1eb;border-radius:7px;padding:6px 9px;font-size:13px;width:260px}.add button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:6px 12px;font-size:13px;cursor:pointer}.errs{color:#a5414d}
 </style>

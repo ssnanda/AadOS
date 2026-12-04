@@ -22,10 +22,15 @@ import 'web_section_screen.dart';
 
 /// One More entry. `permission` '' = everyone; `owner` = owner only (the Settings pages).
 class MoreEntry {
-  const MoreEntry(this.id, this.icon, this.title, this.subtitle, this.build, {this.permission = '', this.owner = false});
+  const MoreEntry(this.id, this.icon, this.title, this.subtitle, this.build, {this.permission = '', this.owner = false, this.short = '', this.section = false});
   final String id, title, subtitle, permission;
+  /// One-word label for the bottom bar (a two-line label overlaps its icon on iOS); '' = [title].
+  final String short;
+  /// A section (Messages, Finance…) rather than a settings page: sections fill free bottom-bar slots first.
+  final bool section;
   final IconData icon;
   final bool owner;
+  String get barLabel => short.isEmpty ? title : short;
   final Widget Function(Session) build;
   bool visibleTo(Session s) => owner ? (s.user?.owner ?? false) : (permission.isEmpty || (s.user?.can(permission) ?? true));
 }
@@ -33,17 +38,17 @@ class MoreEntry {
 /// Everything in More: sections (Calendar and Asana are bottom tabs) and the Settings pages, in one list.
 /// The order is the starting order; after that, entries move up the more often they are opened on this phone.
 final moreEntries = <MoreEntry>[
-  MoreEntry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true),
-  MoreEntry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true),
-  MoreEntry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages'),
-  MoreEntry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance'),
-  MoreEntry('emails', Icons.mail_outline, 'Mail & People', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true),
-  MoreEntry('views', Icons.view_agenda_outlined, 'Email views', '', (_) => const ViewsSettingsScreen(), owner: true),
+  MoreEntry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true, section: true),
+  MoreEntry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true, section: true),
+  MoreEntry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages', section: true),
+  MoreEntry('finance', Icons.account_balance_outlined, 'Finance', '', (s) => FinanceScreen(api: s.api), permission: 'finance', section: true),
+  MoreEntry('emails', Icons.mail_outline, 'Mail & People', 'Accounts and connections', (_) => const EmailSettingsScreen(), owner: true, short: 'Accounts'),
+  MoreEntry('views', Icons.view_agenda_outlined, 'Email views', '', (_) => const ViewsSettingsScreen(), owner: true, short: 'Views'),
   MoreEntry('general', Icons.tune, 'General', 'Time zone, password, sessions', (_) => const GeneralSettingsScreen(), owner: true),
   MoreEntry('family', Icons.family_restroom, 'Family', '', (_) => const FamilySettingsScreen(), owner: true),
-  MoreEntry('messages-settings', Icons.settings_outlined, 'Messages settings', 'BlueBubbles server', (_) => const MessagesSettingsScreen(), owner: true),
+  MoreEntry('messages-settings', Icons.settings_outlined, 'Messages settings', 'BlueBubbles server', (_) => const MessagesSettingsScreen(), owner: true, short: 'BlueBubbles'),
   MoreEntry('ai', Icons.auto_awesome_outlined, 'AI', 'AJMCP gateway, triage', (_) => const AiSettingsScreen(), owner: true),
-  MoreEntry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true),
+  MoreEntry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true, short: 'AJMCP key'),
   MoreEntry('storage', Icons.inventory_2_outlined, 'Storage', 'Documents bucket', (_) => const StorageSettingsScreen(), owner: true),
 ];
 
