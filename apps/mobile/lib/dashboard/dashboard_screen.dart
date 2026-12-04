@@ -1,5 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../asana/asana_api.dart' show AsanaTask;
+import '../calendar/calendar_api.dart' show CalEvent, CalendarApi, ymd;
 
 import '../core/format.dart';
 import '../core/scope.dart';
@@ -12,12 +17,19 @@ import '../email/models.dart';
 import '../email/widgets.dart';
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
-/// Home: Views, mail metrics, then the other sections with their counts (Asana due, Shared mailboxes unread,
-/// Messages unread, AJMCP activity). Mail tiles open Mail; section tiles open their tab or page.
+/// Home: Views (with unread, plus saved coupons / gift cards), Today (the rest of today's events and the Asana tasks due),
+/// mail metrics, then sections the bottom bar does not already show (Messages, AJMCP activity) and Benefits (collapsed).
+/// Mail tiles open Mail; section tiles open their tab or page. Asana and the SM tabs carry their counts on the bottom bar.
 /// Uses the inbox API with no account picked, so its counts cover every mailbox (the "recent" list keeps the call small).
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key, required this.mail, required this.onOpen, required this.onTab, required this.asanaDue, required this.sharedUnread});
+  const DashboardScreen({super.key, required this.mail, required this.onOpen, required this.onTab, required this.asanaDue, required this.sharedUnread, this.calendar, this.asanaTasks, this.onRefresh});
   final MailApi mail;
+  /// null without calendar permission (no events in Today).
+  final CalendarApi? calendar;
+  /// Asana tasks due today or overdue (loaded by the Asana tab at start).
+  final ValueListenable<List<AsanaTask>>? asanaTasks;
+  /// Pull to refresh: the shell refreshes the shared-mailbox and Asana counts too.
+  final VoidCallback? onRefresh;
   final void Function(InboxQuery) onOpen;
   /// Switch to a bottom tab ('asana', 'shared' …).
   final void Function(String) onTab;
@@ -35,11 +47,22 @@ class DashboardScreenState extends State<DashboardScreen> {
   String _error = '';
   bool _loading = false;
   int? _messages, _ajmcp, _ajmcpProblems; // null = not loaded / not available
+  List<CalEvent>? _events; // what is left of today; null = not loaded
+  bool _benefitsOpen = false;
+  static const _benefitsKey = 'dashboard.benefitsOpen';
 
   @override
   void initState() {
     super.initState();
+    SharedPreferences.getInstance().then((p) {
+      if (mounted) setState(() => _benefitsOpen = p.getBool(_benefitsKey) ?? false);
+    });
     reload();
+  }
+
+  void _toggleBenefits() {
+    setState(() => _benefitsOpen = !_benefitsOpen);
+    SharedPreferences.getInstance().then((p) => p.setBool(_benefitsKey, _benefitsOpen));
   }
 
   /// Fresh counts (the shell calls this whenever the tab is shown). [sync] first checks the mailboxes for new mail.
@@ -64,6 +87,16 @@ class DashboardScreenState extends State<DashboardScreen> {
   void _loadSections() {
     final s = SessionScope.read(context);
     final user = s.user;
+    final cal = widget.calendar;
+    if (cal != null) {
+      final now = DateTime.now();
+      cal.page(view: 'day', date: ymd(now)).then((p) {
+        final today = p.days.where((d) => d.date == ymd(now)).expand((d) => d.events).where((e) => e.allDay || e.end.isAfter(now)).toList()
+          ..sort((a, b) => a.allDay != b.allDay ? (a.allDay ? -1 : 1) : a.start.compareTo(b.start));
+        final seen = <String>{};
+        if (mounted) setState(() => _events = today.where((e) => seen.add('${e.title}|${e.startRaw}')).toList());
+      }).catchError((_) {});
+    }
     if (user?.can('messages') ?? true) {
       s.api.get('/messages/data', timeout: const Duration(seconds: 60)).then((r) {
         if (mounted) setState(() => _messages = ((mapOf(r)['unread'] as List?) ?? const []).length);
@@ -96,8 +129,13 @@ class DashboardScreenState extends State<DashboardScreen> {
       (Icons.print_outlined, 'Scanned Docs', _count('scans'), const InboxQuery(view: 'scans'), Colors.blueGrey),
       (Icons.account_balance_outlined, 'Rentec ACH failures', _count('rentec'), const InboxQuery(view: 'rentec'), AppColors.action),
       (Icons.payments_outlined, 'P2P to post', _count('cashapp'), const InboxQuery(view: 'cashapp'), AppColors.action),
-      (Icons.local_offer_outlined, 'Coupons', d?.savedCoupons.length ?? 0, const InboxQuery(view: 'all', saved: 'coupon'), AppColors.star),
-      (Icons.card_giftcard_outlined, 'Gift Cards', d?.savedGiftCards.length ?? 0, const InboxQuery(view: 'all', saved: 'gift-card'), AppColors.star),
+    ];
+    // Saved coupons / gift cards: a chip each in Views, with how many expire within a week.
+    final soon = ymd(DateTime.now().add(const Duration(days: 7))), today = ymd(DateTime.now());
+    int expiring(List<SavedEmailValue> l) => l.where((x) => x.expiresOn.isNotEmpty && x.expiresOn.compareTo(today) >= 0 && x.expiresOn.compareTo(soon) <= 0).length;
+    final saved = <(IconData, String, List<SavedEmailValue>, InboxQuery)>[
+      (Icons.local_offer_outlined, 'Coupons', d?.savedCoupons ?? const [], const InboxQuery(view: 'all', saved: 'coupon')),
+      (Icons.card_giftcard_outlined, 'Gift cards', d?.savedGiftCards ?? const [], const InboxQuery(view: 'all', saved: 'gift-card')),
     ];
     return Scaffold(
       appBar: AppBar(
@@ -105,21 +143,24 @@ class DashboardScreenState extends State<DashboardScreen> {
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Dashboard'),
           Text(
-            _loading ? 'Updating…' : '${_count('all')} emails${checked != null ? ' · checked ${shortTime(checked)}' : ''}',
+            _loading ? 'Updating…' : '${_count('unread')} unread${checked != null ? ' · checked ${shortTime(checked)}' : ''}',
             style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
           ),
         ]),
         actions: const [MoreButton()],
       ),
       body: RefreshIndicator(
-        onRefresh: () => reload(sync: true),
+        onRefresh: () {
+          widget.onRefresh?.call();
+          return reload(sync: true);
+        },
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             if (_loading && d == null) const LinearProgressIndicator(minHeight: 2),
-            // Views are part of the Dashboard, at the top: one expandable list, no counts.
-            if ((d?.views ?? const []).isNotEmpty)
+            // Views are part of the Dashboard, at the top: one expandable list with unread counts, then saved coupons / gift cards.
+            if ((d?.views ?? const []).isNotEmpty || saved.any((x) => x.$3.isNotEmpty))
               ExpansionTile(
                 leading: const Icon(Icons.dashboard_customize_outlined),
                 title: const Text('Views', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -131,13 +172,41 @@ class DashboardScreenState extends State<DashboardScreen> {
                     alignment: Alignment.centerLeft,
                     child: Wrap(spacing: 8, runSpacing: 8, children: [
                       for (final v in d!.views)
-                        ActionChip(avatar: Icon(viewIcon(v.parser), size: 18), label: Text(v.name), onPressed: () => widget.onOpen(InboxQuery(view: 'all', pipeline: v.id))),
+                        ActionChip(
+                          avatar: Icon(viewIcon(v.parser), size: 18),
+                          label: Text.rich(TextSpan(children: [
+                            TextSpan(text: v.name),
+                            if (v.unread > 0) TextSpan(text: '  ${v.unread}', style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.accent)),
+                          ])),
+                          onPressed: () => widget.onOpen(InboxQuery(view: 'all', pipeline: v.id)),
+                        ),
+                      for (final (icon, label, list, q) in saved)
+                        if (list.isNotEmpty)
+                          ActionChip(
+                            avatar: Icon(icon, size: 18, color: AppColors.star),
+                            label: Text.rich(TextSpan(children: [
+                              TextSpan(text: '$label  ${list.length}'),
+                              if (expiring(list) > 0) TextSpan(text: ' · ${expiring(list)} expiring', style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger)),
+                            ])),
+                            onPressed: () => widget.onOpen(q),
+                          ),
                     ]),
                   ),
                 ],
               ),
             if (_error.isNotEmpty) _Notice(_error),
             for (final a in errors) _Notice('${a.email}: ${a.lastError}'),
+            if (widget.calendar != null || widget.asanaTasks != null)
+              ValueListenableBuilder<List<AsanaTask>>(
+                valueListenable: widget.asanaTasks ?? ValueNotifier(const []),
+                builder: (context, tasks, _) => _TodayCard(
+                  events: _events,
+                  tasks: tasks,
+                  showEvents: widget.calendar != null,
+                  onCalendar: () => widget.onTab('calendar'),
+                  onAsana: () => widget.onTab('asana'),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
               child: GridView.count(
@@ -160,13 +229,10 @@ class DashboardScreenState extends State<DashboardScreen> {
               child: ListenableBuilder(
                 listenable: Listenable.merge([widget.asanaDue, widget.sharedUnread]),
                 builder: (context, _) {
+                  // Asana, SM NAC and SM W are not repeated here: the bottom bar shows them, with their counts, whenever
+                  // they have something.
                   final s = SessionScope.of(context), user = s.user, owner = user?.owner ?? false;
                   final tiles = <Widget>[
-                    if (user?.can('asana') ?? true) _Section(icon: Icons.task_alt_outlined, label: 'Asana due', count: widget.asanaDue.value, color: AppColors.action, onTap: () => widget.onTab('asana')),
-                    if (user?.can('emails') ?? true) ...[
-                      _Section(icon: Icons.move_to_inbox_outlined, label: 'SM NAC', count: widget.sharedUnread.value['nanda'] ?? 0, color: Colors.blue.shade600, onTap: () => widget.onTab('nanda')),
-                      _Section(icon: Icons.inbox_outlined, label: 'SM W', count: widget.sharedUnread.value['wozig'] ?? 0, color: Colors.blue.shade600, onTap: () => widget.onTab('wozig')),
-                    ],
                     if (user?.can('messages') ?? true) _Section(icon: Icons.sms_outlined, label: 'Messages', count: _messages ?? 0, color: AppColors.accent, onTap: () => _push(() => MessagesScreen(api: s.api))),
                     if (owner)
                       _Section(
@@ -193,7 +259,7 @@ class DashboardScreenState extends State<DashboardScreen> {
             if (SessionScope.of(context).user?.can('finance') ?? true)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
-                child: _BenefitsCard(open: (id, label) {
+                child: _BenefitsCard(expanded: _benefitsOpen, onToggle: _toggleBenefits, open: (id, label) {
                   final s = SessionScope.read(context);
                   _push(() => WebSectionScreen(session: s, title: label, path: id.isEmpty ? '/benefits' : '/benefits?c=$id'));
                 }),
@@ -207,8 +273,11 @@ class DashboardScreenState extends State<DashboardScreen> {
 
 /// The Benefits dashboard tile. Ids match CATEGORIES in apps/web/src/lib/finance/benefits.ts.
 class _BenefitsCard extends StatelessWidget {
-  const _BenefitsCard({required this.open});
+  const _BenefitsCard({required this.open, required this.expanded, required this.onToggle});
   final void Function(String id, String label) open;
+  /// Collapsed: one row (the grid rarely changes); the choice is remembered on this phone.
+  final bool expanded;
+  final VoidCallback onToggle;
 
   static const _items = <(String, IconData, String)>[
     ('medical', Icons.local_hospital_outlined, 'Health'),
@@ -233,18 +302,23 @@ class _BenefitsCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         InkWell(
-          onTap: () => open('', 'Benefits'),
+          onTap: onToggle,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+            padding: EdgeInsets.fromLTRB(12, 10, 8, expanded ? 6 : 10),
             child: Row(children: [
               const Icon(Icons.health_and_safety_outlined, color: color, size: 24),
               const SizedBox(width: 10),
               const Expanded(child: Text('Benefits', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
-              Text('Overview', style: t.textTheme.labelMedium?.copyWith(color: color, fontWeight: FontWeight.w700)),
-              const Icon(Icons.chevron_right, color: color, size: 20),
+              TextButton(
+                onPressed: () => open('', 'Benefits'),
+                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                child: Text('Overview', style: t.textTheme.labelMedium?.copyWith(color: color, fontWeight: FontWeight.w700)),
+              ),
+              Icon(expanded ? Icons.expand_less : Icons.expand_more, color: color, size: 22),
             ]),
           ),
         ),
+        if (expanded)
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
           child: GridView.count(
@@ -271,6 +345,86 @@ class _BenefitsCard extends StatelessWidget {
             ],
           ),
         ),
+      ]),
+    );
+  }
+}
+
+/// Today: what is left of today's events (now / in N min for the next ones) and the Asana tasks due today or overdue.
+class _TodayCard extends StatelessWidget {
+  const _TodayCard({required this.events, required this.tasks, required this.showEvents, required this.onCalendar, required this.onAsana});
+  final List<CalEvent>? events;
+  final List<AsanaTask> tasks;
+  final bool showEvents;
+  final VoidCallback onCalendar, onAsana;
+
+  static String _when(CalEvent e, DateTime now) {
+    if (e.allDay) return 'All day';
+    if (!e.start.isAfter(now)) return 'Now';
+    final m = e.start.difference(now).inMinutes;
+    return m < 60 ? 'In $m min' : DateFormat.jm().format(e.start);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context), cs = t.colorScheme, now = DateTime.now(), today = ymd(now);
+    final evs = events ?? const <CalEvent>[], shown = evs.take(4).toList(), topTasks = tasks.take(3).toList();
+    Widget row({required Widget lead, required String title, String sub = '', Color? subColor, required VoidCallback onTap}) => InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SizedBox(width: 64, child: lead),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: subColor ?? cs.onSurfaceVariant)),
+                ]),
+              ),
+            ]),
+          ),
+        );
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: t.dividerColor.withValues(alpha: 0.4))),
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: Row(children: [
+            const Icon(Icons.today_outlined, color: AppColors.accent, size: 22),
+            const SizedBox(width: 10),
+            const Text('Today', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+            const SizedBox(width: 8),
+            Text(DateFormat('EEE, MMM d').format(now), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          ]),
+        ),
+        if (showEvents) ...[
+          if (events == null) const Padding(padding: EdgeInsets.fromLTRB(12, 4, 12, 4), child: LinearProgressIndicator(minHeight: 2)),
+          if (events != null && evs.isEmpty) row(lead: Icon(Icons.event_available_outlined, size: 18, color: cs.onSurfaceVariant), title: 'No more events today', onTap: onCalendar),
+          for (final e in shown)
+            row(
+              lead: Text(_when(e, now), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _when(e, now) == 'Now' || _when(e, now).startsWith('In ') ? AppColors.accent : cs.onSurfaceVariant)),
+              title: e.title,
+              sub: e.location,
+              onTap: onCalendar,
+            ),
+          if (evs.length > shown.length) row(lead: const SizedBox(), title: '+${evs.length - shown.length} more events', subColor: AppColors.accent, onTap: onCalendar),
+        ],
+        if (topTasks.isNotEmpty) ...[
+          const Divider(height: 8, indent: 12, endIndent: 12),
+          for (final task in topTasks)
+            row(
+              lead: Text(
+                task.dueDay == today ? 'Due today' : 'Overdue',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: task.dueDay == today ? const Color(0xFF1E8E4E) : AppColors.danger),
+              ),
+              title: task.name,
+              sub: task.dueDay == today ? '' : 'Due ${task.dueDay}',
+              onTap: onAsana,
+            ),
+          if (tasks.length > topTasks.length) row(lead: const SizedBox(), title: '+${tasks.length - topTasks.length} more in Asana', onTap: onAsana),
+        ],
       ]),
     );
   }

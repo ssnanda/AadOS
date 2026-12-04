@@ -13,11 +13,13 @@ const _filters = [('due', 'Due'), ('incoming', 'Incoming'), ('todo', 'To do'), (
 /// Asana tab: My Tasks, live. Tick = complete, swipe right = complete, swipe left = next stage
 /// (Acknowledge → Start → Done). Tap for details, comments, subtasks, due date and the timer.
 class AsanaScreen extends StatefulWidget {
-  const AsanaScreen({super.key, required this.api, this.onCount});
+  const AsanaScreen({super.key, required this.api, this.onCount, this.onDue});
   final AsanaApi api;
 
   /// Due/overdue count for the tab badge.
   final ValueChanged<int>? onCount;
+  /// The due/overdue tasks themselves, oldest due first (the Dashboard's Today card).
+  final ValueChanged<List<AsanaTask>>? onDue;
   @override
   State<AsanaScreen> createState() => AsanaScreenState();
 }
@@ -49,7 +51,9 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
         _data = d;
         _error = d.error;
       });
-      widget.onCount?.call(_due(d).length);
+      final due = _due(d)..sort((a, b) => a.dueDay!.compareTo(b.dueDay!));
+      widget.onCount?.call(due.length);
+      widget.onDue?.call(due);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {

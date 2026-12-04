@@ -97,6 +97,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   final _dashboard = GlobalKey<DashboardScreenState>();
   final _asanaTab = GlobalKey<AsanaScreenState>();
   final _asanaDue = ValueNotifier<int>(0);
+  final _asanaTasks = ValueNotifier<List<AsanaTask>>(const []); // due/overdue, for the Dashboard's Today card
   // Unread in Zoho shared mailboxes per side ('nanda', 'wozig'; '' = mailboxes in neither).
   final _sharedUnread = ValueNotifier<Map<String, int>>(const {});
   final _sharedTabs = {for (final g in sharedGroups) g.id: GlobalKey<SharedListScreenState>()};
@@ -249,6 +250,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _inbox.removeListener(_badge);
     _inbox.dispose();
     _asanaDue.dispose();
+    _asanaTasks.dispose();
     AppBadge.clear(); // signed out (or token replaced): no stale count on the icon
     super.dispose();
   }
@@ -256,10 +258,24 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Widget _screen(String t) => switch (t) {
         'mail' => InboxScreen(inbox: _inbox),
         'calendar' => CalendarTab(api: _calendar),
-        'asana' => AsanaScreen(key: _asanaTab, api: _asana, onCount: (n) => _asanaDue.value = n),
+        'asana' => AsanaScreen(key: _asanaTab, api: _asana, onCount: (n) => _asanaDue.value = n, onDue: (l) => _asanaTasks.value = l),
         'nanda' || 'wozig' => SharedListScreen(key: _sharedTabs[t], api: widget.session.api, group: sharedGroups.firstWhere((g) => g.id == t), onChanged: _loadShared),
         _ when t.startsWith('more:') => _entry(t)?.build(widget.session) ?? const SizedBox(),
-        _ => DashboardScreen(key: _dashboard, mail: _mail, onOpen: _openInMail, onTab: _select, asanaDue: _asanaDue, sharedUnread: _sharedUnread),
+        _ => DashboardScreen(
+            key: _dashboard,
+            mail: _mail,
+            calendar: _canCalendar ? _calendar : null,
+            onOpen: _openInMail,
+            onTab: _select,
+            asanaDue: _asanaDue,
+            asanaTasks: _asanaTasks,
+            sharedUnread: _sharedUnread,
+            // Pull to refresh on the Dashboard also refreshes the shared-mailbox and Asana counts.
+            onRefresh: () {
+              _loadShared();
+              _asanaTab.currentState?.reload();
+            },
+          ),
       };
 
   /// Icon, label and count of a tab, for the bar and the ☰ menu.
