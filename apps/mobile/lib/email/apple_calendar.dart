@@ -41,7 +41,14 @@ class CalendarEventDraft {
       r'\b(join (the |this |our )?(meeting|call|webinar)|you(?:’|\x27| a)re invited|invitation to|meeting id|scheduled (for|on)|starts? at|when\s*:)',
       caseSensitive: false,
     ).hasMatch(text);
-    if (link.isEmpty && !eventWords && !invitation) return null;
+    // Community/HOA notices ("Event: Adult Paint & Sip", "Holiday Party - December 13th from 2-6pm"): softer words
+    // count only when the email also gives a date.
+    final softWords = RegExp(
+      r'\b(events?|party|celebration|gathering|festival|potluck|fundraiser|concert|workshop|meetup|open house|social)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final dated = softWords && _findDate(text.replaceAll(RegExp(r'\s+'), ' ')) != null;
+    if (link.isEmpty && !eventWords && !invitation && !dated) return null;
     return fromMessage(subject: subject, sender: sender, body: body, due: due);
   }
 
@@ -58,6 +65,12 @@ class CalendarEventDraft {
     final start = date == null
         ? DateTime(now.year, now.month, now.day, now.hour + 1)
         : DateTime(date.year, date.month, date.day, time?.$1 ?? 9, time?.$2 ?? 0);
+    // "2-6pm" / "2:00 PM - 6:00 PM": the end time sets the length; otherwise one hour.
+    final end = date != null && time != null && time.$3 != null
+        ? DateTime(date.year, date.month, date.day, time.$3!, time.$4!)
+        : null;
+    // A labelled "Event: …" line names the event better than the notification's subject.
+    final named = RegExp(r'^\s*Event(?: name)?\s*:\s*(.{2,120}?)\s*$', caseSensitive: false, multiLine: true).firstMatch(plain)?.group(1);
     final location =
         RegExp(
           r'\b(?:location|where|address)\s*:\s*([^\n\r|]{3,120})',
@@ -67,9 +80,9 @@ class CalendarEventDraft {
     final link = _meetingLink('${body.html} $plain');
     return CalendarEventDraft(
       url: link,
-      title: subject.trim().isEmpty ? 'Event from email' : subject.trim(),
+      title: named ?? (subject.trim().isEmpty ? 'Event from email' : subject.trim()),
       start: start,
-      end: start.add(const Duration(hours: 1)),
+      end: end != null && end.isAfter(start) ? end : start.add(const Duration(hours: 1)),
       allDay: date != null && time == null,
       location: location.isEmpty ? link : location,
       notes:
@@ -169,18 +182,26 @@ class CalendarEventDraft {
     return null;
   }
 
-  static (int, int)? _timeIn(String value) {
-    final m = RegExp(
-      r'\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b',
+  /// First time in the text as (hour, minute, endHour?, endMinute?): a range like "2-6pm" or "10:30 AM to 12 PM"
+  /// gives both ends (a start without am/pm takes the end's, or am when that would put it after the end).
+  static (int, int, int?, int?)? _timeIn(String value) {
+    const ampm = r'(a\.?m\.?|p\.?m\.?)';
+    final single = RegExp('\\b(\\d{1,2})(?::(\\d{2}))?\\s*$ampm\\b', caseSensitive: false).firstMatch(value);
+    final range = RegExp(
+      '\\b(\\d{1,2})(?::(\\d{2}))?\\s*$ampm?\\s*(?:-|–|—|to|until)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*$ampm\\b',
       caseSensitive: false,
     ).firstMatch(value);
-    if (m == null) return null;
-    var hour = int.parse(m[1]!);
-    final minute = int.tryParse(m[2] ?? '') ?? 0;
-    final pm = m[3]!.toLowerCase().startsWith('p');
-    if (hour == 12) hour = 0;
-    if (pm) hour += 12;
-    return (hour, minute);
+    int h24(int hour, String meridiem) => (hour == 12 ? 0 : hour) + (meridiem.toLowerCase().startsWith('p') ? 12 : 0);
+    if (range != null && (single == null || range.start <= single.start)) {
+      final endH = int.parse(range[4]!), endM = int.tryParse(range[5] ?? '') ?? 0;
+      final end = h24(endH, range[6]!);
+      final startH = int.parse(range[1]!), startM = int.tryParse(range[2] ?? '') ?? 0;
+      var start = h24(startH, range[3] ?? range[6]!);
+      if (range[3] == null && start * 60 + startM > end * 60 + endM) start = h24(startH, 'am');
+      return (start, startM, end, endM);
+    }
+    if (single == null) return null;
+    return (h24(int.parse(single[1]!), single[3]!), int.tryParse(single[2] ?? '') ?? 0, null, null);
   }
 }
 

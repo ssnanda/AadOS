@@ -3,9 +3,8 @@
 //   sendMailDetails with mode "group", grouped by display name since one box has several aliases); each is probed with
 //   GET /api/v2/sharedmailbox/{address}/counts and only HTTP 200 ones are real boxes the user can read.
 // - Messages: /api/v2/sharedmailbox/{address}/messages/{all|unread}; fields are nested, so they are looked up by key.
-// - Body: V2 "Get a message" requested with fields=content,… (and includeAttachments) returns the full HTML body; without
-//   `fields` it is a summary only. Fallback for anything else: the member's own delivered copy (v1 search by subject +
-//   nearest time → /folders/{f}/messages/{m}/content) — which fails for shared mail never delivered to the member.
+// - Body: V2 "Get a message" returns the shared message directly. Fallback for older Zoho responses: request explicit
+//   content fields, then try the member's own delivered copy (v1 search by subject + nearest time).
 import type { AadOSState, MailAccount } from './aados-store';
 import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from './zoho';
 
@@ -289,21 +288,22 @@ const asBody = (raw: string) => (isHtml(raw) ? { html: raw, text: '', note: '' }
 const normSubject = (s: string) => entities(s).toLowerCase().replace(/^\s*((re|fwd?|aw|wg)\s*:\s*)+/i, '').replace(/\s+/g, ' ').trim();
 const plainLen = (s: string) => s.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().replace(/(\.\.\.|…)$/, '').length;
 
-/** Zoho v2 "Get a message": `data.message.content` is an object ({summary, title, htmlSummary, …}), never a string.
- *  The docs only promise a truncated `summary`; take any content string clearly longer than it (HTML preferred). */
+/** Zoho v2 "Get a message": accept explicit HTML/body fields even when their visible text is no longer than the
+ *  summary. Short messages often fit completely in `summary`, but their HTML is still the real full body. */
 function bodyFromDetail(detail: Raw, summary: string): string {
   const content = detail?.data?.message?.content;
   const floor = plainLen(summary) + 20;
-  const strings = content && typeof content === 'object'
-    ? ['htmlContent', 'content', 'body', 'messageBody', 'htmlSummary', 'summary']
-      .map((k) => content[k]).filter((v): v is string => typeof v === 'string' && plainLen(v) > floor)
-    : [];
-  const named = strings.find(isHtml) || strings[0] || '';
+  // htmlSummary/summary are truncated previews: they count only when clearly longer than the list summary, so a
+  // summary-only response falls through to the fields=content request instead of showing a cut-off body.
+  const full = content && typeof content === 'object' ? ['htmlContent', 'content', 'body', 'messageBody'].map((k) => content[k]).filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : [];
+  const previews = content && typeof content === 'object' ? ['htmlSummary', 'summary'].map((k) => content[k]).filter((v): v is string => typeof v === 'string' && plainLen(v) > floor) : [];
+  const named = full.find(isHtml) || full.find((v) => plainLen(v) > floor) || previews.find(isHtml) || previews[0] || '';
   if (named) return named;
-  // With fields=content,… the full HTML body comes back under a key the docs don't name: take the longest HTML string
-  // anywhere in the response that is clearly longer than the summary (same rule as AJCore's shared_body_fields()).
+  // Some Zoho data centers put the body under an undocumented nested key. Prefer a substantial HTML value even when
+  // its plain text is close to the summary length; this excludes icons and tiny formatting fragments.
+  const preview = new Set([content?.htmlSummary, content?.summary].filter((v) => typeof v === 'string').map((v) => entities(v as string)));
   const html = stringLeaves(detail?.data ?? detail).map(entities)
-    .filter((v) => isHtml(v) && v.length > Math.max(600, summary.length * 2) && plainLen(v) > floor)
+    .filter((v) => isHtml(v) && v.length > 120 && (!preview.has(v) || plainLen(v) > floor) && plainLen(v) >= Math.max(20, Math.floor(plainLen(summary) * 0.7)))
     .sort((a, b) => b.length - a.length)[0];
   return html || '';
 }
@@ -334,17 +334,15 @@ async function ownCopyRef(state: AadOSState, account: MailAccount, m: SharedMess
 }
 
 // ── Attachments ──────────────────────────────────────────────────────────────────────────────────────────────────
-// Zoho documents only `includeAttachments=true` on the v2 "Get a message" call ("attachment data for the message is
-// included"), with no field names and no shared-mailbox download endpoint. So: (1) any array in that response whose
-// items look like attachments is read with the usual Zoho names; (2) bytes come from inline content when present, else
-// the v2 path …/messages/{id}/attachments/{attachmentId} (undocumented, tried read-only); (3) otherwise, and when v2
-// lists nothing, the member's own delivered copy through the documented v1 attachmentinfo/attachments calls.
+// Zoho now documents dedicated V2 endpoints for listing shared-message attachments and downloading one as Base64.
+// Keep the detail-response and member-copy paths only as compatibility fallbacks for older data centers/responses.
 export type SharedAttachment = { id: string; name: string; size: number; mime: string };
 type AttSource = { via: 'v2' | 'own'; folderId?: string; messageId?: string; items: (SharedAttachment & { inline?: string })[] };
 declare global { var __aadosSharedAtts: Map<string, AttSource> | undefined; }
 const attCache = () => (globalThis.__aadosSharedAtts ??= new Map());
 
-function attachmentsFromDetail(detail: unknown): (SharedAttachment & { inline?: string })[] {
+/** Attachments with ids in any Zoho response; [names] collects file names that came without an id (listed, not downloadable). */
+function attachmentsFromDetail(detail: unknown, names?: Set<string>): (SharedAttachment & { inline?: string })[] {
   const out: (SharedAttachment & { inline?: string })[] = [];
   const seen = new Set<unknown>();
   const visit = (node: unknown, depth: number) => {
@@ -354,13 +352,15 @@ function attachmentsFromDetail(detail: unknown): (SharedAttachment & { inline?: 
       for (const it of node) {
         if (it && typeof it === 'object' && !Array.isArray(it)) {
           const a = it as Raw;
-          const id = a.attachmentId ?? a.attachId ?? a.storeName ?? (a.attachmentName || a.fileName ? a.id : undefined);
-          const name = a.attachmentName ?? a.fileName ?? a.name;
+          const id = a.attachmentId ?? a.attachId ?? a.fileId ?? a.storeName ?? (a.attachmentName || a.attachmentFileName || a.fileName ? a.id : undefined);
+          const name = a.attachmentName ?? a.attachmentFileName ?? a.fileName ?? a.name;
           if (id != null && name) {
             const inline = [a.content, a.attachmentContent, a.base64].find((v) => typeof v === 'string' && v.length > 20) as string | undefined;
-            out.push({ id: String(id), name: String(name), size: Number(a.attachmentSize ?? a.size) || 0, mime: String(a.contentType ?? a.mimeType ?? a.type ?? ''), inline });
+            out.push({ id: String(id), name: String(name), size: Number(a.attachmentSize ?? a.fileSize ?? a.size) || 0, mime: String(a.contentType ?? a.attachmentType ?? a.mimeType ?? a.type ?? ''), inline });
             continue;
           }
+          const bare = a.attachmentName ?? a.attachmentFileName ?? a.fileName;
+          if (names && bare) names.add(String(bare));
         }
         visit(it, depth + 1);
       }
@@ -378,14 +378,21 @@ export async function sharedAttachments(state: AadOSState, account: MailAccount,
   if (!address) return { attachments: [], note: 'Shared mailbox address missing.' };
   const m = msgCache().get(`${account.id}|${id}`);
   const reasons: string[] = [];
+  const names = new Set<string>();
   try {
-    const q = new URLSearchParams({ fields: 'hasAttachments,attachments,attachmentInfo', includeAttachments: 'true' });
-    const detail = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}?${q}`);
-    const items = attachmentsFromDetail(detail);
+    const listed = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/attachments`);
+    const items = attachmentsFromDetail(listed, names);
     if (items.length) { attCache().set(`${account.id}|${id}`, { via: 'v2', items }); return { attachments: items.map(({ inline: _i, ...a }) => a), note: '' }; }
-    if (!m?.attachments && !bool(deepFind(detail, 'hasAttachments'))) return { attachments: [], note: '' };
-    reasons.push(`v2 listed none (keys: ${Object.keys((detail?.data as Raw) || {}).join(',').slice(0, 200)})`);
-  } catch (e) { reasons.push(`v2 failed: ${e instanceof Error ? e.message : 'error'}`); }
+    reasons.push(`v2 attachment list returned none (keys: ${Object.keys((listed?.data as Raw) || {}).join(',').slice(0, 200)})`);
+  } catch (e) { reasons.push(`v2 attachment list failed: ${e instanceof Error ? e.message : 'error'}`); }
+  try {
+    const q = new URLSearchParams({ includeAttachments: 'true' });
+    const detail = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}?${q}`);
+    const items = attachmentsFromDetail(detail, names);
+    if (items.length) { attCache().set(`${account.id}|${id}`, { via: 'v2', items }); return { attachments: items.map(({ inline: _i, ...a }) => a), note: '' }; }
+    if (!names.size && !m?.attachments && !bool(deepFind(detail, 'hasAttachments'))) return { attachments: [], note: '' };
+    reasons.push(`v2 detail listed none (keys: ${Object.keys((detail?.data as Raw) || {}).join(',').slice(0, 200)})`);
+  } catch (e) { reasons.push(`v2 detail failed: ${e instanceof Error ? e.message : 'error'}`); }
   if (m) {
     try {
       const ref = await ownCopyRef(state, account, m);
@@ -398,10 +405,19 @@ export async function sharedAttachments(state: AadOSState, account: MailAccount,
     } catch (e) { reasons.push(`own copy failed: ${e instanceof Error ? e.message : 'error'}`); }
   }
   console.warn('[aados] Zoho shared-mailbox attachments unavailable:', address, id, reasons.join(' | ').slice(0, 600));
+  // Zoho named the files but gave no id to download them: still show the names (id '' = not downloadable).
+  if (names.size) return { attachments: [...names].map((name) => ({ id: '', name, size: 0, mime: '' })), note: 'Download unavailable from Zoho.' };
   return { attachments: [], note: `Attachments unavailable (${reasons[reasons.length - 1] || 'unknown'}).` };
 }
 
 /** One attachment's bytes (after sharedAttachments listed it). */
+function base64Attachment(root: unknown): Uint8Array | null {
+  const candidates = stringLeaves(root).map((v) => v.replace(/^data:[^,]+,/, '').replace(/\s+/g, '')).filter((v) => v.length >= 8 && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v)).sort((a, b) => b.length - a.length);
+  if (!candidates.length) return null;
+  const bytes = Buffer.from(candidates[0], 'base64');
+  return bytes.length ? new Uint8Array(bytes) : null;
+}
+
 export async function sharedAttachmentBytes(state: AadOSState, account: MailAccount, address: string, id: string, attId: string): Promise<Uint8Array> {
   let src: AttSource | undefined = attCache().get(`${account.id}|${id}`);
   if (!src) { await sharedAttachments(state, account, address, id); src = attCache().get(`${account.id}|${id}`); }
@@ -410,8 +426,16 @@ export async function sharedAttachmentBytes(state: AadOSState, account: MailAcco
   if (src.via === 'own') return fetchZohoAttachment(state, account, src.folderId!, src.messageId!, attId);
   if (item.inline) return new Uint8Array(Buffer.from(item.inline, 'base64'));
   const reasons: string[] = [];
-  try { return await zohoBytes(state, account, `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`); }
-  catch (e) { reasons.push(`v2 download: ${e instanceof Error ? e.message : 'error'}`); }
+  const path = `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`;
+  try {
+    const result = await zohoRequest(state, account, 'GET', path);
+    const bytes = base64Attachment(result);
+    if (bytes) return bytes;
+    reasons.push('v2 download returned no Base64 content');
+  } catch (e) { reasons.push(`v2 Base64 download: ${e instanceof Error ? e.message : 'error'}`); }
+  // Compatibility with a data center that still returns raw bytes instead of the documented JSON/Base64 response.
+  try { return await zohoBytes(state, account, path); }
+  catch (e) { reasons.push(`v2 raw download: ${e instanceof Error ? e.message : 'error'}`); }
   // Same file from the member's own copy, matched by name.
   const m = msgCache().get(`${account.id}|${id}`);
   if (m) {
@@ -452,13 +476,15 @@ export async function sharedBody(state: AadOSState, account: MailAccount, addres
   if (!m) return { html: '', text: '', note: 'Reload the list and open the message again.' };
   const reasons: string[] = [];
   try {
-    // Without `fields` Zoho returns only the summary; asking for content (as AJCore does) returns the full body, so
-    // shared mail that was never delivered to this login's own mailbox still opens in full.
-    const q = new URLSearchParams({ fields: 'content,htmlSummary,summary,title,folderDetails,groupId,mailSpaceId', includeAttachments: 'true' });
-    const detail = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}?${q}`);
-    const raw = bodyFromDetail(detail, m.summary);
+    const base = `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}`;
+    const detail = await zohoRequest(state, account, 'GET', base);
+    let raw = bodyFromDetail(detail, m.summary);
     if (raw) return asBody(raw);
-    const c = detail?.data?.message?.content;
+    const q = new URLSearchParams({ fields: 'content,htmlSummary,summary,title,folderDetails,groupId,mailSpaceId' });
+    const selected = await zohoRequest(state, account, 'GET', `${base}?${q}`);
+    raw = bodyFromDetail(selected, m.summary);
+    if (raw) return asBody(raw);
+    const c = selected?.data?.message?.content ?? detail?.data?.message?.content;
     reasons.push(`v2 detail content keys: ${c && typeof c === 'object' ? Object.keys(c).join(',') || 'none' : typeof c}`);
   } catch (e) { reasons.push(`v2 detail failed: ${e instanceof Error ? e.message : 'error'}`); }
   try {

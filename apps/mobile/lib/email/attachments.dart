@@ -78,12 +78,13 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                 itemCount: list.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (_, i) {
-                  final a = list[i], can = _previewable(a);
+                  // An empty id: the server knows the file's name but cannot download it (some Zoho shared mail).
+                  final a = list[i], named = '${a['id'] ?? ''}'.isEmpty, can = !named && _previewable(a), size = (a['size'] as num?) ?? 0;
                   return InputChip(
                     avatar: Icon(_ext('${a['name']}') == 'pdf' ? Icons.picture_as_pdf_outlined : can ? Icons.image_outlined : Icons.attach_file, size: 18),
-                    label: Text('${a['name']} · ${_size((a['size'] as num?) ?? 0)}', overflow: TextOverflow.ellipsis),
-                    tooltip: can ? 'Preview' : (widget.save != null ? 'Save to Documents' : 'Preview not available'),
-                    onPressed: can ? () => _preview(a) : (widget.save != null ? () => _save(a) : null),
+                    label: Text(size > 0 ? '${a['name']} · ${_size(size)}' : '${a['name']}', overflow: TextOverflow.ellipsis),
+                    tooltip: named ? 'Download unavailable' : can ? 'Preview' : (widget.save != null ? 'Save to Documents' : 'Preview not available'),
+                    onPressed: named ? null : can ? () => _preview(a) : (widget.save != null ? () => _save(a) : null),
                     deleteIcon: widget.save == null ? null : const Icon(Icons.drive_folder_upload_outlined, size: 18),
                     onDeleted: widget.save == null ? null : () => _save(a), // the trailing icon = Save to Documents
                   );
