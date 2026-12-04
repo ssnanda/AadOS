@@ -4,7 +4,10 @@ import { accountId, applyUnread, knownMessageIds, pipelineFolders, pruneFolderWi
 import { clean, parseMessage } from './pipeline-parser';
 import { needsReconnect } from './retry';
 
-const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
+// `common` accepts both personal Microsoft accounts (Outlook.com/Hotmail/Live) and
+// organizational Microsoft 365 accounts. A company's Conditional Access policy may
+// still require administrator approval or reject non-managed clients such as AadOS.
+const AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'Mail.ReadWrite', 'Mail.Send'];
 const immutable = { Prefer: 'IdType="ImmutableId"' };
