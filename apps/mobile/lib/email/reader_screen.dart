@@ -572,19 +572,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _BarButton(
+              MailBarButton(
                 icon: Icons.delete_outline,
                 label: 'Delete',
                 color: AppColors.danger,
                 onTap: _delete,
               ),
-              _BarButton(
+              MailBarButton(
                 icon: Icons.mark_email_unread_outlined,
                 label: 'Unread',
                 onTap: _keepUnread,
               ),
-              _BarButton(icon: Icons.reply, label: 'Reply', onTap: _replySheet),
-              _BarButton(
+              MailBarButton(icon: Icons.reply, label: 'Reply', onTap: _replySheet),
+              MailBarButton(
                 icon: Icons.person_search_outlined,
                 label: 'Sender',
                 onTap: _related,
@@ -597,47 +597,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 }
 
-class _BarButton extends StatelessWidget {
-  const _BarButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.color,
-  });
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = color ?? Theme.of(context).colorScheme.onSurface;
-    return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: c),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: c,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _EmailPage extends StatelessWidget {
   const _EmailPage({

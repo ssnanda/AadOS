@@ -10,7 +10,8 @@ import '../email/apple_calendar.dart';
 import '../email/attachments.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
-import '../email/widgets.dart' show SenderAvatar, Tag;
+import '../core/theme.dart' show AppColors;
+import '../email/widgets.dart' show MailBarButton, SenderAvatar, Tag;
 import '../more/more_screen.dart' show MoreButton;
 
 /// Zoho shared mailboxes (hoa@, leads@ …) through /emails/shared/api. Lists come from the server's stored copy (`feed`,
@@ -1065,8 +1066,8 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 }
 
-/// Reader with the mail app's flow: Delete / Unread move to the next message; swipe or ↑ ↓ to move; Reply from the
-/// email's own mailbox.
+/// Reader with the Emails reader's layout: Delete / Unread move to the next message (⋯ has the "& close" versions and
+/// Find); swipe to move; Reply from the email's own mailbox.
 class _SharedReader extends StatefulWidget {
   const _SharedReader({required this.list, required this.start});
   final SharedListScreenState list;
@@ -1080,6 +1081,15 @@ class _SharedReaderState extends State<_SharedReader> {
   SharedMsg? _m;
   MessageBody? _body;
   String _note = '';
+  bool _finding = false;
+  String _term = '';
+  final _find = TextEditingController();
+
+  @override
+  void dispose() {
+    _find.dispose();
+    super.dispose();
+  }
 
   List<SharedMsg> get _msgs => widget.list._msgs;
   Api get _raw => widget.list.widget.api;
@@ -1103,6 +1113,9 @@ class _SharedReaderState extends State<_SharedReader> {
       _m = m;
       _body = null;
       _note = '';
+      _finding = false;
+      _term = '';
+      _find.clear();
     });
     widget.list.loadMeta(m).then((_) {
       if (mounted) setState(() {});
@@ -1162,16 +1175,29 @@ class _SharedReaderState extends State<_SharedReader> {
     }
   }
 
-  Future<void> _delete() async {
+  Future<void> _delete({bool close = false}) async {
     final m = _m;
     if (m == null) return;
-    if (await widget.list.trash(m)) _advance(removed: true);
+    if (!await widget.list.trash(m) || !mounted) return;
+    close ? Navigator.of(context).pop() : _advance(removed: true);
   }
 
-  Future<void> _unread() async {
+  Future<void> _unread({bool close = false}) async {
     final m = _m;
     if (m == null) return;
-    if (await widget.list.setRead(m, false, keep: true)) _advance(removed: false);
+    if (!await widget.list.setRead(m, false, keep: true) || !mounted) return;
+    close ? Navigator.of(context).pop() : _advance(removed: false);
+  }
+
+  void _menu(String v) {
+    switch (v) {
+      case 'delete-close':
+        _delete(close: true);
+      case 'unread-close':
+        _unread(close: true);
+      case 'find':
+        setState(() => _finding = true);
+    }
   }
 
   Future<void> _moreFromSender() async {
@@ -1225,12 +1251,41 @@ class _SharedReaderState extends State<_SharedReader> {
         : null;
     return Scaffold(
       appBar: AppBar(
-        title: Text('${_i + 1} of ${_msgs.length}'),
+        title: _finding
+            ? TextField(
+                controller: _find,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                decoration: const InputDecoration(hintText: 'Find in email', border: InputBorder.none),
+                onSubmitted: (v) => setState(() => _term = v),
+                onChanged: (v) {
+                  if (v.trim().length >= 2 || v.isEmpty) setState(() => _term = v);
+                },
+              )
+            : Text('${_i + 1} of ${_msgs.length}', style: const TextStyle(fontSize: 15)),
         actions: [
-          IconButton(tooltip: 'Tags', icon: const Icon(Icons.sell_outlined), onPressed: () => _tagSheet(m)),
-          IconButton(tooltip: 'Assign', icon: const Icon(Icons.person_add_alt_outlined), onPressed: () => _assignSheet(m)),
-          IconButton(tooltip: 'Previous', icon: const Icon(Icons.keyboard_arrow_up), onPressed: _i > 0 ? () => _show(_i - 1) : null),
-          IconButton(tooltip: 'Next', icon: const Icon(Icons.keyboard_arrow_down), onPressed: _i < _msgs.length - 1 ? () => _show(_i + 1) : null),
+          if (_finding)
+            IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() {
+                _finding = false;
+                _term = '';
+                _find.clear();
+              }),
+            )
+          else ...[
+            IconButton(tooltip: 'Tags', icon: const Icon(Icons.sell_outlined), onPressed: () => _tagSheet(m)),
+            IconButton(tooltip: 'Assign', icon: const Icon(Icons.person_add_alt_outlined), onPressed: () => _assignSheet(m)),
+            PopupMenuButton<String>(
+              onSelected: _menu,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'delete-close', child: ListTile(leading: Icon(Icons.delete_outline), title: Text('Delete & close'))),
+                PopupMenuItem(value: 'unread-close', child: ListTile(leading: Icon(Icons.mark_email_unread_outlined), title: Text('Unread & close'))),
+                PopupMenuDivider(),
+                PopupMenuItem(value: 'find', child: ListTile(leading: Icon(Icons.search), title: Text('Find in email'))),
+              ],
+            ),
+          ],
         ],
       ),
       body: GestureDetector(
@@ -1288,7 +1343,7 @@ class _SharedReaderState extends State<_SharedReader> {
                 ),
               ),
             ),
-          Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.key), body: _body!)),
+          Expanded(child: _body == null ? const Center(child: CircularProgressIndicator()) : EmailBodyView(key: ValueKey(m.key), body: _body!, find: _term)),
           // Attachments (PDFs and images preview in the app), streamed through AadOS like regular email attachments.
           AttachmentStrip.custom(
             emailKey: m.key,
@@ -1301,15 +1356,20 @@ class _SharedReaderState extends State<_SharedReader> {
           ),
         ]),
       ),
+      // Same bar as the Emails reader: Delete · Unread · Reply · Sender.
       bottomNavigationBar: SafeArea(
+        top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-          child: Row(children: [
-            Expanded(child: TextButton.icon(icon: Icon(Icons.delete_outline, color: cs.error), label: Text('Delete', style: TextStyle(color: cs.error)), onPressed: _delete)),
-            Expanded(child: TextButton.icon(icon: const Icon(Icons.mark_email_unread_outlined), label: const Text('Unread'), onPressed: _unread)),
-            Expanded(child: TextButton.icon(icon: const Icon(Icons.person_search_outlined), label: const Text('More'), onPressed: _moreFromSender)),
-            Expanded(child: FilledButton.tonalIcon(icon: const Icon(Icons.reply), label: const Text('Reply'), onPressed: _reply)),
-          ]),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              MailBarButton(icon: Icons.delete_outline, label: 'Delete', color: AppColors.danger, onTap: _delete),
+              MailBarButton(icon: Icons.mark_email_unread_outlined, label: 'Unread', onTap: _unread),
+              MailBarButton(icon: Icons.reply, label: 'Reply', onTap: _reply),
+              MailBarButton(icon: Icons.person_search_outlined, label: 'Sender', onTap: _moreFromSender),
+            ],
+          ),
         ),
       ),
     );
