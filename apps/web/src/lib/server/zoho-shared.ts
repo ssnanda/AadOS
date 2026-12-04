@@ -493,7 +493,9 @@ export async function sharedBody(state: AadOSState, account: MailAccount, addres
     reasons.push(copy);
   } catch (e) { reasons.push(`own-copy lookup failed: ${e instanceof Error ? e.message : 'error'}`); }
   console.warn('[aados] Zoho shared-mailbox body unavailable:', address, id, reasons.join(' | ').slice(0, 600));
-  return { html: '', text: m.summary, note: `Full body unavailable (${reasons[reasons.length - 1]}); showing the summary.` };
+  // Short mail fits whole in Zoho's summary: only warn when the summary looks cut off ("…" / "...").
+  const cut = /(\.\.\.|…)\s*$/.test(m.summary.trim());
+  return { html: '', text: m.summary, note: cut ? `Full body unavailable (${reasons[reasons.length - 1]}); showing the summary.` : '' };
 }
 
 export async function setSharedRead(state: AadOSState, account: MailAccount, address: string, id: string, read: boolean) {
