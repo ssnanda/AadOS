@@ -10,7 +10,7 @@ import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
 export const actions: Actions = {
   create: async ({ request }) => {
     const form = await request.formData();
@@ -93,13 +93,18 @@ export const actions: Actions = {
   },
   saveOutlook: async ({ request }) => {
     const form = await request.formData(), clientId = String(form.get('clientId') || '').trim(), clientSecret = String(form.get('clientSecret') || '').trim();
-    if (!clientId) return fail(400, { error: 'Microsoft Client ID is required.' });
-    await updateState((state) => { state.outlook.clientId = clientId; if (clientSecret) state.outlook.clientSecret = clientSecret; });
+    const personal = form.get('kind') === 'personal';
+    if (!clientId) return fail(400, { error: `${personal ? 'Outlook.com' : 'Microsoft 365'} Client ID is required.` });
+    await updateState((state) => {
+      if (personal) { state.outlook.personalClientId = clientId; if (clientSecret) state.outlook.personalClientSecret = clientSecret; }
+      else { state.outlook.clientId = clientId; if (clientSecret) state.outlook.clientSecret = clientSecret; }
+    });
     return { saved: 'outlook' };
   },
-  connectOutlook: async ({ url }) => {
+  connectOutlook: async ({ request, url }) => {
+    const kind = (await request.formData()).get('kind') === 'personal' ? 'personal' : 'work';
     let target = '';
-    try { await updateState((state) => { target = beginOutlookOAuth(state, `${url.origin}/oauth/outlook/callback`); }); }
+    try { await updateState((state) => { target = beginOutlookOAuth(state, `${url.origin}/oauth/outlook/callback`, { kind }); }); }
     catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start Outlook connection.' }); }
     throw redirect(303, target);
   },
@@ -146,7 +151,7 @@ export const actions: Actions = {
       await updateState((s) => {
         const a = s.accounts.find((item) => item.id === id);
         if (!a) throw new Error('Account not found.');
-        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), contacts: Boolean(a.contacts), loginHint: a.email }) : a.provider === 'outlook' ? beginOutlookOAuth(s, `${url.origin}/oauth/outlook/callback`, { loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
+        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), contacts: Boolean(a.contacts), loginHint: a.email }) : a.provider === 'outlook' ? beginOutlookOAuth(s, `${url.origin}/oauth/outlook/callback`, { kind: a.msKind === 'personal' ? 'personal' : 'work', loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
       });
     } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start authorization.' }); }
     throw redirect(303, target);

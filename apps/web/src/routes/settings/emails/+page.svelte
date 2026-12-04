@@ -6,8 +6,9 @@
   let error = $derived(form && 'error' in form ? form.error : data.error);
   let zohoAccounts = $derived(data.accounts.filter((a) => a.provider === 'zoho').sort((a, b) => a.email.localeCompare(b.email)));
   let gmailAccounts = $derived(data.accounts.filter((a) => a.provider === 'gmail').sort((a, b) => a.email.localeCompare(b.email)));
-  let outlookAccounts = $derived(data.accounts.filter((a) => a.provider === 'outlook').sort((a, b) => a.email.localeCompare(b.email)));
-  let selectedProvider = $state<'zoho' | 'gmail' | 'outlook'>(data.accounts.some((a) => a.provider === 'zoho') ? 'zoho' : data.accounts.some((a) => a.provider === 'gmail') ? 'gmail' : 'outlook');
+  let outlookAccounts = $derived(data.accounts.filter((a) => a.provider === 'outlook' && a.msKind === 'personal').sort((a, b) => a.email.localeCompare(b.email)));
+  let m365Accounts = $derived(data.accounts.filter((a) => a.provider === 'outlook' && a.msKind !== 'personal').sort((a, b) => a.email.localeCompare(b.email)));
+  let selectedProvider = $state<'zoho' | 'gmail' | 'outlook' | 'm365'>(data.accounts.some((a) => a.provider === 'zoho') ? 'zoho' : data.accounts.some((a) => a.provider === 'gmail') ? 'gmail' : 'outlook');
   let selectedAccount = $state('');
   let homepageUrl = $derived(data.zohoRedirect.replace('/oauth/zoho/callback', ''));
   async function copy(value: string) { await navigator.clipboard.writeText(value); }
@@ -45,21 +46,20 @@
 <div class="connections-head"><h2 class="vh" id="connections">Connected accounts <small>{data.accounts.length}</small></h2><div class="add-menu"><button class="add-trigger" type="button" aria-haspopup="true">＋ Add</button><div class="add-options">
   <form method="POST" action="?/connectZoho"><button><span class="zoho">Z</span>Zoho Mail</button></form>
   <form method="POST" action="?/connectGmail"><button><span class="gmail">G</span>Gmail</button></form>
-  {#if data.outlookConfigured}
-    <form method="POST" action="?/connectOutlook"><button><span class="outlook">O</span>Outlook.com</button></form>
-    <form method="POST" action="?/connectOutlook"><button><span class="outlook">M</span>Microsoft 365</button></form>
-  {:else}
-    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Microsoft app credentials are not configured"><span class="outlook">O</span>Outlook.com <small>Setup needed</small></button>
-    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Microsoft app credentials are not configured"><span class="outlook">M</span>Microsoft 365 <small>Setup needed</small></button>
-  {/if}
+  {#if data.outlookPersonalConfigured}<form method="POST" action="?/connectOutlook"><input type="hidden" name="kind" value="personal"><button><span class="outlook">O</span>Outlook.com</button></form>
+  {:else}<button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Outlook.com app is not set up"><span class="outlook">O</span>Outlook.com <small>Setup needed</small></button>{/if}
+  {#if data.outlookConfigured}<form method="POST" action="?/connectOutlook"><input type="hidden" name="kind" value="work"><button><span class="outlook">M</span>Microsoft 365</button></form>
+  {:else}<button class="unavailable" type="button" onclick={() => { selectedProvider = 'm365'; selectedAccount = ''; }} title="Microsoft 365 app is not set up"><span class="outlook">M</span>Microsoft 365 <small>Setup needed</small></button>{/if}
 </div></div></div>
 <div class="connections-layout"><nav class="account-tree" aria-label="Connected email accounts">
   <button class:active={selectedProvider === 'zoho' && !selectedAccount} onclick={() => { selectedProvider = 'zoho'; selectedAccount = ''; }}><span class="branch">▾</span><span class="zoho icon">Z</span><strong>Zoho Mail</strong><small>{zohoAccounts.length}</small></button>
   <ul>{#each zohoAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'zoho'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
   <button class:active={selectedProvider === 'gmail' && !selectedAccount} onclick={() => { selectedProvider = 'gmail'; selectedAccount = ''; }}><span class="branch">▾</span><span class="gmail icon">G</span><strong>Gmail</strong><small>{gmailAccounts.length}</small></button>
   <ul>{#each gmailAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'gmail'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
-  <button class:active={selectedProvider === 'outlook' && !selectedAccount} onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }}><span class="branch">▾</span><span class="outlook icon">O</span><strong>Microsoft</strong><small>{outlookAccounts.length}</small></button>
+  <button class:active={selectedProvider === 'outlook' && !selectedAccount} onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }}><span class="branch">▾</span><span class="outlook icon">O</span><strong>Outlook.com</strong><small>{outlookAccounts.length}</small></button>
   <ul>{#each outlookAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'outlook'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
+  <button class:active={selectedProvider === 'm365' && !selectedAccount} onclick={() => { selectedProvider = 'm365'; selectedAccount = ''; }}><span class="branch">▾</span><span class="outlook icon">M</span><strong>Microsoft 365</strong><small>{m365Accounts.length}</small></button>
+  <ul>{#each m365Accounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'm365'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
 </nav><div class="provider-panel">
 {#if selectedProvider === 'zoho'}
 <section class="conn" id="zoho"><div class="outer"><div class="provider"><span class="zoho">Z</span><div><h2>Zoho Mail</h2><p>{zohoAccounts.length?`${zohoAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={zohoAccounts.length>0} title={zohoAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? zohoAccounts.filter((a) => a.id === selectedAccount) : zohoAccounts)}
@@ -85,19 +85,30 @@
 </ol>
 <form method="POST" action="?/saveGmail" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.gmailConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.gmailRedirect} readonly></label><button>Save Gmail</button></form></details></div></section>
 
-{:else}
-<section class="conn" id="outlook"><div class="outer"><div class="provider"><span class="outlook">O</span><div><h2>Outlook &amp; Microsoft 365</h2><p>{outlookAccounts.length?`${outlookAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={outlookAccounts.length>0} title={outlookAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? outlookAccounts.filter((a) => a.id === selectedAccount) : outlookAccounts)}
-{#if data.outlookServerManaged}<p class="hint">Using the server's shared Microsoft app. Personal Outlook.com, Hotmail, and Live accounts are supported. Work accounts may require administrator approval.</p>
-{:else}
-<details class="setup" open={!data.outlookConfigured}><summary>Microsoft Entra app credentials &amp; setup</summary><ol>
-  <li><a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Open Entra App registrations ↗</a>, sign in with any Microsoft account, and select <strong>New registration</strong>.</li>
-  <li>Name it <strong>AadOS</strong>. Under Supported account types choose <strong>Personal Microsoft accounts only</strong> for Outlook.com/Hotmail/Live, or <strong>any organizational directory and personal Microsoft accounts</strong> to also allow Microsoft 365.</li>
-  <li>Under Redirect URI choose <strong>Web</strong> and paste the redirect URI below, then register.<div class="values"><span>Name</span><code>AadOS</code><button type="button" onclick={() => copy('AadOS')}>Copy</button><span>Redirect URI (Web)</span><code>{data.outlookRedirect}</code><button type="button" onclick={() => copy(data.outlookRedirect)}>Copy</button></div></li>
-  <li>Open <strong>API permissions → Add a permission → Microsoft Graph → Delegated</strong> and add <code>Mail.ReadWrite</code>, <code>Mail.Send</code>, <code>offline_access</code>, <code>openid</code>, <code>profile</code> and <code>email</code>.</li>
-  <li>Open <strong>Certificates &amp; secrets → New client secret</strong> and copy its <strong>Value</strong> (not the Secret ID). Copy the <strong>Application (client) ID</strong> from Overview.</li>
-  <li>Save both below, then use <strong>＋ Add → Outlook.com</strong>. Renew the secret before it expires.</li>
+{:else if selectedProvider === 'outlook'}
+<section class="conn" id="outlook"><div class="outer"><div class="provider"><span class="outlook">O</span><div><h2>Outlook.com</h2><p>{outlookAccounts.length?`${outlookAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={outlookAccounts.length>0} title={outlookAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? outlookAccounts.filter((a) => a.id === selectedAccount) : outlookAccounts)}
+<p class="hint">Personal Microsoft accounts: Outlook.com, Hotmail, Live, MSN.</p>
+<details class="setup" open={!data.outlookPersonalConfigured}><summary>Outlook.com app credentials &amp; setup</summary><ol>
+  <li><strong>Give your personal account a directory (one time).</strong> Microsoft no longer lets a personal account register apps on its own. Sign up at <a href="https://azure.microsoft.com/free" target="_blank" rel="noreferrer">azure.microsoft.com/free ↗</a> with the same Outlook.com/Live account. It is free; the card is only for identity checks.</li>
+  <li>Open <a href="https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">App registrations ↗</a> signed in with that account, then <strong>New registration</strong>.</li>
+  <li>Name <strong>AadOS</strong>. Supported account types: <strong>Personal Microsoft accounts only</strong>. Redirect URI: platform <strong>Web</strong>, paste the URI below. <strong>Register</strong>.<div class="values"><span>Name</span><code>AadOS</code><button type="button" onclick={() => copy('AadOS')}>Copy</button><span>Redirect URI (Web)</span><code>{data.outlookRedirect}</code><button type="button" onclick={() => copy(data.outlookRedirect)}>Copy</button></div></li>
+  <li><strong>API permissions → Add a permission → Microsoft Graph → Delegated permissions</strong>: tick <code>Mail.ReadWrite</code> and <code>Mail.Send</code>, then <strong>Add permissions</strong>.</li>
+  <li><strong>Certificates &amp; secrets → New client secret → Add</strong>: copy the <strong>Value</strong> now (it is shown once). On <strong>Overview</strong>, copy <strong>Application (client) ID</strong>.</li>
+  <li>Paste both below and save. Then <strong>＋ Add → Outlook.com</strong> and sign in with your Outlook.com account.</li>
 </ol>
-<form method="POST" action="?/saveOutlook" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.outlookConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.outlookRedirect} readonly></label><button>Save Microsoft</button></form></details>
+<form method="POST" action="?/saveOutlook" class="grid"><input type="hidden" name="kind" value="personal"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.outlookPersonalConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.outlookRedirect} readonly></label><button>Save Outlook.com</button></form></details></div></section>
+{:else}
+<section class="conn" id="m365"><div class="outer"><div class="provider"><span class="outlook">M</span><div><h2>Microsoft 365</h2><p>{m365Accounts.length?`${m365Accounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={m365Accounts.length>0} title={m365Accounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? m365Accounts.filter((a) => a.id === selectedAccount) : m365Accounts)}
+{#if data.outlookServerManaged}<p class="hint">Using the server's Microsoft 365 app.</p>
+{:else}
+<details class="setup" open={!data.outlookConfigured}><summary>Microsoft 365 app credentials &amp; setup</summary><ol>
+  <li>Sign in to <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Entra App registrations ↗</a> with a work account, then <strong>New registration</strong>.</li>
+  <li>Name <strong>AadOS</strong>. Supported account types: <strong>Accounts in any organizational directory</strong>. Redirect URI: platform <strong>Web</strong>, paste the URI below. <strong>Register</strong>.<div class="values"><span>Name</span><code>AadOS</code><button type="button" onclick={() => copy('AadOS')}>Copy</button><span>Redirect URI (Web)</span><code>{data.outlookRedirect}</code><button type="button" onclick={() => copy(data.outlookRedirect)}>Copy</button></div></li>
+  <li><strong>API permissions → Microsoft Graph → Delegated permissions</strong>: add <code>Mail.ReadWrite</code> and <code>Mail.Send</code>. Your organization may require admin consent.</li>
+  <li><strong>Certificates &amp; secrets → New client secret</strong>: copy the <strong>Value</strong>; copy <strong>Application (client) ID</strong> from Overview.</li>
+  <li>Paste both below, save, then <strong>＋ Add → Microsoft 365</strong>.</li>
+</ol>
+<form method="POST" action="?/saveOutlook" class="grid"><input type="hidden" name="kind" value="work"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.outlookConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.outlookRedirect} readonly></label><button>Save Microsoft 365</button></form></details>
 {/if}</div></section>
 {/if}
 </div></div>

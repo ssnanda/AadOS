@@ -80,7 +80,8 @@ export type PipelineItem = {
 // Shared OAuth app credentials per provider; one OAuth client serves many accounts.
 type ZohoState = { clientId: string; clientSecret: string; dataCenter: string; oauthState: string; oauthStateExpiresAt: number; pending?: PendingFlows };
 type GmailState = { clientId: string; clientSecret: string; oauthState: string; oauthStateExpiresAt: number; pkceVerifier?: string; pending?: PendingFlows };
-type OutlookState = { clientId: string; clientSecret: string; pending?: PendingFlows };
+/** `clientId`/`clientSecret`/`pending`: the work (Microsoft 365) app. `personal*`: the separate Outlook.com/Hotmail/Live app. */
+type OutlookState = { clientId: string; clientSecret: string; pending?: PendingFlows; personalClientId?: string; personalClientSecret?: string; personalPending?: PendingFlows };
 /** Retired local to-do (tasks now live in Asana). Type kept so stored records round-trip untouched. */
 export type Task = {
   id: string; title: string; due: string; done: boolean; createdAt: string; emailKey?: string; priority?: 'high' | 'normal' | 'low'; completedAt?: string;
@@ -128,6 +129,8 @@ export type MailAccount = {
   calendarError?: string;
   /** Email turned off for this account in Settings: its mail is not synced or shown (calendar is separate). */
   paused?: boolean;
+  /** Outlook only: which Microsoft app connected it. Absent = work (accounts connected before the split). */
+  msKind?: 'personal' | 'work';
 };
 // One page of a folder/label sync. `next` is the cursor for the following page ('' = done).
 export type PageResult = { scanned: number; added: number; unknown: number; next: string; ids?: string[] };
@@ -243,7 +246,7 @@ export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<stri
     ...defaults, ...saved,
     zoho: { clientId: saved.zoho?.clientId || '', clientSecret: saved.zoho?.clientSecret || '', dataCenter: saved.zoho?.dataCenter || 'com', oauthState: '', oauthStateExpiresAt: 0, pending: saved.zoho?.pending || {} },
     gmail: { clientId: saved.gmail?.clientId || '', clientSecret: saved.gmail?.clientSecret || '', oauthState: saved.gmail?.oauthState || '', oauthStateExpiresAt: saved.gmail?.oauthStateExpiresAt || 0, pkceVerifier: '', pending: saved.gmail?.pending || {} },
-    outlook: { clientId: saved.outlook?.clientId || '', clientSecret: saved.outlook?.clientSecret || '', pending: saved.outlook?.pending || {} },
+    outlook: { clientId: saved.outlook?.clientId || '', clientSecret: saved.outlook?.clientSecret || '', pending: saved.outlook?.pending || {}, personalClientId: saved.outlook?.personalClientId || '', personalClientSecret: saved.outlook?.personalClientSecret || '', personalPending: saved.outlook?.personalPending || {} },
     accounts,
     dismissed: saved.dismissed || [],
     tasks: saved.tasks || [],
@@ -460,7 +463,7 @@ export function publicState(state: AadOSState) {
     dataCenter: state.zoho.dataCenter,
     gmailConfigured: Boolean(state.gmail.clientId && state.gmail.clientSecret),
     // Tokens never leave the server.
-    accounts: state.accounts.map((account) => ({ id: account.id, provider: account.provider, email: account.email, folders: account.folders, lastSync: account.lastSync || '', lastError: account.lastError || '', paused: Boolean(account.paused), canModify: Boolean(account.canModify), canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), calendar: Boolean(account.calendar), calendarWrite: Boolean(account.calendarWrite), calendarOff: Boolean(account.calendarOff), contacts: Boolean(account.contacts), contactsWrite: Boolean(account.contactsWrite), contactsOff: Boolean(account.contactsOff), ownerId: account.ownerId || '', calendarLastSync: account.calendarLastSync || '', calendarError: account.calendarError || '', messages: state.items.filter((item) => (item.accountId || state.pipelines.find((p) => p.id === item.pipelineId)?.accountId) === account.id).length })),
+    accounts: state.accounts.map((account) => ({ id: account.id, provider: account.provider, email: account.email, folders: account.folders, lastSync: account.lastSync || '', lastError: account.lastError || '', paused: Boolean(account.paused), msKind: account.provider === 'outlook' ? (account.msKind || 'work') : undefined, canModify: Boolean(account.canModify), canSend: Boolean(account.canSend), canFilter: Boolean(account.canFilter), calendar: Boolean(account.calendar), calendarWrite: Boolean(account.calendarWrite), calendarOff: Boolean(account.calendarOff), contacts: Boolean(account.contacts), contactsWrite: Boolean(account.contactsWrite), contactsOff: Boolean(account.contactsOff), ownerId: account.ownerId || '', calendarLastSync: account.calendarLastSync || '', calendarError: account.calendarError || '', messages: state.items.filter((item) => (item.accountId || state.pipelines.find((p) => p.id === item.pipelineId)?.accountId) === account.id).length })),
     pipelines: visiblePipelines(state),
     itemCounts: Object.fromEntries(visiblePipelines(state).map((pipeline) => [pipeline.id, state.items.filter((item) => item.pipelineId === pipeline.id).length]))
   };
