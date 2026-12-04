@@ -5,12 +5,12 @@ import type { PageServerLoad } from './$types';
 import { ACCOUNT_DISCONNECTED, hasAccount, pipelineFolders, publicState, readState, updateState, type PipelineParser } from '$lib/server/aados-store';
 import { beginOAuth as beginZoho, discoverAccountAndFolders } from '$lib/server/zoho';
 import { beginGmailOAuth, discoverGmailFolders } from '$lib/server/gmail';
-import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials } from '$lib/server/outlook';
+import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials, outlookServerManaged } from '$lib/server/outlook';
 import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
 export const actions: Actions = {
   create: async ({ request }) => {
     const form = await request.formData();

@@ -19,6 +19,9 @@ export function outlookCredentials(state: AadOSState) {
   return { clientId, clientSecret };
 }
 
+/** True when the server env supplies the shared Microsoft app; it overrides any app saved in Settings. */
+export const outlookServerManaged = () => Boolean(env.AADOS_MICROSOFT_CLIENT_ID?.trim() && env.AADOS_MICROSOFT_CLIENT_SECRET?.trim());
+
 async function json(response: Response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error_description || body.error?.message || `Microsoft Graph HTTP ${response.status}`);

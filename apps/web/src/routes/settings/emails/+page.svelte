@@ -49,8 +49,8 @@
     <form method="POST" action="?/connectOutlook"><button><span class="outlook">O</span>Outlook.com</button></form>
     <form method="POST" action="?/connectOutlook"><button><span class="outlook">M</span>Microsoft 365</button></form>
   {:else}
-    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Shared Microsoft OAuth credentials are not configured"><span class="outlook">O</span>Outlook.com <small>Setup needed</small></button>
-    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Shared Microsoft OAuth credentials are not configured"><span class="outlook">M</span>Microsoft 365 <small>Setup needed</small></button>
+    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Microsoft app credentials are not configured"><span class="outlook">O</span>Outlook.com <small>Setup needed</small></button>
+    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Microsoft app credentials are not configured"><span class="outlook">M</span>Microsoft 365 <small>Setup needed</small></button>
   {/if}
 </div></div></div>
 <div class="connections-layout"><nav class="account-tree" aria-label="Connected email accounts">
@@ -87,8 +87,18 @@
 
 {:else}
 <section class="conn" id="outlook"><div class="outer"><div class="provider"><span class="outlook">O</span><div><h2>Outlook &amp; Microsoft 365</h2><p>{outlookAccounts.length?`${outlookAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={outlookAccounts.length>0} title={outlookAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? outlookAccounts.filter((a) => a.id === selectedAccount) : outlookAccounts)}
-{#if !data.outlookConfigured}<div class="alert compact">Shared Microsoft OAuth is not configured on the AadOS server. Outlook.com and Microsoft 365 cannot be added until the client ID and secret are installed.</div>{/if}
-<p class="hint">Personal Outlook.com, Hotmail, and Live accounts are supported. Work accounts may require administrator approval.</p></div></section>
+{#if data.outlookServerManaged}<p class="hint">Using the server's shared Microsoft app. Personal Outlook.com, Hotmail, and Live accounts are supported. Work accounts may require administrator approval.</p>
+{:else}
+<details class="setup" open={!data.outlookConfigured}><summary>Microsoft Entra app credentials &amp; setup</summary><ol>
+  <li><a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Open Entra App registrations ↗</a>, sign in with any Microsoft account, and select <strong>New registration</strong>.</li>
+  <li>Name it <strong>AadOS</strong>. Under Supported account types choose <strong>Personal Microsoft accounts only</strong> for Outlook.com/Hotmail/Live, or <strong>any organizational directory and personal Microsoft accounts</strong> to also allow Microsoft 365.</li>
+  <li>Under Redirect URI choose <strong>Web</strong> and paste the redirect URI below, then register.<div class="values"><span>Name</span><code>AadOS</code><button type="button" onclick={() => copy('AadOS')}>Copy</button><span>Redirect URI (Web)</span><code>{data.outlookRedirect}</code><button type="button" onclick={() => copy(data.outlookRedirect)}>Copy</button></div></li>
+  <li>Open <strong>API permissions → Add a permission → Microsoft Graph → Delegated</strong> and add <code>Mail.ReadWrite</code>, <code>Mail.Send</code>, <code>offline_access</code>, <code>openid</code>, <code>profile</code> and <code>email</code>.</li>
+  <li>Open <strong>Certificates &amp; secrets → New client secret</strong> and copy its <strong>Value</strong> (not the Secret ID). Copy the <strong>Application (client) ID</strong> from Overview.</li>
+  <li>Save both below, then use <strong>＋ Add → Outlook.com</strong>. Renew the secret before it expires.</li>
+</ol>
+<form method="POST" action="?/saveOutlook" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.outlookConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.outlookRedirect} readonly></label><button>Save Microsoft</button></form></details>
+{/if}</div></section>
 {/if}
 </div></div>
 
