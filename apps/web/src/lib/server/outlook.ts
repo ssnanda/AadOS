@@ -16,7 +16,7 @@ const immutable = { Prefer: 'IdType="ImmutableId"' };
 export function outlookCredentials(state: AadOSState) {
   const clientId = (env.AADOS_MICROSOFT_CLIENT_ID || state.outlook.clientId || '').trim();
   const clientSecret = (env.AADOS_MICROSOFT_CLIENT_SECRET || state.outlook.clientSecret || '').trim();
-  return { clientId, clientSecret, managed: Boolean(env.AADOS_MICROSOFT_CLIENT_ID || env.AADOS_MICROSOFT_CLIENT_SECRET) };
+  return { clientId, clientSecret };
 }
 
 async function json(response: Response) {

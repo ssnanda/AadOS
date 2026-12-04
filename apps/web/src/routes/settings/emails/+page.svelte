@@ -7,6 +7,8 @@
   let zohoAccounts = $derived(data.accounts.filter((a) => a.provider === 'zoho').sort((a, b) => a.email.localeCompare(b.email)));
   let gmailAccounts = $derived(data.accounts.filter((a) => a.provider === 'gmail').sort((a, b) => a.email.localeCompare(b.email)));
   let outlookAccounts = $derived(data.accounts.filter((a) => a.provider === 'outlook').sort((a, b) => a.email.localeCompare(b.email)));
+  let selectedProvider = $state<'zoho' | 'gmail' | 'outlook'>(data.accounts.some((a) => a.provider === 'zoho') ? 'zoho' : data.accounts.some((a) => a.provider === 'gmail') ? 'gmail' : 'outlook');
+  let selectedAccount = $state('');
   let homepageUrl = $derived(data.zohoRedirect.replace('/oauth/zoho/callback', ''));
   async function copy(value: string) { await navigator.clipboard.writeText(value); }
   // Sync checkboxes save the moment they change (no Save button); the page keeps its scroll position.
@@ -40,13 +42,27 @@
 </li>{/each}</ul>{/if}{/snippet}
 <svelte:head><title>Emails &amp; Calendar · Settings · AadOS</title></svelte:head>
 <main><header><a href="/settings">← Settings</a><div><h1>Emails &amp; Calendar</h1><p>Connect accounts and tick what AadOS syncs for each: email, calendar, or both.</p></div></header>{#if error}<div class="alert">{error}</div>{/if}
-<div class="connections-head"><h2 class="vh" id="connections">Connected accounts <small>{data.accounts.length}</small></h2><div class="add-menu"><button class="add-trigger" type="button" aria-haspopup="menu">＋ Add</button><div class="add-options" role="menu">
+<div class="connections-head"><h2 class="vh" id="connections">Connected accounts <small>{data.accounts.length}</small></h2><div class="add-menu"><button class="add-trigger" type="button" aria-haspopup="true">＋ Add</button><div class="add-options">
   <form method="POST" action="?/connectZoho"><button><span class="zoho">Z</span>Zoho Mail</button></form>
   <form method="POST" action="?/connectGmail"><button><span class="gmail">G</span>Gmail</button></form>
-  <form method="POST" action="?/connectOutlook"><button><span class="outlook">O</span>Outlook.com</button></form>
-  <form method="POST" action="?/connectOutlook"><button><span class="outlook">M</span>Microsoft 365</button></form>
+  {#if data.outlookConfigured}
+    <form method="POST" action="?/connectOutlook"><button><span class="outlook">O</span>Outlook.com</button></form>
+    <form method="POST" action="?/connectOutlook"><button><span class="outlook">M</span>Microsoft 365</button></form>
+  {:else}
+    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Shared Microsoft OAuth credentials are not configured"><span class="outlook">O</span>Outlook.com <small>Setup needed</small></button>
+    <button class="unavailable" type="button" onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }} title="Shared Microsoft OAuth credentials are not configured"><span class="outlook">M</span>Microsoft 365 <small>Setup needed</small></button>
+  {/if}
 </div></div></div>
-<section class="conn" id="zoho"><details class="outer"><summary><div class="provider"><span class="zoho">Z</span><div><h2>Zoho Mail</h2><p>{zohoAccounts.length?`${zohoAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={zohoAccounts.length>0} title={zohoAccounts.length?'Connected':'Not connected'}></i></div></summary>{@render accountList(zohoAccounts)}
+<div class="connections-layout"><nav class="account-tree" aria-label="Connected email accounts">
+  <button class:active={selectedProvider === 'zoho' && !selectedAccount} onclick={() => { selectedProvider = 'zoho'; selectedAccount = ''; }}><span class="branch">▾</span><span class="zoho icon">Z</span><strong>Zoho Mail</strong><small>{zohoAccounts.length}</small></button>
+  <ul>{#each zohoAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'zoho'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
+  <button class:active={selectedProvider === 'gmail' && !selectedAccount} onclick={() => { selectedProvider = 'gmail'; selectedAccount = ''; }}><span class="branch">▾</span><span class="gmail icon">G</span><strong>Gmail</strong><small>{gmailAccounts.length}</small></button>
+  <ul>{#each gmailAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'gmail'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
+  <button class:active={selectedProvider === 'outlook' && !selectedAccount} onclick={() => { selectedProvider = 'outlook'; selectedAccount = ''; }}><span class="branch">▾</span><span class="outlook icon">O</span><strong>Microsoft</strong><small>{outlookAccounts.length}</small></button>
+  <ul>{#each outlookAccounts as a (a.id)}<li><button class:active={selectedAccount === a.id} onclick={() => { selectedProvider = 'outlook'; selectedAccount = a.id; }} title={a.email}>└ {a.email}</button></li>{/each}</ul>
+</nav><div class="provider-panel">
+{#if selectedProvider === 'zoho'}
+<section class="conn" id="zoho"><div class="outer"><div class="provider"><span class="zoho">Z</span><div><h2>Zoho Mail</h2><p>{zohoAccounts.length?`${zohoAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={zohoAccounts.length>0} title={zohoAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? zohoAccounts.filter((a) => a.id === selectedAccount) : zohoAccounts)}
 <details class="setup" open={!data.configured}><summary>Zoho API Console app credentials &amp; setup</summary><ol>
   <li><a href="https://api-console.zoho.com/" target="_blank" rel="noreferrer">Open Zoho API Console ↗</a> and sign in with the personal Zoho account you will connect.</li>
   <li>Select <strong>Add Client</strong>, then <strong>Server-based Applications</strong>.</li>
@@ -55,8 +71,9 @@
   <li>Choose the data center matching the account domain: <code>zoho.com</code> → <code>com</code>, <code>zoho.eu</code> → <code>eu</code>, and so on.</li>
   <li>Save, then connect Zoho. AadOS requests read-only access to accounts, regular folders, and messages. No Organization ID is needed.</li>
 </ol>
-<form method="POST" action="?/saveZoho" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.configured?'Saved — leave blank to keep':''}></label><label>Data center<select name="dataCenter" value={data.dataCenter}><option>com</option><option>eu</option><option>in</option><option>com.au</option><option>jp</option><option>ca</option><option>sa</option></select></label><label>Redirect URI<input value={data.zohoRedirect} readonly></label><button>Save Zoho</button></form></details>{#if zohoAccounts.length}<p class="hint">For a different Zoho login, sign out of Zoho first or use a private window.</p>{/if}</details></section>
-<section class="conn" id="gmail"><details class="outer"><summary><div class="provider"><span class="gmail">G</span><div><h2>Gmail</h2><p>{gmailAccounts.length?`${gmailAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={gmailAccounts.length>0} title={gmailAccounts.length?'Connected':'Not connected'}></i></div></summary>{@render accountList(gmailAccounts)}
+<form method="POST" action="?/saveZoho" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.configured?'Saved — leave blank to keep':''}></label><label>Data center<select name="dataCenter" value={data.dataCenter}><option>com</option><option>eu</option><option>in</option><option>com.au</option><option>jp</option><option>ca</option><option>sa</option></select></label><label>Redirect URI<input value={data.zohoRedirect} readonly></label><button>Save Zoho</button></form></details>{#if zohoAccounts.length}<p class="hint">For a different Zoho login, sign out of Zoho first or use a private window.</p>{/if}</div></section>
+{:else if selectedProvider === 'gmail'}
+<section class="conn" id="gmail"><div class="outer"><div class="provider"><span class="gmail">G</span><div><h2>Gmail</h2><p>{gmailAccounts.length?`${gmailAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={gmailAccounts.length>0} title={gmailAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? gmailAccounts.filter((a) => a.id === selectedAccount) : gmailAccounts)}
 <details class="setup" open={!data.gmailConfigured}><summary>Google Cloud OAuth app credentials &amp; setup</summary><ol>
   <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">Open Gmail API in Google Cloud ↗</a>, select or create a project, and enable the API. Enable the <a href="https://console.cloud.google.com/apis/library/people.googleapis.com" target="_blank" rel="noreferrer">People API ↗</a> in the same project.</li>
   <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform ↗</a>. Configure the app as <strong>External</strong>, use <strong>AadOS</strong> as the app name, and add your email as the support and developer contact.</li>
@@ -66,20 +83,14 @@
   <li>Set the name, then find <strong>Authorized redirect URIs</strong>, select <strong>+ Add URI</strong>, and paste the redirect URI below. <strong>Authorized JavaScript origins can stay empty.</strong><div class="values"><span>Client name</span><code>AadOS</code><button type="button" onclick={() => copy('AadOS')}>Copy</button><span>Authorized redirect URI</span><code>{data.gmailRedirect}</code><button type="button" onclick={() => copy(data.gmailRedirect)}>Copy</button></div></li>
   <li>Create the client, copy its Client ID and Client Secret below, save, then connect Gmail. AadOS reads regular user labels and messages only.</li>
 </ol>
-<form method="POST" action="?/saveGmail" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.gmailConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.gmailRedirect} readonly></label><button>Save Gmail</button></form></details></details></section>
+<form method="POST" action="?/saveGmail" class="grid"><label>Client ID<input name="clientId" required></label><label>Client secret<input name="clientSecret" type="password" placeholder={data.gmailConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.gmailRedirect} readonly></label><button>Save Gmail</button></form></details></div></section>
 
-<section class="conn" id="outlook"><details class="outer"><summary><div class="provider"><span class="outlook">O</span><div><h2>Outlook &amp; Microsoft 365</h2><p>{outlookAccounts.length?`${outlookAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={outlookAccounts.length>0} title={outlookAccounts.length?'Connected':'Not connected'}></i></div></summary>{@render accountList(outlookAccounts)}
-{#if !data.outlookManaged}
-<details class="setup" open={!data.outlookConfigured}><summary>Microsoft OAuth app credentials &amp; setup</summary><ol>
-  <li><a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Open Microsoft Entra app registrations ↗</a>, choose <strong>New registration</strong>, and name it <strong>AadOS</strong>.</li>
-  <li>For supported account types, choose <strong>Accounts in any organizational directory and personal Microsoft accounts</strong>. This supports Outlook.com, Hotmail, Live, and Microsoft 365 work accounts.</li>
-  <li>Under Redirect URI choose <strong>Web</strong> and paste <code>{data.outlookRedirect}</code>.</li>
-  <li>Under API permissions add Microsoft Graph delegated permissions <code>Mail.ReadWrite</code> and <code>Mail.Send</code>.</li>
-  <li>Under Certificates &amp; secrets create a client secret. Copy its <strong>Value</strong> (not its Secret ID), then save both values below.</li>
-</ol>
-<form method="POST" action="?/saveOutlook" class="grid"><label>Application (client) ID<input name="clientId" required></label><label>Client secret value<input name="clientSecret" type="password" placeholder={data.outlookConfigured?'Saved — leave blank to keep':''}></label><label class="wide">Redirect URI<input value={data.outlookRedirect} readonly></label><button>Save Microsoft</button></form></details>
+{:else}
+<section class="conn" id="outlook"><div class="outer"><div class="provider"><span class="outlook">O</span><div><h2>Outlook &amp; Microsoft 365</h2><p>{outlookAccounts.length?`${outlookAccounts.length} connected`:'Not connected'}</p></div><i class="dot" class:ok={outlookAccounts.length>0} title={outlookAccounts.length?'Connected':'Not connected'}></i></div>{@render accountList(selectedAccount ? outlookAccounts.filter((a) => a.id === selectedAccount) : outlookAccounts)}
+{#if !data.outlookConfigured}<div class="alert compact">Shared Microsoft OAuth is not configured on the AadOS server. Outlook.com and Microsoft 365 cannot be added until the client ID and secret are installed.</div>{/if}
+<p class="hint">Personal Outlook.com, Hotmail, and Live accounts are supported. Work accounts may require administrator approval.</p></div></section>
 {/if}
-<p class="hint">Personal Outlook.com, Hotmail, and Live accounts are supported. Work accounts may require administrator approval.</p></details></section>
+</div></div>
 
 </main>
 <style>
@@ -91,11 +102,15 @@
   .conn{padding:16px 20px}
   .connections-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}.vh{margin:0;scroll-margin-top:12px;font-size:16px}.vh small{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:5px;border-radius:99px;background:#e9edff;color:#3157de;font-size:11px}
   .add-menu{position:relative}.add-trigger{background:#3157de;color:#fff;font-weight:700;cursor:pointer}.add-options{position:absolute;z-index:20;right:0;top:calc(100% + 6px);display:none;min-width:190px;padding:6px;background:#fff;border:1px solid #dfe4ee;border-radius:10px;box-shadow:0 12px 30px #26375d24}.add-menu:hover .add-options,.add-menu:focus-within .add-options{display:grid}.add-options form{margin:0}.add-options button{display:flex;width:100%;align-items:center;gap:9px;border:0;padding:9px;background:transparent;text-align:left;cursor:pointer}.add-options button:hover,.add-options button:focus{background:#f3f5fa}.add-options span{width:24px;height:24px;display:grid;place-items:center;border-radius:6px;font-weight:800}
+  .add-options .unavailable{color:#8a95a8}.add-options .unavailable small{margin-left:auto;font-size:9px}
+  .connections-layout{display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);gap:16px;align-items:start}.provider-panel{min-width:0}.provider-panel .conn{margin:0}
+  .account-tree{position:sticky;top:12px;overflow:hidden;background:#fff;border:1px solid #e3e8f1;border-radius:14px;padding:8px}.account-tree>button{display:grid;grid-template-columns:14px 28px minmax(0,1fr) auto;align-items:center;gap:7px;width:100%;border:0;padding:8px;text-align:left;cursor:pointer}.account-tree>button.active{background:#eef1ff;color:#3157de}.account-tree .branch{color:#8a95a8}.account-tree .icon{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;font-weight:800}.account-tree>button small{font-size:10px}.account-tree ul{list-style:none;margin:0;padding:2px 4px 8px 43px}.account-tree li button{display:block;overflow:hidden;width:100%;border:0;padding:5px 7px;background:transparent;color:#66728a;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.account-tree li button:hover,.account-tree li button.active{color:#3157de;background:#f5f6fb}
   .accounts{list-style:none;margin:0 0 14px;padding:0;display:grid;gap:6px}.accounts li{border:1px solid #e7ebf2;border-radius:9px;padding:9px 12px;display:grid;gap:6px}
   .ahead{display:flex;gap:7px;align-items:center;flex-wrap:wrap;min-width:0}.ahead strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}.ahead small{color:#8a95a8;font-size:11px;margin-left:auto}
   .pill{font-size:10px;font-weight:800;border-radius:99px;padding:2px 8px;background:#fff4df;color:#a1752a}.pill.ok{background:#e3f6f3;color:#0f7f74}
   .acts{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.acts form{margin:0}.acts button{padding:4px 9px;font-size:11px;border-radius:7px}.acts .sp{flex:1}.quiet{border-color:transparent!important;background:transparent!important}
   .accounts small,.hint{color:#8a95a8;font-size:11px}.accounts .err{color:#a5414d}.hint{margin:8px 0 0}.danger{color:#a5414d}
+  .alert.compact{margin:8px 0;padding:9px 11px;font-size:12px}
   
   .setup{border:1px solid #e3e8f1;border-radius:10px;margin:0 0 18px}
   .setup summary{cursor:pointer;padding:12px 14px;font-weight:700;color:#43516c}
@@ -107,4 +122,4 @@
   .values code{overflow:auto;background:#f4f6fa;border-radius:6px;padding:8px}
   .values button{padding:7px 10px;color:#3157de}
   @media(max-width:650px){.values{grid-template-columns:1fr}.values button{justify-self:start}}
-main{max-width:900px;margin:auto;padding:32px;color:#29344c}header{display:flex;gap:24px;margin-bottom:25px}header a,.workflows{color:#3157de;text-decoration:none}h1{margin:0}header p,.provider p{color:#8a95a8}.alert{padding:11px;background:#fff0f1;color:#a5414d;border-radius:8px}section{background:#fff;border:1px solid #e3e8f1;border-radius:14px;padding:20px;margin:16px 0}.provider{display:flex;gap:12px;align-items:center;margin-bottom:17px}.provider span{width:38px;height:38px;display:grid;place-items:center;border-radius:10px;font-weight:800}.zoho{background:#eef1ff;color:#3157de}.gmail{background:#fff0ee;color:#d94d43}.outlook{background:#e8f3ff;color:#0878d1}.provider h2,.provider p{margin:2px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:grid;gap:6px;font-size:11px;font-weight:700}.wide{grid-column:span 2}input,select{border:1px solid #dbe1eb;border-radius:8px;padding:10px}.actions{display:flex;gap:8px;margin-top:13px}.actions form{margin:0}button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:9px 13px}.primary{background:#3157de;color:#fff}.workflows{display:block;margin-top:20px}@media(max-width:650px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}}</style>
+main{max-width:1180px;margin:auto;padding:32px;color:#29344c}header{display:flex;gap:24px;margin-bottom:25px}header a,.workflows{color:#3157de;text-decoration:none}h1{margin:0}header p,.provider p{color:#8a95a8}.alert{padding:11px;background:#fff0f1;color:#a5414d;border-radius:8px}section{background:#fff;border:1px solid #e3e8f1;border-radius:14px;padding:20px;margin:16px 0}.provider{display:flex;gap:12px;align-items:center;margin-bottom:17px}.provider span{width:38px;height:38px;display:grid;place-items:center;border-radius:10px;font-weight:800}.zoho{background:#eef1ff;color:#3157de}.gmail{background:#fff0ee;color:#d94d43}.outlook{background:#e8f3ff;color:#0878d1}.provider h2,.provider p{margin:2px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:grid;gap:6px;font-size:11px;font-weight:700}.wide{grid-column:span 2}input,select{border:1px solid #dbe1eb;border-radius:8px;padding:10px}.actions{display:flex;gap:8px;margin-top:13px}.actions form{margin:0}button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:9px 13px}.primary{background:#3157de;color:#fff}.workflows{display:block;margin-top:20px}@media(max-width:760px){.connections-layout{grid-template-columns:1fr}.account-tree{position:static}.grid{grid-template-columns:1fr}.wide{grid-column:auto}}</style>
