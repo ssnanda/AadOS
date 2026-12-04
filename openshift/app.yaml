@@ -320,6 +320,18 @@ objects:
                       name: aados-api-secrets
                       key: internal-api-token
                       optional: true
+                - name: AADOS_MICROSOFT_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: aados-api-secrets
+                      key: microsoft-client-id
+                      optional: true
+                - name: AADOS_MICROSOFT_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: aados-api-secrets
+                      key: microsoft-client-secret
+                      optional: true
               volumeMounts:
                 - name: web-data
                   mountPath: /data/aados

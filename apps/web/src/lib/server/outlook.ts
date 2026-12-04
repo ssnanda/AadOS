@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { env } from '$env/dynamic/private';
 import { addFlow, consumeFlow } from './oauth-state';
 import { accountId, applyUnread, knownMessageIds, pipelineFolders, pruneFolderWindow, removeFromFolder, type AadOSState, type MailAccount, type PageResult, type Pipeline, type PipelineItem } from './aados-store';
 import { clean, parseMessage } from './pipeline-parser';
@@ -12,6 +13,12 @@ const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'Mail.ReadWrite', 'Mail.Send'];
 const immutable = { Prefer: 'IdType="ImmutableId"' };
 
+export function outlookCredentials(state: AadOSState) {
+  const clientId = (env.AADOS_MICROSOFT_CLIENT_ID || state.outlook.clientId || '').trim();
+  const clientSecret = (env.AADOS_MICROSOFT_CLIENT_SECRET || state.outlook.clientSecret || '').trim();
+  return { clientId, clientSecret, managed: Boolean(env.AADOS_MICROSOFT_CLIENT_ID || env.AADOS_MICROSOFT_CLIENT_SECRET) };
+}
+
 async function json(response: Response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error_description || body.error?.message || `Microsoft Graph HTTP ${response.status}`);
@@ -19,15 +26,19 @@ async function json(response: Response) {
 }
 
 export function beginOutlookOAuth(state: AadOSState, redirectUri: string, opts: { loginHint?: string; owner?: string } = {}) {
+  const { clientId, clientSecret } = outlookCredentials(state);
+  if (!clientId || !clientSecret) throw new Error('Microsoft account connection is not configured.');
   const token = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url');
   addFlow((state.outlook.pending ||= {}), token, verifier, Date.now(), opts.owner);
-  return `${AUTH}/authorize?${new URLSearchParams({ client_id: state.outlook.clientId, response_type: 'code', redirect_uri: redirectUri, response_mode: 'query', scope: SCOPES.join(' '), state: token, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', prompt: 'select_account', ...(opts.loginHint ? { login_hint: opts.loginHint } : {}) })}`;
+  return `${AUTH}/authorize?${new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirectUri, response_mode: 'query', scope: SCOPES.join(' '), state: token, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', prompt: 'select_account', ...(opts.loginHint ? { login_hint: opts.loginHint } : {}) })}`;
 }
 
 export async function finishOutlookOAuth(state: AadOSState, code: string, returnedState: string, redirectUri: string) {
+  const { clientId, clientSecret } = outlookCredentials(state);
+  if (!clientId || !clientSecret) throw new Error('Microsoft account connection is not configured.');
   const flow = consumeFlow((state.outlook.pending ||= {}), returnedState);
   if (!flow) throw new Error('Outlook OAuth state is invalid or expired');
-  const tokens = await json(await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: state.outlook.clientId, client_secret: state.outlook.clientSecret, code, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: flow.verifier || '' }), signal: AbortSignal.timeout(15_000) }));
+  const tokens = await json(await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: flow.verifier || '' }), signal: AbortSignal.timeout(15_000) }));
   const account: MailAccount = { id: '', provider: 'outlook', email: '', remoteId: '', accessToken: String(tokens.access_token || ''), refreshToken: String(tokens.refresh_token || ''), expiresAt: Date.now() + Number(tokens.expires_in || 3600) * 1000, folders: [], canModify: true, canSend: true };
   await discoverOutlookFolders(state, account);
   account.id = accountId('outlook', account.email);
@@ -44,7 +55,9 @@ export async function outlookAccessToken(state: AadOSState, account: MailAccount
   if (account.accessToken && account.expiresAt > Date.now() + 60_000) return account.accessToken;
   if (!account.refreshToken) throw new Error(`Outlook account ${account.email} is not connected`);
   try {
-    const tokens = await json(await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: state.outlook.clientId, client_secret: state.outlook.clientSecret, refresh_token: account.refreshToken, grant_type: 'refresh_token', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) }));
+    const { clientId, clientSecret } = outlookCredentials(state);
+    if (!clientId || !clientSecret) throw new Error('Microsoft account connection is not configured.');
+    const tokens = await json(await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: account.refreshToken, grant_type: 'refresh_token', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) }));
     account.accessToken = String(tokens.access_token || ''); account.expiresAt = Date.now() + Number(tokens.expires_in || 3600) * 1000;
     if (tokens.refresh_token) account.refreshToken = String(tokens.refresh_token);
     return account.accessToken;
