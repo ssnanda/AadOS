@@ -3,6 +3,7 @@
 // Mailboxes are only READ here; nothing is sent, moved or marked.
 import { readState, updateState, updateStateDetached, type AadOSState, type Pipeline, type PipelineItem } from '../aados-store';
 import { fetchGmailAttachment, fetchGmailBody, listGmailAttachments, syncGmailPipeline } from '../gmail';
+import { fetchOutlookAttachment, fetchOutlookBody, listOutlookAttachments } from '../outlook';
 import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, syncPipeline as syncZohoPipeline } from '../zoho';
 import { extractText } from '../documents/extract';
 import { sniff } from '../documents/validate';
@@ -67,17 +68,17 @@ async function readEmail(s: AadOSState, pipeline: Pipeline, item: PipelineItem):
   const account = s.accounts.find((a) => a.id === ownerOf(s, item));
   if (!account) throw new Error('Account not connected.');
   const own = s.items.find((i) => i.id === item.id) || item;
-  const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, own) : await fetchZohoBody(s, account, pipeline, own, { inlineImages: false });
+  const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, own) : account.provider === 'outlook' ? await fetchOutlookBody(s, account, own.messageId) : await fetchZohoBody(s, account, pipeline, own, { inlineImages: false });
   const body = (b.text || htmlToText(b.html) || own.summary || '').trim();
   const sources: ReadSource[] = [{ label: 'Email body', text: body }];
   const names: string[] = [];
-  const list = await (account.provider === 'gmail' ? listGmailAttachments(s, account, own.messageId) : listZohoAttachments(s, account, own.folderId || '', own.messageId)).catch(() => []);
+  const list = await (account.provider === 'gmail' ? listGmailAttachments(s, account, own.messageId) : account.provider === 'outlook' ? listOutlookAttachments(s, account, own.messageId) : listZohoAttachments(s, account, own.folderId || '', own.messageId)).catch(() => []);
   const pdfs = list.filter((a) => a.mime.toLowerCase() === 'application/pdf' || a.name.toLowerCase().endsWith('.pdf'));
   const others = list.filter((a) => !pdfs.includes(a)).slice(0, MAX_OTHER_ATTACHMENTS);
   for (const a of [...pdfs, ...others]) {
     if (a.size > MAX_ATTACHMENT_BYTES) { names.push(`${a.name} (too large)`); continue; }
     try {
-      const bytes = account.provider === 'gmail' ? await fetchGmailAttachment(s, account, own.messageId, a.id) : await fetchZohoAttachment(s, account, own.folderId || '', own.messageId, a.id);
+      const bytes = account.provider === 'gmail' ? await fetchGmailAttachment(s, account, own.messageId, a.id) : account.provider === 'outlook' ? await fetchOutlookAttachment(s, account, own.messageId, a.id) : await fetchZohoAttachment(s, account, own.folderId || '', own.messageId, a.id);
       const mime = sniff(bytes);
       const ex = mime ? await extractText(bytes, mime) : null;
       if (ex?.status === 'done' && ex.text.trim()) {

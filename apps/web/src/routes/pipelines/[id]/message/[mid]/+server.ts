@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { readState, updateState, type MailAccount } from '$lib/server/aados-store';
 import { fetchZohoBody, setZohoUnread } from '$lib/server/zoho';
 import { fetchGmailBody, setGmailUnread } from '$lib/server/gmail';
+import { fetchOutlookBody, setOutlookUnread } from '$lib/server/outlook';
 import { canSeeAccount } from '$lib/server/auth';
 import { bodyKey, cachedBody, remember, type Body } from '$lib/server/email-bodies';
 import { recordUndo } from '$lib/server/mail-undo';
@@ -42,7 +43,7 @@ async function markReadInMailbox(pipelineId: string, messageId: string) {
   const account = item && state.accounts.find((a) => a.id === (item.accountId || pipeline?.accountId));
   if (!item || !account?.canModify || item.unread === false) return;
   const token = account.accessToken;
-  await (account.provider === 'gmail' ? setGmailUnread : setZohoUnread)(state, account, [messageId], false);
+  await (account.provider === 'gmail' ? setGmailUnread : account.provider === 'outlook' ? setOutlookUnread : setZohoUnread)(state, account, [messageId], false);
   await updateState((s) => {
     const a = s.accounts.find((x) => x.id === account.id);
     if (!a) return;
@@ -82,7 +83,7 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
     const account = state.accounts.find((entry) => entry.id === (item.accountId || pipeline.accountId));
     if (!account) throw new Error('The account for this view is no longer connected.');
     const token = account.accessToken, folderId = item.folderId;
-    body = account.provider === 'gmail' ? await fetchGmailBody(state, account, item) : await fetchZohoBody(state, account, pipeline, item);
+    body = account.provider === 'gmail' ? await fetchGmailBody(state, account, item) : account.provider === 'outlook' ? await fetchOutlookBody(state, account, item.messageId) : await fetchZohoBody(state, account, pipeline, item);
     const markSeen = !prefetch && (!item.seen || item.unread !== false);
     const tokenChanged = account.accessToken !== token, folderFound = item.folderId !== folderId ? item.folderId : undefined;
     if (markSeen || tokenChanged || folderFound) persist(params.id, params.mid, { seen: markSeen, folderId: folderFound, account: tokenChanged ? account : undefined });

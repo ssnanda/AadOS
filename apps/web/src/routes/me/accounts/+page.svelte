@@ -20,7 +20,7 @@
   </div>
   <ul>{#each data.accounts as a (a.id)}
     <li class="card">
-      <div class="head"><strong>{a.email}</strong><span class="pill">{a.provider === 'gmail' ? 'Gmail' : 'Zoho'}</span><span class="sp"></span>
+      <div class="head"><strong>{a.email}</strong><span class="pill">{a.provider === 'gmail' ? 'Gmail' : a.provider === 'outlook' ? 'Outlook' : 'Zoho'}</span><span class="sp"></span>
         <form method="POST" action="?/disconnect" use:enhance={({ cancel }) => { if (!confirm(`Disconnect ${a.email} from AadOS?`)) cancel(); }}><input type="hidden" name="id" value={a.id}><button class="danger">Disconnect</button></form></div>
       {#if a.lastError}<small class="err">{a.lastError}</small>{/if}{#if a.calendarError}<small class="err">Calendar: {a.calendarError}</small>{/if}
       <div class="sync">

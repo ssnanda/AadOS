@@ -15,7 +15,7 @@ defmodule AadOS.Api.Mail.Importer do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     account_rows =
-      for a <- accounts, a["provider"] in ["gmail", "zoho"] do
+      for a <- accounts, a["provider"] in ["gmail", "zoho", "outlook"] do
         %{id: a["id"], provider: a["provider"], email: a["email"] || "", remote_id: a["remoteId"] || "",
           paused: a["paused"] == true, last_sync_at: parse_time(a["lastSync"]), last_error: blank_to_nil(a["lastError"]),
           inserted_at: now, updated_at: now}

@@ -12,6 +12,7 @@ import { applyToMailbox } from '$lib/server/mail-actions';
 import { findRow } from '$lib/server/ai/email-service';
 import { fetchGmailAttachment, listGmailAttachments } from '$lib/server/gmail';
 import { fetchZohoAttachment, listZohoAttachments } from '$lib/server/zoho';
+import { fetchOutlookAttachment, listOutlookAttachments } from '$lib/server/outlook';
 import { keyAllowed } from '$lib/server/scope';
 
 // One JSON endpoint for every Asana action on the Asana pages and the email reader. Asana is called directly
@@ -61,7 +62,7 @@ async function emailAttachments(key: string) {
   await updateStateDetached(async (st) => {
     const account = st.accounts.find((a) => a.id === r.accountId), item = st.items.find((i) => i.id === r.id);
     if (!account || !item) throw new Error('Account not connected.');
-    list = account.provider === 'gmail' ? await listGmailAttachments(st, account, item.messageId) : await listZohoAttachments(st, account, item.folderId || '', item.messageId);
+    list = account.provider === 'gmail' ? await listGmailAttachments(st, account, item.messageId) : account.provider === 'outlook' ? await listOutlookAttachments(st, account, item.messageId) : await listZohoAttachments(st, account, item.folderId || '', item.messageId);
   });
   return list;
 }
@@ -177,7 +178,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
               await updateStateDetached(async (st) => {
                 const account = st.accounts.find((x) => x.id === r?.accountId), item = st.items.find((i) => i.id === r?.id);
                 if (!account || !item) throw new Error('Account not connected.');
-                bytes = account.provider === 'gmail' ? await fetchGmailAttachment(st, account, item.messageId, a.id) : await fetchZohoAttachment(st, account, item.folderId || '', item.messageId, a.id);
+                bytes = account.provider === 'gmail' ? await fetchGmailAttachment(st, account, item.messageId, a.id) : account.provider === 'outlook' ? await fetchOutlookAttachment(st, account, item.messageId, a.id) : await fetchZohoAttachment(st, account, item.folderId || '', item.messageId, a.id);
               });
               await asana.uploadAttachment(c, task.gid, a.name, a.mime, bytes); ok.push(a.name);
             } catch (e) { failed.push(`${a.name} (${e instanceof Error ? e.message : 'failed'})`); }

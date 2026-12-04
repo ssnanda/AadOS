@@ -1,6 +1,7 @@
 import { pipelineFolders, type AadOSState, type Pipeline } from './aados-store';
 import { liveZohoFolder, liveZohoUnread, searchZoho, syncPipeline } from './zoho';
 import { liveGmailLabel, liveGmailUnread, searchGmail, syncGmailPipeline } from './gmail';
+import { liveOutlookFolder, liveOutlookUnread, searchOutlook, syncOutlookPipeline } from './outlook';
 
 /**
  * Sync the folders of a view across its accounts and providers; records per-account health.
@@ -12,8 +13,9 @@ export async function syncView(state: AadOSState, pipeline: Pipeline, options: {
   try {
     const zoho = await syncPipeline(state, pipeline, only);
     const gmail = await syncGmailPipeline(state, pipeline, only);
+    const outlook = await syncOutlookPipeline(state, pipeline, only);
     for (const account of accounts) { account.lastSync = new Date().toISOString(); account.lastError = ''; }
-    return { scanned: zoho.scanned + gmail.scanned, added: zoho.added + gmail.added };
+    return { scanned: zoho.scanned + gmail.scanned + outlook.scanned, added: zoho.added + gmail.added + outlook.added };
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : 'Sync failed';
     for (const account of accounts) account.lastError = message;
@@ -57,8 +59,8 @@ export async function syncLive(state: AadOSState, scope: LiveScope, allowed?: Se
     const account = state.accounts.find((item) => item.id === target.accountId);
     if (!account) continue;
     try {
-      const result = account.provider === 'gmail'
-        ? await liveGmailLabel(state, account, target.pipeline, target.folderId)
+      const result = account.provider === 'gmail' ? await liveGmailLabel(state, account, target.pipeline, target.folderId)
+        : account.provider === 'outlook' ? await liveOutlookFolder(state, account, target.pipeline, target.folderId)
         : await liveZohoFolder(state, account, target.pipeline, target.folderId);
       added += result.added; removed += result.removed;
       account.lastSync = target.pipeline.lastSync = new Date().toISOString();
@@ -77,7 +79,7 @@ export async function syncLive(state: AadOSState, scope: LiveScope, allowed?: Se
       // "a OR b" runs one provider search per term (each search keys on a single sender address), e.g. the P2P tab's
       // Cash App + Zelle senders.
       for (const term of q.split(/\s+OR\s+/).map((t) => t.trim()).filter((t) => t.length >= 2)) {
-        try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, term) : await searchZoho(state, account, inbox, term)).added; } catch { failed++; }
+        try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, term) : account.provider === 'outlook' ? await searchOutlook(state, account, inbox, term) : await searchZoho(state, account, inbox, term)).added; } catch { failed++; }
       }
     }
   }
@@ -87,7 +89,7 @@ export async function syncLive(state: AadOSState, scope: LiveScope, allowed?: Se
     await Promise.all(state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id)).map(async (account) => {
       const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
       if (!inbox) return;
-      try { added += (await (account.provider === 'gmail' ? liveGmailUnread : liveZohoUnread)(state, account, inbox, scope.force)).added; }
+      try { added += (account.provider === 'gmail' ? await liveGmailUnread(state, account, inbox, scope.force) : account.provider === 'outlook' ? await liveOutlookUnread(state, account, inbox) : await liveZohoUnread(state, account, inbox, scope.force)).added; }
       catch (cause) { failed++; account.lastError = cause instanceof Error ? cause.message : 'Unread sync failed'; }
     }));
   }

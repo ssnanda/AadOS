@@ -12,8 +12,8 @@ export function splitState(state: AadOSState): { doc: Record<string, unknown>; c
     credentials[`account:${account.id}`] = { accessToken: account.accessToken || '', refreshToken: account.refreshToken || '', expiresAt: account.expiresAt || 0 };
     account.accessToken = ''; account.refreshToken = ''; account.expiresAt = 0;
   }
-  credentials['app:zoho'] = doc.zoho; credentials['app:gmail'] = doc.gmail;
-  doc.zoho = {}; doc.gmail = {};
+  credentials['app:zoho'] = doc.zoho; credentials['app:gmail'] = doc.gmail; credentials['app:outlook'] = doc.outlook;
+  doc.zoho = {}; doc.gmail = {}; doc.outlook = {};
   // AJMCP token and RustFS keys (Settings → AI / Storage) are secrets too.
   if (doc.integrations) { credentials['app:integrations'] = doc.integrations; delete doc.integrations; }
   return { doc, credentials };
@@ -27,6 +27,7 @@ export function assembleState(doc: Record<string, any>, credentials: Credentials
   }
   state.zoho = clone(credentials['app:zoho'] || {});
   state.gmail = clone(credentials['app:gmail'] || {});
+  state.outlook = clone(credentials['app:outlook'] || {});
   if (credentials['app:integrations']) state.integrations = clone(credentials['app:integrations']);
   return state;
 }

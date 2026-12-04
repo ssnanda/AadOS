@@ -3,6 +3,7 @@
 import { readState, type AadOSState, type MailAccount } from './aados-store';
 import { gmailAccessToken, setGmailUnread, trashGmailMessage } from './gmail';
 import { setZohoUnread, trashZohoMessage, zohoAccessToken } from './zoho';
+import { outlookAccessToken, setOutlookUnread, trashOutlookMessage } from './outlook';
 
 export type MailOp = 'delete' | 'mark-read' | 'mark-unread';
 const owner = (s: AadOSState, i: { pipelineId: string; accountId?: string }) => i.accountId || s.pipelines.find((p) => p.id === i.pipelineId)?.accountId || '';
@@ -40,14 +41,14 @@ export async function applyToMailbox(op: MailOp, keys: string[]): Promise<{ done
     try {
       if (op === 'delete') {
         // Refresh an expired token once, before the parallel calls (else each call would refresh it).
-        await (account.provider === 'gmail' ? gmailAccessToken(s, account) : zohoAccessToken(s, account));
+        await (account.provider === 'gmail' ? gmailAccessToken(s, account) : account.provider === 'outlook' ? outlookAccessToken(s, account) : zohoAccessToken(s, account));
         await inParallel(list, async (m) => {
-          try { account.provider === 'gmail' ? await trashGmailMessage(s, account, m.messageId) : await trashZohoMessage(s, account, m.folderId, m.messageId); done.push(m.key); }
+          try { account.provider === 'gmail' ? await trashGmailMessage(s, account, m.messageId) : account.provider === 'outlook' ? await trashOutlookMessage(s, account, m.messageId) : await trashZohoMessage(s, account, m.folderId, m.messageId); done.push(m.key); }
           catch (e) { errors.push(`${account.email}: ${e instanceof Error ? e.message : 'could not delete'}`); }
         });
       } else {
         const unread = op === 'mark-unread';
-        account.provider === 'gmail' ? await setGmailUnread(s, account, list.map((m) => m.messageId), unread) : await setZohoUnread(s, account, list.map((m) => m.messageId), unread);
+        account.provider === 'gmail' ? await setGmailUnread(s, account, list.map((m) => m.messageId), unread) : account.provider === 'outlook' ? await setOutlookUnread(s, account, list.map((m) => m.messageId), unread) : await setZohoUnread(s, account, list.map((m) => m.messageId), unread);
         done.push(...list.map((m) => m.key));
       }
     } catch (e) { errors.push(`${account.email}: ${e instanceof Error ? e.message : 'update failed'}`); }

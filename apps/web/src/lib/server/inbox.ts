@@ -20,7 +20,7 @@ export type InboxRow = {
   key: string; id: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; summary: string;
   /** Addresses the message was sent to (lower-case; aliases included). */
   to: string[];
-  unread: boolean; accountId: string; accountEmail: string; provider: 'zoho' | 'gmail' | ''; categories: string[];
+  unread: boolean; accountId: string; accountEmail: string; provider: 'zoho' | 'gmail' | 'outlook' | ''; categories: string[];
   importance: 'high' | 'normal'; action: ActionKind | null; actionReason: string; due: string; reviewed: boolean; followUp: string;
   /** When the payment was marked posted (Cash App) / the ACH failure handled (Rentec); '' = not yet. */
   posted: string;

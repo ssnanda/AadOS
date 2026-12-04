@@ -5,11 +5,12 @@ import type { PageServerLoad } from './$types';
 import { ACCOUNT_DISCONNECTED, hasAccount, pipelineFolders, publicState, readState, updateState, type PipelineParser } from '$lib/server/aados-store';
 import { beginOAuth as beginZoho, discoverAccountAndFolders } from '$lib/server/zoho';
 import { beginGmailOAuth, discoverGmailFolders } from '$lib/server/gmail';
+import { beginOutlookOAuth, discoverOutlookFolders } from '$lib/server/outlook';
 import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); return { ...publicState(state), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, error: url.searchParams.get('error') || '' }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); return { ...publicState(state), outlookConfigured: Boolean(state.outlook.clientId && state.outlook.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '' }; };
 export const actions: Actions = {
   create: async ({ request }) => {
     const form = await request.formData();
@@ -90,9 +91,21 @@ export const actions: Actions = {
     }
     throw redirect(303, target);
   },
+  saveOutlook: async ({ request }) => {
+    const form = await request.formData(), clientId = String(form.get('clientId') || '').trim(), clientSecret = String(form.get('clientSecret') || '').trim();
+    if (!clientId) return fail(400, { error: 'Microsoft Client ID is required.' });
+    await updateState((state) => { state.outlook.clientId = clientId; if (clientSecret) state.outlook.clientSecret = clientSecret; });
+    return { saved: 'outlook' };
+  },
+  connectOutlook: async ({ url }) => {
+    let target = '';
+    try { await updateState((state) => { if (!state.outlook.clientId || !state.outlook.clientSecret) throw new Error('Save Microsoft credentials first.'); target = beginOutlookOAuth(state, `${url.origin}/oauth/outlook/callback`); }); }
+    catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start Outlook connection.' }); }
+    throw redirect(303, target);
+  },
   refreshAccount: async ({ request }) => {
     const id = String((await request.formData()).get('id') || '');
-    try { await updateState(async (s)=>{ const account=s.accounts.find((item)=>item.id===id); if(!account)throw new Error('Account not found.'); if(account.provider==='zoho')await discoverAccountAndFolders(s,account); else await discoverGmailFolders(s,account); }); return {refreshed:id}; }
+    try { await updateState(async (s)=>{ const account=s.accounts.find((item)=>item.id===id); if(!account)throw new Error('Account not found.'); if(account.provider==='zoho')await discoverAccountAndFolders(s,account); else if(account.provider==='gmail') await discoverGmailFolders(s,account); else await discoverOutlookFolders(s,account); }); return {refreshed:id}; }
     catch(c){return fail(400,{error:c instanceof Error?c.message:'Refresh failed.'});}
   },
   // Sync every view/inbox feed that reads this account (only this account's folders).
@@ -133,7 +146,7 @@ export const actions: Actions = {
       await updateState((s) => {
         const a = s.accounts.find((item) => item.id === id);
         if (!a) throw new Error('Account not found.');
-        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), contacts: Boolean(a.contacts), loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
+        target = a.provider === 'gmail' ? beginGmailOAuth(s, `${url.origin}/oauth/gmail/callback`, { calendar: Boolean(a.calendar), contacts: Boolean(a.contacts), loginHint: a.email }) : a.provider === 'outlook' ? beginOutlookOAuth(s, `${url.origin}/oauth/outlook/callback`, { loginHint: a.email }) : beginZoho(s, `${url.origin}/oauth/zoho/callback`, { calendar: Boolean(a.calendar) });
       });
     } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start authorization.' }); }
     throw redirect(303, target);

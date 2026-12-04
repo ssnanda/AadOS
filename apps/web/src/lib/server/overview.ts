@@ -21,6 +21,6 @@ export function overview(input: { rows: InboxRow[]; accounts: { id: string; prov
   return {
     important: important.slice(0, limit), needsReply: needsReply.slice(0, limit), billsRenewals: bills.slice(0, limit), upcoming: upcoming.slice(0, limit),
     counts: { important: important.length, needsReply: needsReply.length, billsRenewals: bills.length, upcoming: upcoming.length },
-    errors: input.accounts.filter((a) => a.lastError).map((a) => ({ id: a.id, label: `${a.provider === 'gmail' ? 'Gmail' : 'Zoho'} · ${a.email}`, message: a.lastError! }))
+    errors: input.accounts.filter((a) => a.lastError).map((a) => ({ id: a.id, label: `${a.provider === 'gmail' ? 'Gmail' : a.provider === 'outlook' ? 'Outlook' : 'Zoho'} · ${a.email}`, message: a.lastError! }))
   };
 }

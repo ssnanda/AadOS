@@ -16,12 +16,12 @@ export type ZohoFolder = { id: string; name: string; path: string; type: string;
 export type Pipeline = {
   id: string;
   name: string;
-  source: 'zoho' | 'gmail';
+  source: 'zoho' | 'gmail' | 'outlook';
   accountId: string;
   folderId: string;
   folderName: string;
   /** Each folder may live in a different account (a view can span accounts); missing = the view's own account/source. */
-  folders: { id: string; name: string; accountId?: string; source?: 'zoho' | 'gmail' }[];
+  folders: { id: string; name: string; accountId?: string; source?: 'zoho' | 'gmail' | 'outlook' }[];
   /** Hidden per-account inbox feed that powers the unified inbox; not shown as a view. */
   system?: boolean;
   parser: PipelineParser;
@@ -80,6 +80,7 @@ export type PipelineItem = {
 // Shared OAuth app credentials per provider; one OAuth client serves many accounts.
 type ZohoState = { clientId: string; clientSecret: string; dataCenter: string; oauthState: string; oauthStateExpiresAt: number; pending?: PendingFlows };
 type GmailState = { clientId: string; clientSecret: string; oauthState: string; oauthStateExpiresAt: number; pkceVerifier?: string; pending?: PendingFlows };
+type OutlookState = { clientId: string; clientSecret: string; pending?: PendingFlows };
 /** Retired local to-do (tasks now live in Asana). Type kept so stored records round-trip untouched. */
 export type Task = {
   id: string; title: string; due: string; done: boolean; createdAt: string; emailKey?: string; priority?: 'high' | 'normal' | 'low'; completedAt?: string;
@@ -89,7 +90,7 @@ export type Prefs = { /** Calendar shown on the Conference Room tab */ roomCalen
 // One connected mailbox. `remoteId` is the Zoho mail account id (unused for Gmail).
 export type MailAccount = {
   id: string;
-  provider: 'zoho' | 'gmail';
+  provider: 'zoho' | 'gmail' | 'outlook';
   email: string;
   remoteId: string;
   accessToken: string;
@@ -147,11 +148,12 @@ export type TabRule = { builtIn: boolean; include: TabRuleCondition[]; exclude: 
 /** 'rent' = the former combined Rent Payments tab; its saved rule now applies to Cash App (see inbox.ts tabRule). */
 export type TabId = 'leads' | 'scans' | 'rentec' | 'cashapp';
 export type LegacyTabId = 'rent';
-export type AadOSState = { /** Owner edits to the inbox tab rules (Settings → Rules → Inbox tabs). */ tabRules?: Partial<Record<TabId | LegacyTabId, TabRule>>; /** Recent undoable mailbox change (Undo / shake to undo). */ mailUndo?: MailUndo[]; /** Email rules (Settings → Rules), their activity log and suggestions the owner dismissed. */ mailRules?: MailRule[]; mailRuleLog?: MailRuleLog[]; mailRuleDismissed?: string[]; /** Weekly review results per view id (cached per email). */ digests?: Record<string, DigestState>; /** Messages stays empty after a local purge until the owner explicitly resyncs. */ messagesPurged?: boolean; /** Messages: address keys moved to Spam (never shown in the main view). */ messageSpam?: string[]; /** Messages: spam senders whose stop reply was delivered — shown under Spam reports, not Spam. */ messageSpamDone?: string[]; /** Messages sender groups: several numbers shown as one contact (e.g. "Notifications Atrium"). */ messageGroups?: { id: string; name: string; addresses: string[] }[]; /** Canned replies for Messages (seeded with defaults on first use). */ messageTemplates?: { id: string; title: string; text: string }[]; asanaTimers?: Record<string, AsanaTimer>; /** iMessage chat guid → when it was last opened in AadOS (ms), for unread. */ messagesRead?: Record<string, number>; zoho: ZohoState; gmail: GmailState; accounts: MailAccount[]; pipelines: Pipeline[]; items: PipelineItem[]; dismissed: string[]; tasks: Task[]; calendars: CalendarInfo[]; events: CalEvent[]; calendarSync: Record<string, string>; calendarDisabled: string[]; reminders: Reminder[]; prefs: Prefs; ai: AiPrefs; aiStatus: AiStatus; notify: { browser: boolean }; integrations: Integrations; storageOk?: string };
+export type AadOSState = { /** Owner edits to the inbox tab rules (Settings → Rules → Inbox tabs). */ tabRules?: Partial<Record<TabId | LegacyTabId, TabRule>>; /** Recent undoable mailbox change (Undo / shake to undo). */ mailUndo?: MailUndo[]; /** Email rules (Settings → Rules), their activity log and suggestions the owner dismissed. */ mailRules?: MailRule[]; mailRuleLog?: MailRuleLog[]; mailRuleDismissed?: string[]; /** Weekly review results per view id (cached per email). */ digests?: Record<string, DigestState>; /** Messages stays empty after a local purge until the owner explicitly resyncs. */ messagesPurged?: boolean; /** Messages: address keys moved to Spam (never shown in the main view). */ messageSpam?: string[]; /** Messages: spam senders whose stop reply was delivered — shown under Spam reports, not Spam. */ messageSpamDone?: string[]; /** Messages sender groups: several numbers shown as one contact (e.g. "Notifications Atrium"). */ messageGroups?: { id: string; name: string; addresses: string[] }[]; /** Canned replies for Messages (seeded with defaults on first use). */ messageTemplates?: { id: string; title: string; text: string }[]; asanaTimers?: Record<string, AsanaTimer>; /** iMessage chat guid → when it was last opened in AadOS (ms), for unread. */ messagesRead?: Record<string, number>; zoho: ZohoState; gmail: GmailState; outlook: OutlookState; accounts: MailAccount[]; pipelines: Pipeline[]; items: PipelineItem[]; dismissed: string[]; tasks: Task[]; calendars: CalendarInfo[]; events: CalEvent[]; calendarSync: Record<string, string>; calendarDisabled: string[]; reminders: Reminder[]; prefs: Prefs; ai: AiPrefs; aiStatus: AiStatus; notify: { browser: boolean }; integrations: Integrations; storageOk?: string };
 
 const emptyState = (): AadOSState => ({
   zoho: { clientId: '', clientSecret: '', dataCenter: 'com', oauthState: '', oauthStateExpiresAt: 0 },
   gmail: { clientId: '', clientSecret: '', oauthState: '', oauthStateExpiresAt: 0 },
+  outlook: { clientId: '', clientSecret: '' },
   accounts: [],
   pipelines: [],
   items: [],
@@ -171,7 +173,7 @@ const emptyState = (): AadOSState => ({
 
 /** A view's folders, each resolved to its own account and provider. */
 export const pipelineFolders = (pipeline: Pipeline) => (pipeline.folders?.length ? pipeline.folders : [{ id: pipeline.folderId, name: pipeline.folderName }])
-  .map((folder) => ({ ...folder, accountId: folder.accountId || pipeline.accountId, source: (folder.source || pipeline.source) as 'zoho' | 'gmail' }));
+  .map((folder) => ({ ...folder, accountId: folder.accountId || pipeline.accountId, source: (folder.source || pipeline.source) as MailAccount['provider'] }));
 /** True if at least one of the view's accounts is still connected. */
 export const hasAccount = (state: AadOSState, pipeline: Pipeline) => pipelineFolders(pipeline).some((folder) => state.accounts.some((account) => account.id === folder.accountId));
 
@@ -227,7 +229,7 @@ function decrypt(value: string): AadOSState {
 }
 
 /** Fill defaults and migrate older shapes; idempotent. Used for both storage backends. */
-export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<string, any>; gmail?: Record<string, any> }): AadOSState {
+export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<string, any>; gmail?: Record<string, any>; outlook?: Record<string, any> }): AadOSState {
   const defaults = emptyState();
   const accounts: MailAccount[] = [...(saved.accounts || [])];
   // Migrate the old single Zoho/Gmail connection into the accounts list.
@@ -241,6 +243,7 @@ export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<stri
     ...defaults, ...saved,
     zoho: { clientId: saved.zoho?.clientId || '', clientSecret: saved.zoho?.clientSecret || '', dataCenter: saved.zoho?.dataCenter || 'com', oauthState: '', oauthStateExpiresAt: 0, pending: saved.zoho?.pending || {} },
     gmail: { clientId: saved.gmail?.clientId || '', clientSecret: saved.gmail?.clientSecret || '', oauthState: saved.gmail?.oauthState || '', oauthStateExpiresAt: saved.gmail?.oauthStateExpiresAt || 0, pkceVerifier: '', pending: saved.gmail?.pending || {} },
+    outlook: { clientId: saved.outlook?.clientId || '', clientSecret: saved.outlook?.clientSecret || '', pending: saved.outlook?.pending || {} },
     accounts,
     dismissed: saved.dismissed || [],
     tasks: saved.tasks || [],

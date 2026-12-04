@@ -1,6 +1,7 @@
 import { readState, updateState, type AadOSState, type MailAccount, type Pipeline, type PipelineItem } from '$lib/server/aados-store';
 import { fetchZohoBody } from '$lib/server/zoho';
 import { fetchGmailBody } from '$lib/server/gmail';
+import { fetchOutlookBody } from '$lib/server/outlook';
 import { isUnread } from '$lib/server/search';
 
 // In-memory cache of email bodies (bodies never change), shared by the preview route and the unread warm-up.
@@ -70,7 +71,7 @@ export async function fetchBodies(state: AadOSState, jobs: Job[], onBody: (job: 
     for (let job = queue.shift(); job; job = queue.shift()) {
       const { item, pipeline, account } = job, key = bodyKey(item.pipelineId, item.messageId), before = item.folderId;
       try {
-        const body = cachedBody(key) ?? (account.provider === 'gmail' ? await fetchGmailBody(state, account, item, { inlineImages: opts.inlineImages ?? true }) : await fetchZohoBody(state, account, pipeline, item, { inlineImages: opts.inlineImages ?? true }));
+        const body = cachedBody(key) ?? (account.provider === 'gmail' ? await fetchGmailBody(state, account, item, { inlineImages: opts.inlineImages ?? true }) : account.provider === 'outlook' ? await fetchOutlookBody(state, account, item.messageId) : await fetchZohoBody(state, account, pipeline, item, { inlineImages: opts.inlineImages ?? true }));
         await onBody(job, body);
         if (item.folderId && item.folderId !== before) folders.set(key, item.folderId);
       } catch { /* skip; retried on a later run, or fetched when opened */ }

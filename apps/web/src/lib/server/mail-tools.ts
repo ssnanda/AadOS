@@ -4,6 +4,7 @@ import { readState, updateStateDetached, type AadOSState, type MailAccount } fro
 import { buildRows, type InboxRow } from './inbox';
 import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, gmailSignatures, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
 import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, zohoContent, zohoThread, replyZoho, sendZoho, uploadZohoAttachment, zohoHeaders, zohoRequest, zohoSignatures, type ZohoUploaded } from './zoho';
+import { fetchOutlookBody, outlookHeaders, sendOutlook } from './outlook';
 import { addresses, buildMime, quote, quoteHtml, recipients, textToHtml, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
 import { extractContact } from './lead-contacts';
@@ -50,6 +51,9 @@ async function loadDetails(key: string, inlineImages: boolean): Promise<Details>
     if (account.provider === 'gmail') {
       const [h, b] = await Promise.all([gmailHeaders(s, account, item.messageId), fetchGmailBody(s, account, item, { inlineImages })]);
       headers = h.headers; threadId = h.threadId; html = b.html; text = b.text;
+    } else if (account.provider === 'outlook') {
+      const [h, b] = await Promise.all([outlookHeaders(s, account, item.messageId), fetchOutlookBody(s, account, item.messageId)]);
+      headers = h.headers; threadId = h.threadId; html = b.html; text = b.text;
     } else {
       const [h, b] = await Promise.all([zohoHeaders(s, account, item.folderId || '', item.messageId).catch((): Headers => ({})), fetchZohoBody(s, account, pipeline, item, { inlineImages })]);
       headers = h; html = b.html; text = b.text;
@@ -95,7 +99,7 @@ async function loadSignatures(key: string): Promise<Signature[]> {
   let out: Signature[] = [];
   await updateStateDetached(async (s) => {
     const { account } = locate(s, key);
-    out = account.provider === 'gmail' ? await gmailSignatures(s, account) : await zohoSignatures(s, account);
+    out = account.provider === 'gmail' ? await gmailSignatures(s, account) : account.provider === 'outlook' ? [] : await zohoSignatures(s, account);
   });
   return out;
 }
@@ -210,6 +214,10 @@ export async function send(key: string, m: { mode: Mode; to: string; cc: string;
       const body = await bodyP;
       const raw = buildMime({ from: account.email, to: list(m.to), cc: list(m.cc), bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, inReplyTo: t.inReplyTo, references: t.references, attachments: files });
       await sendGmail(s, account, raw, m.mode === 'forward' ? '' : threadId);
+    } else if (account.provider === 'outlook') {
+      const body = await bodyP;
+      if (m.mode === 'forward' && m.attachments) note = 'Original Outlook attachments are not forwarded yet.';
+      await sendOutlook(s, account, { to: list(m.to), cc: list(m.cc), bcc: list(m.bcc), subject: m.subject, text: body.text, html: body.html || undefined, attachments: m.files });
     } else {
       const residential = m.residential === true;
       if (residential && !account.email.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord mailboxes.');

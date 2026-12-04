@@ -41,7 +41,8 @@ export function redact(state, withCredentials = false) {
     ...(withCredentials ? { credentials: {
       ...Object.fromEntries((state.accounts || []).map((a) => [`account:${a.id}`, { accessToken: a.accessToken || '', refreshToken: a.refreshToken || '', expiresAt: a.expiresAt || 0 }])),
       'app:gmail': { clientId: state.gmail?.clientId || '', clientSecret: state.gmail?.clientSecret || '' },
-      'app:zoho': { clientId: state.zoho?.clientId || '', clientSecret: state.zoho?.clientSecret || '', dataCenter: state.zoho?.dataCenter || 'com' }
+      'app:zoho': { clientId: state.zoho?.clientId || '', clientSecret: state.zoho?.clientSecret || '', dataCenter: state.zoho?.dataCenter || 'com' },
+      'app:outlook': { clientId: state.outlook?.clientId || '', clientSecret: state.outlook?.clientSecret || '' }
     } } : {})
   };
 }

@@ -12,7 +12,7 @@
   <fieldset><legend>Email &amp; calendar accounts — share mine and/or let them link their own</legend><div class="opts">
     <label class="own"><input type="checkbox" name="ownAccounts" checked={ownAccounts}> <b>Can link their own email &amp; calendar</b> (private to them)</label>
     <label><input type="checkbox" name="allMail" checked={boxes === 'all'}> All of my mailboxes</label>
-    {#each data.accounts as a (a.id)}<label><input type="checkbox" name="mailbox" value={a.id} checked={boxes !== 'all' && boxes.includes(a.id)}> {a.provider === 'gmail' ? 'Gmail' : 'Zoho'} · {a.email}</label>{/each}
+    {#each data.accounts as a (a.id)}<label><input type="checkbox" name="mailbox" value={a.id} checked={boxes !== 'all' && boxes.includes(a.id)}> {a.provider === 'gmail' ? 'Gmail' : a.provider === 'outlook' ? 'Outlook' : 'Zoho'} · {a.email}</label>{/each}
   </div></fieldset>
 {/snippet}
 

@@ -3,6 +3,7 @@
 import { readState, updateState, updateStateDetached, database, hasDatabase, type AadOSState } from '../aados-store';
 import { buildRows, type InboxRow } from '../inbox';
 import { fetchGmailBody, fetchGmailAttachment, listGmailAttachments } from '../gmail';
+import { fetchOutlookAttachment, fetchOutlookBody, listOutlookAttachments } from '../outlook';
 import { fetchZohoBody, fetchZohoAttachment, inlineKeys, listZohoAttachments, zohoInlineIds } from '../zoho';
 import { AiError, describeError } from './ajmcp';
 import { aiConfigured, chat, tzOf } from './service';
@@ -26,7 +27,7 @@ async function body(r: InboxRow): Promise<string> {
     const pipeline = s.pipelines.find((p) => p.id === r.pipelineId);
     const account = s.accounts.find((a) => a.id === r.accountId);
     if (!item || !pipeline || !account) return;
-    const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, item) : await fetchZohoBody(s, account, pipeline, item, { inlineImages: false });
+    const b = account.provider === 'gmail' ? await fetchGmailBody(s, account, item) : account.provider === 'outlook' ? await fetchOutlookBody(s, account, item.messageId) : await fetchZohoBody(s, account, pipeline, item, { inlineImages: false });
     text = b.text || htmlToText(b.html);
   }).catch(() => undefined);
   return text;
@@ -89,6 +90,7 @@ export async function attachments(key: string) {
     const item = s.items.find((i) => i.id === r.id);
     if (!account || !item) throw new Error('Account not connected.');
     if (account.provider === 'gmail') { list = await listGmailAttachments(s, account, item.messageId); return; }
+    if (account.provider === 'outlook') { list = await listOutlookAttachments(s, account, item.messageId); return; }
     // Pictures shown inside the email are part of the body, not attachments (as for Gmail).
     const [all, inline] = await Promise.all([listZohoAttachments(s, account, item.folderId || '', item.messageId), zohoInlineIds(s, account, item.folderId || '', item.messageId).catch((e) => { console.warn('[aados] Zoho inline lookup failed:', item.messageId, e instanceof Error ? e.message : e); return new Set<string>(); })]);
     list = all.filter((a) => !inlineKeys(a).some((k) => inline.has(k)));
@@ -105,7 +107,7 @@ export async function attachmentBytes(key: string, attachmentId: string): Promis
     const account = s.accounts.find((a) => a.id === r.accountId);
     const item = s.items.find((i) => i.id === r.id);
     if (!account || !item) throw new Error('Account not connected.');
-    bytes = account.provider === 'gmail' ? await fetchGmailAttachment(s, account, item.messageId, attachmentId) : await fetchZohoAttachment(s, account, item.folderId || '', item.messageId, attachmentId);
+    bytes = account.provider === 'gmail' ? await fetchGmailAttachment(s, account, item.messageId, attachmentId) : account.provider === 'outlook' ? await fetchOutlookAttachment(s, account, item.messageId, attachmentId) : await fetchZohoAttachment(s, account, item.folderId || '', item.messageId, attachmentId);
   });
   return bytes;
 }

@@ -6,7 +6,8 @@ defmodule AadOS.Api.Mail.ImporterTest do
     "accounts" => [
       %{"id" => "gmail-a", "provider" => "gmail", "email" => "a@x.com", "remoteId" => ""},
       %{"id" => "zoho-a", "provider" => "zoho", "email" => "z@x.com", "remoteId" => "99"},
-      %{"id" => "bad", "provider" => "outlook", "email" => "o@x.com"}
+      %{"id" => "outlook-a", "provider" => "outlook", "email" => "o@outlook.com"},
+      %{"id" => "bad", "provider" => "other", "email" => "bad@x.com"}
     ],
     "pipelines" => [%{"id" => "inbox-gmail-a", "system" => true}, %{"id" => "shop", "system" => false}],
     "items" => [
@@ -19,7 +20,7 @@ defmodule AadOS.Api.Mail.ImporterTest do
 
   test "rows are deduplicated per account and message, never merged across accounts" do
     %{accounts: accounts, messages: messages, memberships: memberships} = Importer.rows(@export)
-    assert Enum.map(accounts, & &1.id) == ["gmail-a", "zoho-a"]
+    assert Enum.map(accounts, & &1.id) == ["gmail-a", "zoho-a", "outlook-a"]
     assert length(messages) == 2
     assert Enum.map(messages, & &1.account_id) |> Enum.sort() == ["gmail-a", "zoho-a"]
     assert memberships[{"gmail-a", "m1"}] == ["shop"]

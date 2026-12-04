@@ -1,6 +1,7 @@
 import { pipelineFolders, readState, updateState, type PageResult } from './aados-store';
 import { reconcileZohoUnread, syncZohoPage } from './zoho';
 import { reconcileGmailUnread, syncGmailPage } from './gmail';
+import { syncOutlookPage } from './outlook';
 
 // Full sync: walks every page of every folder/label of the chosen views in the background.
 // It is not tied to an HTTP request, so there is no request timeout, and each page is saved
@@ -40,7 +41,7 @@ async function run(job: SyncJob, ids: string[]) {
                 if (!current) throw new Error('This view was removed.');
                 const account = state.accounts.find((item) => item.id === folder.accountId && item.provider === folder.source);
                 if (!account) throw new Error('The account for this view is no longer connected.');
-                result = folder.source === 'gmail' ? await syncGmailPage(state, account, current, folder.id, cursor) : await syncZohoPage(state, account, current, folder.id, cursor);
+                result = folder.source === 'gmail' ? await syncGmailPage(state, account, current, folder.id, cursor) : folder.source === 'outlook' ? await syncOutlookPage(state, account, current, folder.id, cursor) : await syncZohoPage(state, account, current, folder.id, cursor);
               });
               break;
             } catch (cause) {
@@ -56,7 +57,7 @@ async function run(job: SyncJob, ids: string[]) {
         if (!job.cancel) await updateState(async (state) => {
           const current = state.pipelines.find((item) => item.id === id);
           const account = current && state.accounts.find((item) => item.id === folder.accountId && item.provider === folder.source);
-          if (current && account) await (folder.source === 'gmail' ? reconcileGmailUnread : reconcileZohoUnread)(state, account, current, folder.id);
+          if (current && account && folder.source !== 'outlook') await (folder.source === 'gmail' ? reconcileGmailUnread : reconcileZohoUnread)(state, account, current, folder.id);
         });
       }
       if (!job.cancel) await updateState((state) => { const current = state.pipelines.find((item) => item.id === id); if (current) { current.lastSync = new Date().toISOString(); current.lastError = ''; } });
