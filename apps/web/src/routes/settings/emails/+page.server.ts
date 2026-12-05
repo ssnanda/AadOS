@@ -110,7 +110,7 @@ export const actions: Actions = {
   saveOutlook: async ({ request }) => {
     const form = await request.formData(), clientId = String(form.get('clientId') || '').trim(), clientSecret = String(form.get('clientSecret') || '').trim();
     const personal = form.get('kind') === 'personal';
-    if (!clientId) return fail(400, { error: `${personal ? 'Outlook.com' : 'Microsoft 365'} Client ID is required.` });
+    if (!clientId) return fail(400, { error: `${personal ? 'Outlook.com' : 'Microsoft 365'} Application (client) ID is required.` });
     await updateState((state) => {
       if (personal) { state.outlook.personalClientId = clientId; if (clientSecret) state.outlook.personalClientSecret = clientSecret; }
       else { state.outlook.clientId = clientId; if (clientSecret) state.outlook.clientSecret = clientSecret; }

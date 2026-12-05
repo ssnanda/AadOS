@@ -237,3 +237,9 @@ Keep scope small: deliver useful inbox access before extending to household task
 157. [x] Personal Google Contacts cleanup: duplicate review/merge (same phone, email or distinctive name; removed records recoverable from Google Contacts Trash) and previewed US phone normalization; writable Contacts reconnect required — awaiting owner verification
 158. [x] Cash App tab renamed **💸 P2P** (web, Settings → Rules, phone strip/dashboard). Adds Zelle: subject “Money was sent to you with Zelle” sent to mansasinghllc@gmail.com; hover lists what it includes; history sync searches cash@square.com and alertnotifications@message.truist.com. Internal id stays `cashapp`, so saved rules, links and Posted flags carry over — awaiting owner verification
 159. [x] Email connections: shared server-managed Microsoft OAuth supports personal Outlook/Live and Microsoft 365 accounts without per-user Entra credentials; a left provider/email tree selects one account or provider for the compact right-hand controls; one top-right Add menu offers Zoho, Gmail, Outlook.com and Microsoft 365 and marks Microsoft unavailable until shared credentials exist — awaiting shared Microsoft app credentials, deployment and owner verification
+
+### Microsoft personal accounts and OneDrive (2026-12-05)
+- [ ] Connect ssnanda@live.com through the Outlook.com app (Azure app "AadOS", Default Directory, Personal accounts only; Mail.ReadWrite, Mail.Send, User.Read)
+- [x] Rewrite the Outlook.com setup steps in Settings → Mail & People with Azure's current screen labels ("Try Azure for free", "Personal accounts only", Manage → API permissions, Overview → "Add a certificate or secret")
+- [ ] Microsoft 365 Family members (personal accounts): connect each with ＋ Add → Outlook.com when wanted; same app registration
+- [ ] OneDrive storage (Microsoft 365 Family, 1 TB) inside AadOS under Documents / Storage
