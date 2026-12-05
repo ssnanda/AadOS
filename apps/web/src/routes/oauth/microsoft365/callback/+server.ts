@@ -7,7 +7,7 @@ import { oauthLanding } from '$lib/server/oauth-landing';
 // one-time state token, created by the owner-only Connect action, is what authorizes it. oauthLanding then moves the
 // browser to the page with the cookie.
 export const GET = async ({ url }) => {
-  const back = (msg: string, ok = false) => oauthLanding(`/documents/onedrive?${ok ? 'connected' : 'error'}=${encodeURIComponent(msg)}`);
+  const back = (msg: string, ok = false) => oauthLanding(`/settings/microsoft365?${ok ? 'connected' : 'error'}=${encodeURIComponent(msg)}`);
   const code = url.searchParams.get('code') || '', state = url.searchParams.get('state') || '';
   const error = url.searchParams.get('error_description') || url.searchParams.get('error') || '';
   if (error || !code || !state) return back(error || 'Microsoft did not return an authorization code.');

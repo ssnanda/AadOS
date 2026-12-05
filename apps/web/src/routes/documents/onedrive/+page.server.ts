@@ -1,10 +1,9 @@
-import { error, fail, redirect, type Actions } from '@sveltejs/kit';
+import { error, fail, type Actions } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
-import { readState, updateState } from '$lib/server/aados-store';
-import { outlookCredentials } from '$lib/server/outlook';
-import { beginMs365OAuth, callbackPath, cleanPath, createFolder, disconnectMs365, driveQuota, listFolder, ms365Accounts, recycleItem, renameItem, searchDrive, UPLOAD_MAX } from '$lib/server/microsoft365';
+import { readState } from '$lib/server/aados-store';
+import { cleanPath, createFolder, driveQuota, listFolder, ms365Accounts, recycleItem, renameItem, searchDrive, UPLOAD_MAX } from '$lib/server/microsoft365';
 
-// Documents → OneDrive: the owner's Microsoft 365 accounts (personal / Family / Premium). Owner only: a family member's
+// Documents → OneDrive: browse the owner's Microsoft 365 drives (connect / disconnect is Settings → Microsoft 365). Owner only: a family member's
 // own OneDrive is theirs to connect from their own sign-in, which this page does not offer yet.
 const ownerOnly = (locals: App.Locals) => { if (!locals.user?.owner) throw error(403, 'OneDrive is available to the AadOS owner only.'); };
 const name = (v: FormDataEntryValue | null) => String(v || '').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -12,8 +11,7 @@ const name = (v: FormDataEntryValue | null) => String(v || '').replace(/[\\/:*?"
 export const load: PageServerLoad = async ({ url, locals }) => {
   ownerOnly(locals);
   const state = await readState(), accounts = ms365Accounts(state);
-  const appReady = Boolean(outlookCredentials(state, 'personal').clientId && outlookCredentials(state, 'personal').clientSecret);
-  const base = { accounts, appReady, redirect: `${url.origin}${callbackPath}`, uploadMax: UPLOAD_MAX, connected: url.searchParams.get('connected') || '', error: url.searchParams.get('error') || '' };
+  const base = { accounts, uploadMax: UPLOAD_MAX };
   const account = accounts.find((a) => a.id === url.searchParams.get('a')) || accounts[0];
   if (!account) return { ...base, account: null, path: '', q: '', quota: null, folder: null, items: [], listError: '' };
   const path = cleanPath(url.searchParams.get('p') || ''), q = (url.searchParams.get('q') || '').trim();
@@ -26,19 +24,6 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 };
 
 export const actions: Actions = {
-  connect: async ({ request, url, locals }) => {
-    ownerOnly(locals);
-    const hint = String((await request.formData()).get('email') || '').trim();
-    let target = '';
-    try { await updateState((s) => { target = beginMs365OAuth(s, `${url.origin}${callbackPath}`, hint || undefined); }); }
-    catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not start the Microsoft sign-in.' }); }
-    throw redirect(303, target);
-  },
-  disconnect: async ({ request, locals }) => {
-    ownerOnly(locals);
-    await disconnectMs365(String((await request.formData()).get('a') || ''));
-    return { message: 'Disconnected from AadOS. Nothing in OneDrive changed.' };
-  },
   folder: async ({ request, locals }) => {
     ownerOnly(locals);
     const f = await request.formData(), n = name(f.get('name'));
