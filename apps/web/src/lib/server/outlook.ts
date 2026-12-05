@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { addFlow, consumeFlow } from './oauth-state';
-import { accountId, applyUnread, knownMessageIds, pipelineFolders, pruneFolderWindow, removeFromFolder, type AadOSState, type MailAccount, type PageResult, type Pipeline, type PipelineItem } from './aados-store';
+import { accountId, knownMessageIds, pipelineFolders, pruneFolderWindow, type AadOSState, type MailAccount, type PageResult, type Pipeline, type PipelineItem } from './aados-store';
 import { clean, parseMessage } from './pipeline-parser';
 import { needsReconnect } from './retry';
 
@@ -15,7 +15,9 @@ const kindOf = (account: MailAccount): MicrosoftKind => account.msKind === 'pers
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 // User.Read: refreshed tokens carry only the scopes asked for, and /me (account email) needs it; without it the first
 // folder refresh after a token renewal got 403.
-const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+// MailboxSettings.ReadWrite: Outlook inbox rules (Settings → Rules), the counterpart of Gmail filters; sets canFilter.
+const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'User.Read', 'Mail.ReadWrite', 'Mail.Send', 'MailboxSettings.ReadWrite'];
+const grantsRules = (scope: unknown) => /mailboxsettings\.readwrite/i.test(String(scope || ''));
 const immutable = { Prefer: 'IdType="ImmutableId"' };
 
 export function outlookCredentials(state: AadOSState, kind: MicrosoftKind = 'work') {
@@ -74,7 +76,7 @@ export async function finishOutlookOAuth(state: AadOSState, code: string, return
   const { clientId, clientSecret } = outlookCredentials(state, kind);
   if (!clientId || !clientSecret) throw new Error('Microsoft account connection is not configured.');
   const tokens = await json(await fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: flow.verifier || '' }), signal: AbortSignal.timeout(15_000) }));
-  const account: MailAccount = { id: '', provider: 'outlook', email: '', remoteId: '', accessToken: String(tokens.access_token || ''), refreshToken: String(tokens.refresh_token || ''), expiresAt: Date.now() + Number(tokens.expires_in || 3600) * 1000, folders: [], canModify: true, canSend: true, msKind: kind };
+  const account: MailAccount = { id: '', provider: 'outlook', email: '', remoteId: '', accessToken: String(tokens.access_token || ''), refreshToken: String(tokens.refresh_token || ''), expiresAt: Date.now() + Number(tokens.expires_in || 3600) * 1000, folders: [], canModify: true, canSend: true, canFilter: grantsRules(tokens.scope), msKind: kind };
   await discoverOutlookFolders(state, account);
   account.id = accountId('outlook', account.email);
   const existing = state.accounts.find((a) => a.id === account.id);
@@ -96,6 +98,7 @@ export async function outlookAccessToken(state: AadOSState, account: MailAccount
     const tokens = await json(await fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: account.refreshToken, grant_type: 'refresh_token', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) }));
     account.accessToken = String(tokens.access_token || ''); account.expiresAt = Date.now() + Number(tokens.expires_in || 3600) * 1000;
     if (tokens.refresh_token) account.refreshToken = String(tokens.refresh_token);
+    if (tokens.scope) account.canFilter = grantsRules(tokens.scope);
     return account.accessToken;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : 'Token refresh failed';
@@ -143,10 +146,11 @@ export async function syncOutlookPipeline(state: AadOSState, pipeline: Pipeline,
 }
 
 export async function liveOutlookFolder(state: AadOSState, account: MailAccount, pipeline: Pipeline, folderId: string) {
+  // syncOutlookPage already copies each listed message's read state. removeFromFolder() deletes the ids it is given
+  // (Gmail passes its removed list), so the listed ids must never go there: that deleted every message just synced.
+  // Like Zoho: keep the newest page, and drop only stored messages inside that window that left the folder.
   const r = await syncOutlookPage(state, account, pipeline, folderId, '0', 100);
-  const present = new Set(r.ids || []), removed = removeFromFolder(state, pipeline, folderId, present, account.id);
-  applyUnread(state, pipeline, folderId, new Set(state.items.filter((i) => i.pipelineId === pipeline.id && i.accountId === account.id && i.folderId === folderId && i.unread).map((i) => i.messageId)), account.id);
-  pruneFolderWindow(state, pipeline, folderId, account.id, r.ids || [], false);
+  const removed = pruneFolderWindow(state, pipeline, folderId, account.id, r.ids || [], !r.next);
   return { added: r.added, removed };
 }
 
@@ -196,4 +200,47 @@ export async function sendOutlook(state: AadOSState, account: MailAccount, messa
   const attachments = (message.attachments || []).map((a) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: a.filename, contentType: a.mime, contentBytes: Buffer.from(a.data).toString('base64') }));
   const res = await graph(state, account, '/me/sendMail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: { subject: message.subject, body: { contentType: message.html ? 'HTML' : 'Text', content: message.html || message.text }, toRecipients: recipients(message.to), ccRecipients: recipients(message.cc), bccRecipients: recipients(message.bcc), ...(attachments.length ? { attachments } : {}) }, saveToSentItems: true }) });
   if (!res.ok) await json(res);
+}
+
+// ---- Outlook inbox rules (Graph messageRules), shown and created like Gmail filters ----
+/** Same shape as a Gmail filter, so the Rules page and "Create rule…" treat both alike. Outlook has folders, not labels:
+ * addLabelIds = move to that folder; removeLabelIds UNREAD = mark read, INBOX = move to Archive. */
+export type OutlookRule = { id: string; criteria?: { from?: string; to?: string; subject?: string; query?: string }; action?: { addLabelIds?: string[]; removeLabelIds?: string[]; forward?: string } };
+const RULES = '/me/mailFolders/inbox/messageRules';
+const archiveOf = (account: MailAccount) => account.folders.find((f) => /^archive$/i.test(f.name))?.id || '';
+const joinAll = (v: unknown) => (Array.isArray(v) && v.length ? v.map(String).join(' OR ') : undefined);
+
+export async function listOutlookRules(state: AadOSState, account: MailAccount): Promise<OutlookRule[]> {
+  const body = await json(await graph(state, account, RULES));
+  const archive = archiveOf(account);
+  return (body.value || []).map((r: any) => {
+    const c = r.conditions || {}, a = r.actions || {}, move = String(a.moveToFolder || '');
+    const remove = [...(a.markAsRead ? ['UNREAD'] : []), ...(move && move === archive ? ['INBOX'] : [])];
+    return { id: String(r.id), criteria: { from: joinAll(c.senderContains || c.fromAddresses?.map((x: any) => x.emailAddress?.address)), to: joinAll(c.recipientContains || c.sentToAddresses?.map((x: any) => x.emailAddress?.address)), subject: joinAll(c.subjectContains), query: joinAll(c.bodyOrSubjectContains || c.bodyContains) },
+      action: { ...(move && move !== archive ? { addLabelIds: [move] } : {}), ...(remove.length ? { removeLabelIds: remove } : {}), ...(a.forwardTo?.length ? { forward: String(a.forwardTo[0]?.emailAddress?.address || '') } : {}) } };
+  });
+}
+
+export async function createOutlookRule(state: AadOSState, account: MailAccount, f: Omit<OutlookRule, 'id'>): Promise<OutlookRule> {
+  const c = f.criteria || {}, remove = f.action?.removeLabelIds || [], folder = f.action?.addLabelIds?.[0] || '';
+  const conditions: Record<string, string[]> = {};
+  if (c.from) conditions.senderContains = [c.from];
+  if (c.to) conditions.recipientContains = [c.to];
+  if (c.subject) conditions.subjectContains = [c.subject];
+  if (c.query) conditions.bodyOrSubjectContains = [c.query.replace(/"/g, '')];
+  if (!Object.keys(conditions).length) throw new Error('Enter what to match.');
+  let moveToFolder = folder;
+  if (remove.includes('INBOX')) { moveToFolder = archiveOf(account); if (!moveToFolder) throw new Error(`${account.email} has no Archive folder to skip the inbox into. Reload folders, or pick a folder.`); }
+  if (folder && !account.folders.some((x) => x.id === folder)) throw new Error('Unknown folder.');
+  const actions = { ...(remove.includes('UNREAD') ? { markAsRead: true } : {}), ...(moveToFolder ? { moveToFolder } : {}), stopProcessingRules: false };
+  const name = `AadOS: ${[c.from, c.to, c.subject, c.query].filter(Boolean).join(' · ')}`.slice(0, 250);
+  const existing = await json(await graph(state, account, RULES));
+  const sequence = Math.max(0, ...(existing.value || []).map((r: any) => Number(r.sequence || 0))) + 1;
+  const r = await json(await graph(state, account, RULES, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: name, sequence, isEnabled: true, conditions, actions }) }));
+  return { id: String(r.id), criteria: c, action: f.action };
+}
+
+export async function deleteOutlookRule(state: AadOSState, account: MailAccount, id: string): Promise<void> {
+  const res = await graph(state, account, `${RULES}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok && res.status !== 404) await json(res);
 }

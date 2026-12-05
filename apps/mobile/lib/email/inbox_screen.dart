@@ -628,7 +628,7 @@ class _FolderDrawer extends StatelessWidget {
                     a.provider,
                   ).withValues(alpha: 0.15),
                   child: Text(
-                    a.provider == 'gmail' ? 'G' : 'Z',
+                    AppColors.providerLetter(a.provider),
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w800,

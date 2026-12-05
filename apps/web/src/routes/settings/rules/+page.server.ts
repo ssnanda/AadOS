@@ -40,12 +40,12 @@ export const load: PageServerLoad = async () => {
   const state = await readState();
   const rows = rowsOf(state);
   const accounts = state.accounts.map((a) => ({ id: a.id, email: a.email || a.id, provider: a.provider, canFilter: Boolean(a.canFilter), canModify: Boolean(a.canModify), dataCenter: state.zoho.dataCenter || 'com' }));
-  // Native Gmail filters, live from Gmail (one call per account that granted filter access).
+  // Native mailbox filters, live from the provider: Gmail filters and Outlook inbox rules (one call per account that granted access).
   const gmail = [];
-  for (const a of accounts.filter((x) => x.provider === 'gmail')) {
-    if (!a.canFilter) { gmail.push({ account: a, filters: [], labels: [], error: 'Filter access not granted (Settings → Mail & People → reconnect with “Allow changes”).' }); continue; }
+  for (const a of accounts.filter((x) => x.provider === 'gmail' || x.provider === 'outlook')) {
+    if (!a.canFilter) { gmail.push({ account: a, filters: [], labels: [], error: `${a.provider === 'outlook' ? 'Rule' : 'Filter'} access not granted (Settings → Mail & People → Reconnect).` }); continue; }
     try { const r = await gmailRules(a.id); gmail.push({ account: a, filters: r.filters, labels: r.labels, error: '' }); }
-    catch (cause) { gmail.push({ account: a, filters: [], labels: [], error: cause instanceof Error ? cause.message : 'Could not load Gmail filters.' }); }
+    catch (cause) { gmail.push({ account: a, filters: [], labels: [], error: cause instanceof Error ? cause.message : `Could not load ${a.provider === 'outlook' ? 'Outlook rules' : 'Gmail filters'}.` }); }
   }
   const covered = gmail.flatMap((g) => g.filters.map((f) => f.criteria?.from || '').filter(Boolean));
   const rules = await Promise.all((state.mailRules || []).map(async (r) => {
@@ -72,17 +72,18 @@ function ruleFrom(form: FormData): Omit<MailRule, 'id' | 'createdAt' | 'enabled'
 const newRule = (r: Omit<MailRule, 'id' | 'createdAt' | 'enabled'>): MailRule => ({ ...r, id: crypto.randomUUID(), createdAt: new Date().toISOString(), enabled: true });
 
 export const actions: Actions = {
-  /** From a suggestion: `target` = "aados:" (all accounts) | "aados:<account>" | "gmail:<account>" (native filter). */
+  /** From a suggestion: `target` = "aados:" (all accounts) | "aados:<account>" | "gmail:<account>" / "outlook:<account>" (native filter). */
   adopt: async ({ request }) => {
     const form = await request.formData();
     const target = String(form.get('target') || ''), [kind, accountId = ''] = target.split(':');
     const r = ruleFrom(form);
     if (typeof r === 'string') return fail(400, { error: r });
-    if (kind === 'gmail') {
-      if (r.action !== 'mark-read') return fail(400, { error: 'Gmail filters here can mark read, skip the inbox or label. For Delete or Important pick an AadOS rule.' });
+    if (kind === 'gmail' || kind === 'outlook') {
+      const what = kind === 'outlook' ? 'Outlook rule' : 'Gmail filter';
+      if (r.action !== 'mark-read') return fail(400, { error: `${what}s here can mark read, skip the inbox or file mail. For Delete or Important pick an AadOS rule.` });
       try { await createGmailRule(accountId, { field: r.field === 'subject' ? 'subject' : 'from', text: r.text, labelId: '', markRead: true, archive: form.get('archive') === 'on' }); }
-      catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Gmail filter failed.' }); }
-      return { ok: 'Gmail filter created (Gmail applies it to new mail).' };
+      catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : `${what} failed.` }); }
+      return { ok: `${what} created (${kind === 'outlook' ? 'Outlook' : 'Gmail'} applies it to new mail).` };
     }
     await updateState((s) => { s.mailRules = [...(s.mailRules || []), newRule({ ...r, accountId })]; });
     return { ok: 'AadOS rule created. It acts on new mail only.' };
@@ -130,13 +131,13 @@ export const actions: Actions = {
     const form = await request.formData();
     try {
       await createGmailRule(String(form.get('accountId') || ''), { field: form.get('field') === 'subject' ? 'subject' : 'from', text: String(form.get('text') || ''), labelId: String(form.get('labelId') || ''), markRead: form.get('markRead') === 'on', archive: form.get('archive') === 'on' });
-    } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Gmail filter failed.' }); }
-    return { ok: 'Gmail filter created.' };
+    } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Filter failed.' }); }
+    return { ok: 'Created.' };
   },
   gmailRemove: async ({ request }) => {
     const form = await request.formData();
     try { await removeGmailRule(String(form.get('accountId') || ''), String(form.get('id') || '')); }
-    catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not delete the Gmail filter.' }); }
-    return { ok: 'Gmail filter deleted.' };
+    catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not delete.' }); }
+    return { ok: 'Deleted.' };
   }
 };

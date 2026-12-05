@@ -24,7 +24,7 @@
     return { label: 'Connected', tone: 'ok', title: active.join(', ') };
   };
 </script>
-{#snippet accountList(list: typeof data.accounts)}{#if list.length}<ul class="accounts">{#each list as a (a.id)}{@const full = a.canModify && a.canSend && (a.provider !== 'gmail' || a.canFilter)}
+{#snippet accountList(list: typeof data.accounts)}{#if list.length}<ul class="accounts">{#each list as a (a.id)}{@const full = a.canModify && a.canSend && ((a.provider !== 'gmail' && a.provider !== 'outlook') || a.canFilter)}
 <li id={`acct-${a.id}`}>
   <div class="ahead"><strong title={a.email}>{a.email || a.id}</strong>{#if a.ownerId}<span class="pill" title="Linked by a family member — their mail and calendar are private to them">{data.memberNames[a.ownerId] || 'Family'}'s</span>{/if}<span class="pill" class:ok={full} title={full ? 'Delete to Trash, mark read/unread, send, Gmail filters' : 'AadOS can only read this mailbox'}>{full ? 'Full access' : 'Read-only'}</span>{#if a.calendarWrite && !a.calendarOff}<span class="pill ok" title="AadOS can add and edit events">Calendar editing</span>{/if}
     <small>{a.messages.toLocaleString()} emails · {a.folders.length} {a.provider==='gmail'?'labels':'folders'} · {a.lastSync ? `synced ${new Date(a.lastSync).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'not synced yet'}</small></div>

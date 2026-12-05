@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/scope.dart';
+import '../core/theme.dart';
 import '../core/ui.dart';
 import 'settings_api.dart';
 
@@ -10,6 +11,7 @@ const _labels = {
   'messages': 'Messages',
   'contacts': 'Contacts',
   'finance': 'Finance',
+  'benefits': 'Benefits',
   'calendar': 'Calendar',
   'asana': 'Asana',
   'documents': 'Documents',
@@ -242,7 +244,7 @@ class _MemberFormState extends State<_MemberForm> {
             CheckboxListTile(
               dense: true,
               enabled: !_all,
-              title: Text('${a['provider'] == 'gmail' ? 'Gmail' : 'Zoho'} · ${str(a['email'])}'),
+              title: Text('${AppColors.providerName(str(a['provider']))} · ${str(a['email'])}'),
               value: _all || _boxes.contains(str(a['id'])),
               onChanged: (v) => setState(() => v == true ? _boxes.add(str(a['id'])) : _boxes.remove(str(a['id']))),
             ),

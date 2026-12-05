@@ -256,7 +256,7 @@ class DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
             // Benefits: one tile with a sub-tile per benefit; each opens the web Benefits page on that benefit.
-            if (SessionScope.of(context).user?.can('finance') ?? true)
+            if (SessionScope.of(context).user?.can('benefits') ?? true)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
                 child: _BenefitsCard(expanded: _benefitsOpen, onToggle: _toggleBenefits, open: (id, label) {

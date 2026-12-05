@@ -74,7 +74,8 @@ class _RuleScreenState extends State<RuleScreen> {
   }
 
   List<Map<String, String>> get _picked => [for (final c in _conds) if (c.picked && c.text.text.trim().isNotEmpty) c.json];
-  bool get _gmail => _target.startsWith('gmail:');
+  /// Native mailbox filter (Gmail filter or Outlook inbox rule): no "keep newest N".
+  bool get _gmail => _target.startsWith('gmail:') || _target.startsWith('outlook:');
 
   Map<String, dynamic> _rule(String op) => {
         'op': op, 'conditions': _picked, 'match': _match, 'action': _action, 'target': _target, 'mode': _mode,

@@ -8,8 +8,12 @@ import { join } from 'node:path';
 type Data = { validAfter: number; failures: Record<string, number[]>; passwordHash?: string; passwordBase?: string; members?: Member[] };
 
 /** Sections a family member can be allowed into (Settings is always owner-only). */
-export const PERMISSIONS = ['emails', 'messages', 'contacts', 'calendar', 'asana', 'finance', 'documents', 'assistant'] as const;
+// benefits: its own section (2026-12-05), so a member can see Benefits without Finance.
+export const PERMISSIONS = ['emails', 'messages', 'contacts', 'calendar', 'asana', 'finance', 'benefits', 'documents', 'assistant'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
+/** Benefits used to come with Finance. Members saved before it became its own section keep it; `benefitsSplit` marks a
+ * member saved since, whose Benefits box is then the owner's choice. */
+const withBenefits = (m: Member & { benefitsSplit?: boolean }): Member => m.benefitsSplit || !Array.isArray(m.permissions) || !m.permissions.includes('finance') || m.permissions.includes('benefits') ? m : { ...m, permissions: [...m.permissions, 'benefits'] };
 /** A family login. `mailboxes`: account ids they may read ('all' = every mailbox). `ver` bumps on password change/disable,
  *  ending that member's sessions. */
 export type Member = { id: string; name: string; username: string; passwordHash: string; permissions: Permission[]; mailboxes: string[] | 'all'; ver: number; disabled?: boolean; createdAt: string; /** May link their own email & calendar accounts (My accounts). */ ownAccounts?: boolean };
@@ -20,7 +24,7 @@ export class SecurityStore {
   constructor(dir: string) { this.dir = dir; this.file = join(dir, 'security.json'); }
 
   private read(): Data {
-    try { const d = JSON.parse(readFileSync(this.file, 'utf8')); return { members: Array.isArray(d.members) ? d.members : [], validAfter: Number(d.validAfter) || 0, failures: d.failures && typeof d.failures === 'object' ? d.failures : {}, ...(typeof d.passwordHash === 'string' ? { passwordHash: d.passwordHash, passwordBase: String(d.passwordBase || '') } : {}) }; }
+    try { const d = JSON.parse(readFileSync(this.file, 'utf8')); return { members: Array.isArray(d.members) ? d.members.map(withBenefits) : [], validAfter: Number(d.validAfter) || 0, failures: d.failures && typeof d.failures === 'object' ? d.failures : {}, ...(typeof d.passwordHash === 'string' ? { passwordHash: d.passwordHash, passwordBase: String(d.passwordBase || '') } : {}) }; }
     catch { return { validAfter: 0, failures: {}, members: [] }; }
   }
   private write(data: Data) {
@@ -52,6 +56,6 @@ export class SecurityStore {
   members(): Member[] { return this.read().members || []; }
   member(id: string): Member | undefined { return this.members().find((m) => m.id === id); }
   memberByUsername(username: string): Member | undefined { const u = username.trim().toLowerCase(); return this.members().find((m) => m.username.toLowerCase() === u); }
-  saveMember(member: Member) { const d = this.read(); const list = d.members || []; const i = list.findIndex((m) => m.id === member.id); if (i >= 0) list[i] = member; else list.push(member); d.members = list; this.write(d); }
+  saveMember(member: Member) { const d = this.read(); const list = d.members || []; const i = list.findIndex((m) => m.id === member.id); const saved = { ...member, benefitsSplit: true }; if (i >= 0) list[i] = saved; else list.push(saved); d.members = list; this.write(d); }
   removeMember(id: string) { const d = this.read(); d.members = (d.members || []).filter((m) => m.id !== id); this.write(d); }
 }

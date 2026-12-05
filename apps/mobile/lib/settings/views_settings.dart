@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/scope.dart';
+import '../core/theme.dart';
 import '../core/ui.dart';
 import 'settings_api.dart';
 
@@ -161,7 +162,7 @@ class _AddViewState extends State<_AddView> {
         Field(_name, 'Name', hint: 'Use folder or label name'),
         if (_parser == 'digest') Field(_focus, 'Keep only', hint: 'Empty = default focus', lines: 2),
         for (final a in widget.accounts) ...[
-          SectionLabel('${a['provider'] == 'gmail' ? 'Gmail' : 'Zoho'} · ${str(a['email'])}'),
+          SectionLabel('${AppColors.providerName(str(a['provider']))} · ${str(a['email'])}'),
           for (final f in maps(a['folders']))
             CheckboxListTile(
               dense: true,

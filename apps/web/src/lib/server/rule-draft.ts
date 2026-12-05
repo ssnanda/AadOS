@@ -69,6 +69,7 @@ function targetsFor(state: AadOSState, accountIds: string[]): Target[] {
   const t: Target[] = [];
   if (accountIds.length === 1) {
     const a = acct(accountIds[0]);
+    if (a?.provider === 'outlook') t.push(a.canFilter ? { value: `outlook:${a.id}`, label: `Outlook rule · ${a.email}` } : { value: `outlook:${a.id}`, label: `Outlook rule · ${a.email}`, disabled: 'Rule access not granted (Settings → Mail & People → Reconnect).' });
     if (a?.provider === 'gmail') t.push(a.canFilter ? { value: `gmail:${a.id}`, label: `Gmail filter · ${a.email}` } : { value: `gmail:${a.id}`, label: `Gmail filter · ${a.email}`, disabled: 'Filter access not granted (Settings → Emails, “Allow changes”).' });
   }
   for (const id of accountIds) { const a = acct(id); if (a?.provider === 'zoho') t.push({ value: `zoho:${id}`, label: `Zoho filter · ${a.email}`, disabled: 'Zoho’s API cannot create filters. Use an AadOS rule, or Zoho Mail → Settings → Filters.' }); }
@@ -185,10 +186,11 @@ export async function create(user: SessionUser | null, input: RuleInput): Promis
   if (typeof v === 'string') return { ok: false, error: v };
   const [kind, accountId = ''] = String(input.target || '').split(':');
   if (kind === 'zoho') return { ok: false, error: 'Zoho’s API cannot create filters. Pick an AadOS rule, or set it up in Zoho Mail → Settings → Filters.' };
-  if (kind === 'gmail') {
-    if (v.conditions.some((c) => c.op === 'regex')) return { ok: false, error: 'Gmail filters do not support patterns. Use “contains”, or pick an AadOS rule.' };
-    if (input.match === 'any' && v.conditions.length > 1) return { ok: false, error: 'Gmail filters need all conditions to match. Pick an AadOS rule for “any”.' };
-    if (v.action !== 'mark-read') return { ok: false, error: 'Gmail filters here can mark read (and skip the inbox). For other actions pick an AadOS rule.' };
+  if (kind === 'gmail' || kind === 'outlook') {
+    const what = kind === 'outlook' ? 'Outlook rules' : 'Gmail filters';
+    if (v.conditions.some((c) => c.op === 'regex')) return { ok: false, error: `${what} do not support patterns. Use “contains”, or pick an AadOS rule.` };
+    if (input.match === 'any' && v.conditions.length > 1) return { ok: false, error: `${what} need all conditions to match. Pick an AadOS rule for “any”.` };
+    if (v.action !== 'mark-read') return { ok: false, error: `${what} here can mark read (and skip the inbox). For other actions pick an AadOS rule.` };
     if (keepOf(input)) return { ok: false, error: 'Keep newest N is an AadOS rule feature. Pick an AadOS rule.' };
     const criteria: { from?: string; to?: string; subject?: string; query?: string } = {};
     for (const c of v.conditions) {
@@ -197,8 +199,8 @@ export async function create(user: SessionUser | null, input: RuleInput): Promis
       else criteria[f] = c.text;
     }
     try { await createRuleCriteria(accountId, criteria, { markRead: true, archive: Boolean(input.archive) }); }
-    catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Gmail filter failed.' }; }
-    return { ok: true, message: 'Gmail filter created. Gmail applies it to new mail.' };
+    catch (e) { return { ok: false, error: e instanceof Error ? e.message : `${kind === 'outlook' ? 'Outlook rule' : 'Gmail filter'} failed.` }; }
+    return { ok: true, message: kind === 'outlook' ? 'Outlook rule created. Outlook applies it to new mail.' : 'Gmail filter created. Gmail applies it to new mail.' };
   }
   if (kind !== 'aados') return { ok: false, error: 'Choose where the rule lives.' };
   const rule = ruleOf(input, v, accountId);

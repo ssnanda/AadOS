@@ -4,7 +4,7 @@ import { readState, updateStateDetached, type AadOSState, type MailAccount } fro
 import { buildRows, type InboxRow } from './inbox';
 import { createGmailFilter, deleteGmailFilter, fetchGmailAttachment, fetchGmailBody, gmailHeaders, gmailSignatures, listGmailAttachments, listGmailFilters, sendGmail, type GmailFilter } from './gmail';
 import { fetchZohoAttachment, fetchZohoBody, listZohoAttachments, zohoContent, zohoThread, replyZoho, sendZoho, uploadZohoAttachment, zohoHeaders, zohoRequest, zohoSignatures, type ZohoUploaded } from './zoho';
-import { fetchOutlookBody, outlookHeaders, sendOutlook } from './outlook';
+import { createOutlookRule, deleteOutlookRule, fetchOutlookBody, listOutlookRules, outlookHeaders, sendOutlook } from './outlook';
 import { addresses, buildMime, quote, quoteHtml, recipients, textToHtml, subjectFor, threading, unsubscribeFromHeader, unsubscribeFromHtml, validAddressList, type Attachment, type Headers, type Mode } from './compose';
 import { htmlToText } from './ai/email-ai';
 import { extractContact } from './lead-contacts';
@@ -310,17 +310,21 @@ export async function related(key: string, scope: 'sender' | 'domain', sameSubje
   return { sender: addr, domain, total: hits.length, rows: hits.slice(0, 50).map((r) => ({ key: r.key, subject: r.subject, summary: r.summary, sender: r.sender, receivedAt: r.receivedAt, unread: r.unread, pipelineId: r.pipelineId, messageId: r.messageId, accountEmail: r.accountEmail, provider: r.provider })) };
 }
 
-// ---- Rules (Gmail filters) ----
+// ---- Rules: native mailbox filters — Gmail filters and Outlook inbox rules (same shape; see OutlookRule) ----
 function gmailAccount(s: AadOSState, id: string): MailAccount {
   const a = s.accounts.find((x) => x.id === id);
   if (!a) throw new Error('Account not found.');
-  if (a.provider !== 'gmail') throw new Error('Rules are available for Gmail accounts.');
-  if (!a.canFilter) throw new Error(`${a.email}: AadOS may not manage Gmail filters yet. Settings → Emails → “Allow changes”.`);
+  if (a.provider !== 'gmail' && a.provider !== 'outlook') throw new Error('Mailbox rules are available for Gmail and Outlook accounts.');
+  if (!a.canFilter) throw new Error(`${a.email}: AadOS may not manage ${a.provider === 'outlook' ? 'Outlook rules' : 'Gmail filters'} yet. Settings → Mail & People → Reconnect.`);
   return a;
 }
+const listFilters = (s: AadOSState, a: MailAccount) => (a.provider === 'outlook' ? listOutlookRules(s, a) : listGmailFilters(s, a));
+const addFilter = (s: AadOSState, a: MailAccount, f: Omit<GmailFilter, 'id'>) => (a.provider === 'outlook' ? createOutlookRule(s, a, f) : createGmailFilter(s, a, f));
+/** Gmail: its labels. Outlook: folders to move mail into (rules have no labels). */
+const targetsOf = (a: MailAccount) => a.folders.filter((f) => (a.provider === 'outlook' ? !/^(inbox|outbox|sent items|scheduled|conversation history)$/i.test(f.name) : f.type === 'label')).map((f) => ({ id: f.id, name: f.name }));
 export async function rules(accountId: string) {
   let filters: GmailFilter[] = [], labels: { id: string; name: string }[] = [];
-  await updateStateDetached(async (s) => { const a = gmailAccount(s, accountId); filters = await listGmailFilters(s, a); labels = a.folders.filter((f) => f.type === 'label').map((f) => ({ id: f.id, name: f.name })); });
+  await updateStateDetached(async (s) => { const a = gmailAccount(s, accountId); filters = await listFilters(s, a); labels = targetsOf(a); });
   return { filters, labels };
 }
 export async function createRule(accountId: string, r: { field: 'from' | 'subject'; text: string; labelId: string; markRead: boolean; archive: boolean }) {
@@ -332,7 +336,7 @@ export async function createRule(accountId: string, r: { field: 'from' | 'subjec
     const a = gmailAccount(s, accountId);
     if (r.labelId && !a.folders.some((f) => f.id === r.labelId)) throw new Error('Unknown label.');
     const remove = [...(r.markRead ? ['UNREAD'] : []), ...(r.archive ? ['INBOX'] : [])];
-    created = await createGmailFilter(s, a, { criteria: { [r.field]: text }, action: { ...(r.labelId ? { addLabelIds: [r.labelId] } : {}), ...(remove.length ? { removeLabelIds: remove } : {}) } });
+    created = await addFilter(s, a, { criteria: { [r.field]: text }, action: { ...(r.labelId ? { addLabelIds: [r.labelId] } : {}), ...(remove.length ? { removeLabelIds: remove } : {}) } });
   });
   return created;
 }
@@ -344,10 +348,10 @@ export async function createRuleCriteria(accountId: string, criteria: { from?: s
   await updateStateDetached(async (s) => {
     const a = gmailAccount(s, accountId);
     const remove = [...(act.markRead ? ['UNREAD'] : []), ...(act.archive ? ['INBOX'] : [])];
-    created = await createGmailFilter(s, a, { criteria, action: { ...(act.labelId ? { addLabelIds: [act.labelId] } : {}), ...(remove.length ? { removeLabelIds: remove } : {}) } });
+    created = await addFilter(s, a, { criteria, action: { ...(act.labelId ? { addLabelIds: [act.labelId] } : {}), ...(remove.length ? { removeLabelIds: remove } : {}) } });
   });
   return created;
 }
 export async function removeRule(accountId: string, id: string) {
-  await updateStateDetached(async (s) => { await deleteGmailFilter(s, gmailAccount(s, accountId), id); });
+  await updateStateDetached(async (s) => { const a = gmailAccount(s, accountId); await (a.provider === 'outlook' ? deleteOutlookRule(s, a, id) : deleteGmailFilter(s, a, id)); });
 }

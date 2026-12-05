@@ -18,6 +18,7 @@ import '../settings/general_settings.dart';
 import '../settings/integration_settings.dart';
 import '../settings/settings_api.dart';
 import '../settings/views_settings.dart';
+import '../sideloop/sideloop_screen.dart';
 import 'web_section_screen.dart';
 
 /// One More entry. `permission` '' = everyone; `owner` = owner only (the Settings pages).
@@ -50,6 +51,8 @@ final moreEntries = <MoreEntry>[
   MoreEntry('ai', Icons.auto_awesome_outlined, 'AI', 'AJMCP gateway, triage', (_) => const AiSettingsScreen(), owner: true),
   MoreEntry('ajmcp-settings', Icons.key_outlined, 'AJMCP settings', 'Integration token', (s) => WebSectionScreen(session: s, title: 'AJMCP settings', path: '/settings/ajmcp'), owner: true, short: 'AJMCP key'),
   MoreEntry('storage', Icons.inventory_2_outlined, 'Storage', 'Documents bucket', (_) => const StorageSettingsScreen(), owner: true),
+  // Self-hosted Sideloop (app re-signing); Lockdown Probe is inside it (⋯). Moved from TapTether 2026-12-05.
+  MoreEntry('sideloop', Icons.install_mobile_outlined, 'Sideloop', 'Re-sign and update sideloaded apps', (_) => const SideloopScreen(), owner: true, section: true),
 ];
 
 const _usesKey = 'more.usage.v1';

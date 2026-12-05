@@ -2,6 +2,7 @@ import EventKit
 import Flutter
 import UIKit
 import UserNotifications
+import workmanager_apple
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -9,6 +10,15 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Sideloop background check. On a fresh sideload Workmanager has no saved task list, so register a launch handler
+    // for every permitted identifier before didFinishLaunching ends (handler only; Dart submits the request).
+    let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+    for identifier in Set(permitted) { WorkmanagerPlugin.registerPeriodicTask(withIdentifier: identifier) }
+    WorkmanagerPlugin.registerLaunchHandlers()
+    // The background engine needs plugins too (Keychain, notifications, network).
+    WorkmanagerPlugin.setPluginRegistrantCallback { registry in GeneratedPluginRegistrant.register(with: registry) }
+    // Sideloop failure alerts show as banners while AadOS is open (flutter_local_notifications).
+    UNUserNotificationCenter.current().delegate = self
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

@@ -244,4 +244,9 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [ ] Microsoft 365 Family members (personal accounts): connect each with ＋ Add → Outlook.com when wanted; same app registration
 - [~] Microsoft 365 integration (files, not mail): Documents → ☁ OneDrive — connect accounts (same Azure app as Outlook.com, scope Files.ReadWrite, redirect /oauth/microsoft365/callback), quota bar, browse, search, preview, download, upload (≤ 25 MB), new folder, rename, delete to the OneDrive recycle bin. Built; waiting on verification
 - [x] Outlook.com settings: Test button for the app credentials, save rejects a swapped ID/secret, saved ID shown, ＋ Add menu stays open on hover
+- [~] Outlook.com mail in Emails: live sync deleted every message it fetched (removeFromFolder got the present ids); fixed to prune like Zoho. Waiting on verification
+- [~] App: Outlook.com in Settings → Mail & People (connect, Reconnect always offered, no calendar switch), Outlook badge/colour/name everywhere
+- [~] Outlook inbox rules like Gmail filters (Settings → Rules, Create rule…, suggestions); needs MailboxSettings.ReadWrite → Reconnect once
+- [~] Family: Benefits is its own section (members who had Finance keep Benefits)
+- [~] Sideloop (moved from TapTether's SideLoader, 2026-12-05): app ☰ → Sideloop, Lockdown Probe under its ⋯ menu; hourly background renewal check (Workmanager, BGTask com.aadnanda.aados.sideloop-refresh) with failure alerts. Waiting on device verification
 - [ ] Later Microsoft 365 ideas: OneDrive files in AadOS search and the Assistant, save email attachments to OneDrive, mobile-native OneDrive screen

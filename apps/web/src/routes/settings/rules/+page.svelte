@@ -8,13 +8,15 @@
   let { data, form }: { data: PageData; form: ActionData } = $props();
   const acct = (id: string) => data.accounts.find((a) => a.id === id);
   const acctLabel = (id: string) => (id ? acct(id)?.email || id : 'All accounts');
-  const gmailWithFilter = (ids: string[]) => data.accounts.filter((a) => a.provider === 'gmail' && a.canFilter && ids.includes(a.id));
+  const gmailWithFilter = (ids: string[]) => data.accounts.filter((a) => (a.provider === 'gmail' || a.provider === 'outlook') && a.canFilter && ids.includes(a.id));
+  /** Gmail filter / Outlook rule: what the provider calls its native rules. */
+  const native = (provider: string) => (provider === 'outlook' ? 'Outlook rule' : 'Gmail filter');
   const labelName = (labels: { id: string; name: string }[], id: string) => labels.find((l) => l.id === id)?.name || id;
   // Gmail may omit `criteria` or `action` (e.g. forward-only or legacy filters).
   type GFilter = { criteria?: Record<string, unknown>; action?: { addLabelIds?: string[]; removeLabelIds?: string[]; forward?: string } };
   const describeFilter = (f: GFilter, labels: { id: string; name: string }[]) => {
     const a = f.action || {};
-    const what = [...(a.addLabelIds || []).map((l) => (l === 'TRASH' ? 'delete' : `label ${labelName(labels, l)}`)), ...(a.removeLabelIds?.includes('UNREAD') ? ['mark read'] : []), ...(a.removeLabelIds?.includes('INBOX') ? ['skip inbox'] : []), ...(a.forward ? [`forward to ${a.forward}`] : [])];
+    const what = [...(a.addLabelIds || []).map((l) => (l === 'TRASH' ? 'delete' : `file under ${labelName(labels, l)}`)), ...(a.removeLabelIds?.includes('UNREAD') ? ['mark read'] : []), ...(a.removeLabelIds?.includes('INBOX') ? ['skip inbox'] : []), ...(a.forward ? [`forward to ${a.forward}`] : [])];
     return `${Object.entries(f.criteria || {}).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}: ${v}`).join(', ') || 'any mail'} → ${what.join(', ') || 'no action'}`;
   };
   const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -41,7 +43,7 @@
       <div class="who"><b title={s.address}>{s.name}</b><small>{s.address} · {s.reason}</small></div>
       <select name="action" aria-label="Action"><option value="mark-read" selected={s.action === 'mark-read'}>Mark read</option><option value="delete" selected={s.action === 'delete'}>Delete (Trash)</option><option value="importance-high">Mark important</option></select>
       <select name="target" aria-label="Where">
-        {#each gmailWithFilter(s.accounts) as g (g.id)}<option value={`gmail:${g.id}`}>Gmail filter · {g.email}</option>{/each}
+        {#each gmailWithFilter(s.accounts) as g (g.id)}<option value={`${g.provider}:${g.id}`}>{native(g.provider)} · {g.email}</option>{/each}
         {#each s.accounts as id (id)}<option value={`aados:${id}`}>AadOS · {acctLabel(id)}</option>{/each}
         <option value="aados:">AadOS · all accounts</option>
       </select>
@@ -82,18 +84,18 @@
 </section>
 
 <section>
-  <h2>Gmail filters <small>native</small></h2>
-  {#if !data.gmail.length}<p class="muted">No Gmail accounts.</p>{/if}
+  <h2>Gmail filters &amp; Outlook rules <small>native</small></h2>
+  {#if !data.gmail.length}<p class="muted">No Gmail or Outlook accounts.</p>{/if}
   {#each data.gmail as g (g.account.id)}
     <div class="native">
-      <h3>{g.account.email} <small>{g.filters.length}</small></h3>
+      <h3>{g.account.email} <small>{native(g.account.provider)}s · {g.filters.length}</small></h3>
       {#if g.error}<p class="err">{g.error}</p>{:else}
-        <ul>{#each g.filters as f (f.id)}<li><span>{describeFilter(f, g.labels)}</span><form method="POST" action="?/gmailRemove" use:enhance onsubmit={(e) => { if (!confirm('Delete this Gmail filter?')) e.preventDefault(); }}><input type="hidden" name="accountId" value={g.account.id}><input type="hidden" name="id" value={f.id}><button class="link danger">Delete</button></form></li>{:else}<li class="muted">No filters.</li>{/each}</ul>
-        <details class="add"><summary>+ Gmail filter</summary>
+        <ul>{#each g.filters as f (f.id)}<li><span>{describeFilter(f, g.labels)}</span><form method="POST" action="?/gmailRemove" use:enhance onsubmit={(e) => { if (!confirm(`Delete this ${native(g.account.provider)}?`)) e.preventDefault(); }}><input type="hidden" name="accountId" value={g.account.id}><input type="hidden" name="id" value={f.id}><button class="link danger">Delete</button></form></li>{:else}<li class="muted">None yet.</li>{/each}</ul>
+        <details class="add"><summary>+ {native(g.account.provider)}</summary>
           <form method="POST" action="?/gmailCreate" use:enhance class="addrow"><input type="hidden" name="accountId" value={g.account.id}>
             <select name="field" aria-label="Match"><option value="from">From</option><option value="subject">Subject</option></select>
             <input name="text" placeholder="contains…" aria-label="Match text" required>
-            <select name="labelId" aria-label="Label"><option value="">No label</option>{#each g.labels as l (l.id)}<option value={l.id}>Label: {l.name}</option>{/each}</select>
+            <select name="labelId" aria-label={g.account.provider === 'outlook' ? 'Folder' : 'Label'}><option value="">{g.account.provider === 'outlook' ? 'Keep in Inbox' : 'No label'}</option>{#each g.labels as l (l.id)}<option value={l.id}>{g.account.provider === 'outlook' ? 'Move to' : 'Label'}: {l.name}</option>{/each}</select>
             <label class="chk"><input type="checkbox" name="markRead"> Mark read</label><label class="chk"><input type="checkbox" name="archive"> Skip inbox</label>
             <button>Create</button>
           </form>

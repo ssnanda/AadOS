@@ -27,6 +27,9 @@ dependencies:
   app_badge_plus: ^1.4.0
   # Shake to undo (accelerometer; no permission prompt needed)
   sensors_plus: ^6.1.1
+  # Sideloop (☰ → Sideloop): hourly background renewal check, and an alert when a renewal or update failed
+  workmanager: ^0.10.10
+  flutter_local_notifications: ^20.1.0
 
 dev_dependencies:
   flutter_test:

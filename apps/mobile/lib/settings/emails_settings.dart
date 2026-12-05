@@ -6,7 +6,7 @@ import '../core/theme.dart';
 import '../core/ui.dart';
 import 'settings_api.dart';
 
-/// Settings → Mail & People, native: connected Gmail/Zoho accounts (reconnect, change access, what syncs, calendars),
+/// Settings → Mail & People, native: connected Gmail/Zoho/Outlook.com accounts (reconnect, change access, what syncs, calendars),
 /// connecting another account and the provider app credentials. Same actions as the web page (`/settings/emails`).
 class EmailSettingsScreen extends StatefulWidget {
   const EmailSettingsScreen({super.key});
@@ -27,8 +27,8 @@ class _EmailSettingsState extends SettingsPageState<EmailSettingsScreen> {
     final calendars = maps(d['calendars']);
     return [
       if (str(d['error']).isNotEmpty) _Banner(str(d['error'])),
-      for (final p in const ['gmail', 'zoho']) ...[
-        SectionLabel(p == 'gmail' ? 'Gmail' : 'Zoho Mail'),
+      for (final p in const ['gmail', 'zoho', 'outlook']) ...[
+        SectionLabel(_title[p]!),
         for (final a in accounts.where((a) => a['provider'] == p))
           _AccountCard(a: a, calendars: calendars.where((c) => c['accountId'] == a['id']).toList(), memberNames: mapOf(d['memberNames']), state: this),
         Padding(
@@ -39,18 +39,32 @@ class _EmailSettingsState extends SettingsPageState<EmailSettingsScreen> {
               icon: const Icon(Icons.add, size: 18),
               label: Text(
                 accounts.any((a) => a['provider'] == p)
-                    ? 'Add another ${p == 'gmail' ? 'Gmail' : 'Zoho'} account'
-                    : 'Connect ${p == 'gmail' ? 'Gmail' : 'Zoho'}',
+                    ? 'Add another ${_short[p]} account'
+                    : 'Connect ${_short[p]}',
               ),
-              onPressed: busy ? null : () => run(p == 'gmail' ? 'connectGmail' : 'connectZoho'),
+              // Outlook.com: personal Microsoft accounts (Outlook/Hotmail/Live, Microsoft 365 Family/Premium).
+              onPressed: busy || (p == 'outlook' && d['outlookPersonalConfigured'] != true)
+                  ? null
+                  : () => p == 'outlook' ? run('connectOutlook', fields: {'kind': 'personal'}) : run(p == 'gmail' ? 'connectGmail' : 'connectZoho'),
             ),
           ),
         ),
-        _Credentials(provider: p, d: d, state: this),
+        // The Outlook.com Azure app (Application (client) ID + secret Value) is set up on the web, with its guide.
+        if (p != 'outlook')
+          _Credentials(provider: p, d: d, state: this)
+        else if (d['outlookPersonalConfigured'] != true)
+          const ListTile(
+            dense: true,
+            leading: Icon(Icons.info_outline),
+            title: Text('Set up the Outlook.com app on the web first: Settings → Mail & People → Outlook.com.'),
+          ),
       ],
     ];
   });
 }
+
+const _title = {'gmail': 'Gmail', 'zoho': 'Zoho Mail', 'outlook': 'Outlook.com'};
+const _short = {'gmail': 'Gmail', 'zoho': 'Zoho', 'outlook': 'Outlook.com'};
 
 class _Banner extends StatelessWidget {
   const _Banner(this.text);
@@ -93,8 +107,9 @@ class _AccountCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     final id = str(a['id']);
-    final gmail = a['provider'] == 'gmail';
-    final full = a['canModify'] == true && a['canSend'] == true && (!gmail || a['canFilter'] == true);
+    final gmail = a['provider'] == 'gmail', outlook = a['provider'] == 'outlook';
+    // Gmail filters / Outlook inbox rules need their own grant; until then "Allow changes" is offered.
+    final full = a['canModify'] == true && a['canSend'] == true && (!(gmail || outlook) || a['canFilter'] == true);
     final err = str(a['lastError']), calErr = str(a['calendarError']);
     final hasCal = a['calendar'] == true, calOn = hasCal && a['calendarOff'] != true;
     final busy = state.busy;
@@ -155,13 +170,15 @@ class _AccountCard extends StatelessWidget {
             value: a['paused'] != true,
             onChanged: busy ? null : (v) => state._sync(id, 'mail', v),
           ),
-          SwitchListTile(
-            secondary: const Icon(Icons.calendar_month_outlined),
-            title: const Text('Calendar'),
-            subtitle: hasCal ? null : Text('Opens ${gmail ? 'Google' : 'Zoho'} to allow access'),
-            value: calOn,
-            onChanged: busy ? null : (v) => hasCal ? state._sync(id, 'calendar', v) : (v ? state.run('enableCalendar', fields: {'id': id}) : null),
-          ),
+          // Outlook calendars are not synced (the web offers no calendar for Outlook either).
+          if (!outlook)
+            SwitchListTile(
+              secondary: const Icon(Icons.calendar_month_outlined),
+              title: const Text('Calendar'),
+              subtitle: hasCal ? null : Text('Opens ${gmail ? 'Google' : 'Zoho'} to allow access'),
+              value: calOn,
+              onChanged: busy ? null : (v) => hasCal ? state._sync(id, 'calendar', v) : (v ? state.run('enableCalendar', fields: {'id': id}) : null),
+            ),
           if (calOn && a['calendarWrite'] != true)
             ListTile(
               contentPadding: const EdgeInsets.only(left: 72, right: 16),
@@ -194,6 +211,13 @@ class _AccountCard extends StatelessWidget {
           Wrap(
             spacing: 4,
             children: [
+              // Always offered (not only after an error): signs in again with the same access.
+              if (err.isEmpty && full)
+                TextButton.icon(
+                  icon: const Icon(Icons.link, size: 18),
+                  label: const Text('Reconnect'),
+                  onPressed: busy ? null : () => state.run('allowChanges', fields: {'id': id}),
+                ),
               TextButton.icon(
                 icon: const Icon(Icons.refresh, size: 18),
                 label: Text('Reload ${gmail ? 'labels' : 'folders'}'),
