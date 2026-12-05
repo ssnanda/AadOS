@@ -11,7 +11,7 @@ import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, outlookPersonalSecretHint: personal.clientSecret.slice(0, 4), outlookSecretHint: outlookServerManaged() ? '' : outlook.clientSecret.slice(0, 4), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
 export const actions: Actions = {
   // Shared mailboxes: which belong to SM NAC / SM Wozig, their order, read below (SharedLayoutEditor autosaves here).
   sharedLayout: async ({ request }) => {
@@ -126,7 +126,11 @@ export const actions: Actions = {
     const f = await request.formData(), kind = f.get('kind') === 'personal' ? 'personal' : 'work';
     const saved = outlookCredentials(await readState(), kind);
     const clientId = String(f.get('clientId') || '').trim() || saved.clientId, clientSecret = String(f.get('clientSecret') || '').trim() || saved.clientSecret;
-    return { outlookTest: { kind, ...(await testOutlookCredentials(kind, clientId, clientSecret, `${url.origin}/oauth/outlook/callback`)) } };
+    const result = await testOutlookCredentials(kind, clientId, clientSecret, `${url.origin}/oauth/outlook/callback`);
+    // ＋ Add signs in with the saved values, so say when the test passed on values that are only typed.
+    const unsaved = clientId !== saved.clientId || clientSecret !== saved.clientSecret;
+    if (result.ok && unsaved) return { outlookTest: { kind, ok: false, text: `These typed values work, but they are not saved: ＋ Add still uses the saved ID ${saved.clientId ? saved.clientId.slice(0, 8) + '…' : '(none)'}. Click Save.` } };
+    return { outlookTest: { kind, ...result } };
   },
   connectOutlook: async ({ request, url }) => {
     const kind = (await request.formData()).get('kind') === 'personal' ? 'personal' : 'work';
