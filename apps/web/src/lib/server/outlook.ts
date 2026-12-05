@@ -32,6 +32,23 @@ async function json(response: Response) {
   return body;
 }
 
+/** Checks an app's Application (client) ID and secret Value without signing anyone in: redeems a dummy code at the
+ * token endpoint. Microsoft checks the app and secret before the code, so "invalid_grant" means both are right. */
+export async function testOutlookCredentials(kind: MicrosoftKind, clientId: string, clientSecret: string, redirectUri: string): Promise<{ ok: boolean; text: string }> {
+  if (!clientId || !clientSecret) return { ok: false, text: 'Enter or save both the Application (client) ID and the Client secret Value first.' };
+  try {
+    const r = await fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code: 'aados-credential-test', redirect_uri: redirectUri, grant_type: 'authorization_code', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) });
+    const body = await r.json().catch(() => ({})) as { error?: string; error_description?: string; error_codes?: number[] };
+    const err = String(body.error || ''), desc = String(body.error_description || '').split(/\r?\n/)[0], codes = body.error_codes || [];
+    const who = kind === 'personal' ? 'personal accounts' : 'work accounts';
+    if (err === 'invalid_grant') return { ok: true, text: `Microsoft accepted the Application (client) ID and Client secret Value for ${who}. Use ＋ Add to sign in.` };
+    if (codes.includes(7000215) || codes.includes(7000222) || /secret/i.test(desc)) return { ok: false, text: `Application (client) ID found, but the Client secret Value is wrong or expired (${desc || err}).` };
+    if (err === 'unauthorized_client' || codes.includes(700016)) return { ok: false, text: `Microsoft does not know this Application (client) ID for ${who}. Check Overview → Application (client) ID and Authentication → Supported account types (${desc || err}).` };
+    if (/redirect/i.test(desc)) return { ok: false, text: `ID and secret look fine, but the Redirect URI is not registered: add ${redirectUri} under Authentication → Web.` };
+    return { ok: false, text: `Microsoft replied: ${err || r.status} ${desc}`.trim() };
+  } catch (cause) { return { ok: false, text: `Could not reach Microsoft: ${cause instanceof Error ? cause.message : cause}` }; }
+}
+
 export function beginOutlookOAuth(state: AadOSState, redirectUri: string, opts: { kind?: MicrosoftKind; loginHint?: string; owner?: string } = {}) {
   const kind = opts.kind || 'work';
   const { clientId, clientSecret } = outlookCredentials(state, kind);

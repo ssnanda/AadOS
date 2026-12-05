@@ -6,12 +6,12 @@ import type { PageServerLoad } from './$types';
 import { ACCOUNT_DISCONNECTED, hasAccount, pipelineFolders, publicState, readState, updateState, type PipelineParser } from '$lib/server/aados-store';
 import { beginOAuth as beginZoho, discoverAccountAndFolders } from '$lib/server/zoho';
 import { beginGmailOAuth, discoverGmailFolders } from '$lib/server/gmail';
-import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials, outlookServerManaged } from '$lib/server/outlook';
+import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials, outlookServerManaged, testOutlookCredentials } from '$lib/server/outlook';
 import { clearCalendarData } from '$lib/server/calendar-sync';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
 export const actions: Actions = {
   // Shared mailboxes: which belong to SM NAC / SM Wozig, their order, read below (SharedLayoutEditor autosaves here).
   sharedLayout: async ({ request }) => {
@@ -111,11 +111,22 @@ export const actions: Actions = {
     const form = await request.formData(), clientId = String(form.get('clientId') || '').trim(), clientSecret = String(form.get('clientSecret') || '').trim();
     const personal = form.get('kind') === 'personal';
     if (!clientId) return fail(400, { error: `${personal ? 'Outlook.com' : 'Microsoft 365'} Application (client) ID is required.` });
+    // Azure shows several look-alike values; the Application (client) ID is always a GUID and the secret Value never is.
+    const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!guid.test(clientId)) return fail(400, { error: 'Application (client) ID must look like 1c62848d-…-…-…-… (Overview → Application (client) ID). That looks like the secret Value.' });
+    if (clientSecret && guid.test(clientSecret)) return fail(400, { error: 'Client secret Value should not be an ID. Copy the Value column in Certificates & secrets, not Secret ID.' });
     await updateState((state) => {
       if (personal) { state.outlook.personalClientId = clientId; if (clientSecret) state.outlook.personalClientSecret = clientSecret; }
       else { state.outlook.clientId = clientId; if (clientSecret) state.outlook.clientSecret = clientSecret; }
     });
     return { saved: 'outlook' };
+  },
+  // Tests what is typed in the form, falling back to the saved values; saves nothing.
+  testOutlook: async ({ request, url }) => {
+    const f = await request.formData(), kind = f.get('kind') === 'personal' ? 'personal' : 'work';
+    const saved = outlookCredentials(await readState(), kind);
+    const clientId = String(f.get('clientId') || '').trim() || saved.clientId, clientSecret = String(f.get('clientSecret') || '').trim() || saved.clientSecret;
+    return { outlookTest: { kind, ...(await testOutlookCredentials(kind, clientId, clientSecret, `${url.origin}/oauth/outlook/callback`)) } };
   },
   connectOutlook: async ({ request, url }) => {
     const kind = (await request.formData()).get('kind') === 'personal' ? 'personal' : 'work';
