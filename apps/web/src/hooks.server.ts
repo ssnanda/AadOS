@@ -6,6 +6,14 @@ import { startTriageWorker } from '$lib/server/ai/email-service';
 import { startExtractionWorker } from '$lib/server/documents/service';
 import { startSharedSync } from '$lib/server/shared-sync';
 
+// One background job's stray rejected promise must not take the whole site down (a Graph 403 did on 2026-12-05):
+// log it with its stack instead of letting Node exit. Real crashes (uncaught exceptions) still restart the pod.
+const g = globalThis as { __aadosRejectionGuard?: boolean };
+if (!g.__aadosRejectionGuard) {
+  g.__aadosRejectionGuard = true;
+  process.on('unhandledRejection', (reason) => console.error('[aados] unhandled rejection (kept running):', reason instanceof Error ? reason.stack || reason.message : reason));
+}
+
 // /messages/hook is BlueBubbles' webhook; it authenticates with its own secret token.
 // /emails/leads/browser is the Zillow helper extension; it authenticates with its own secret token (Settings → AJOps).
 // /api/mobile/login exchanges a username/password for a token (rate limited like /login).

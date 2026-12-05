@@ -239,7 +239,7 @@ Keep scope small: deliver useful inbox access before extending to household task
 159. [x] Email connections: shared server-managed Microsoft OAuth supports personal Outlook/Live and Microsoft 365 accounts without per-user Entra credentials; a left provider/email tree selects one account or provider for the compact right-hand controls; one top-right Add menu offers Zoho, Gmail, Outlook.com and Microsoft 365 and marks Microsoft unavailable until shared credentials exist — awaiting shared Microsoft app credentials, deployment and owner verification
 
 ### Microsoft personal accounts and OneDrive (2026-12-05)
-- [ ] Connect ssnanda@live.com through the Outlook.com app (Azure app "AadOS", Default Directory, Personal accounts only; Mail.ReadWrite, Mail.Send, User.Read)
+- [x] Connect ssnanda@live.com through the Outlook.com app (Azure app "AadOS", Default Directory, Personal accounts only; Mail.ReadWrite, Mail.Send, User.Read)
 - [x] Rewrite the Outlook.com setup steps in Settings → Mail & People with Azure's current screen labels ("Try Azure for free", "Personal accounts only", Manage → API permissions, Overview → "Add a certificate or secret")
 - [ ] Microsoft 365 Family members (personal accounts): connect each with ＋ Add → Outlook.com when wanted; same app registration
 - [~] Microsoft 365 integration (files, not mail): Documents → ☁ OneDrive — connect accounts (same Azure app as Outlook.com, scope Files.ReadWrite, redirect /oauth/microsoft365/callback), quota bar, browse, search, preview, download, upload (≤ 25 MB), new folder, rename, delete to the OneDrive recycle bin. Built; waiting on verification

@@ -13,7 +13,9 @@ const AUTHORITY = { personal: 'https://login.microsoftonline.com/consumers/oauth
 export type MicrosoftKind = keyof typeof AUTHORITY;
 const kindOf = (account: MailAccount): MicrosoftKind => account.msKind === 'personal' ? 'personal' : 'work';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
-const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'Mail.ReadWrite', 'Mail.Send'];
+// User.Read: refreshed tokens carry only the scopes asked for, and /me (account email) needs it; without it the first
+// folder refresh after a token renewal got 403.
+const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
 const immutable = { Prefer: 'IdType="ImmutableId"' };
 
 export function outlookCredentials(state: AadOSState, kind: MicrosoftKind = 'work') {
@@ -28,7 +30,7 @@ export const outlookServerManaged = () => Boolean(env.AADOS_MICROSOFT_CLIENT_ID?
 
 async function json(response: Response) {
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error_description || body.error?.message || `Microsoft Graph HTTP ${response.status}`);
+  if (!response.ok) throw new Error(body.error_description || body.error?.message || `Microsoft Graph HTTP ${response.status}${response.url ? ` (${new URL(response.url).pathname})` : ''}`);
   return body;
 }
 
@@ -106,8 +108,11 @@ async function graph(state: AadOSState, account: MailAccount, path: string, init
 }
 
 export async function discoverOutlookFolders(state: AadOSState, account: MailAccount) {
-  const [me, folders] = await Promise.all([json(await graph(state, account, '/me?$select=mail,userPrincipalName')), json(await graph(state, account, '/me/mailFolders?$top=100&$select=id,displayName,unreadItemCount'))]);
-  account.email = String(me.mail || me.userPrincipalName || '');
+  // Both requests settle before either body is read: building the pair as json(await …) left the first json() promise
+  // unhandled while the second request was in flight, and its rejection (a Graph 403) crashed the server.
+  const [meRes, foldersRes] = await Promise.all([graph(state, account, '/me?$select=mail,userPrincipalName'), graph(state, account, '/me/mailFolders?$top=100&$select=id,displayName,unreadItemCount')]);
+  const [me, folders] = await Promise.all([json(meRes).catch((cause) => { if (account.email) return {}; throw cause; }), json(foldersRes)]);
+  account.email = String(me.mail || me.userPrincipalName || account.email || '');
   account.folders = (folders.value || []).filter((f: any) => !['Deleted Items', 'Junk Email', 'Drafts'].includes(String(f.displayName))).map((f: any) => ({ id: String(f.id), name: String(f.displayName), path: String(f.displayName), type: 'folder', unread: Number(f.unreadItemCount || 0) }));
 }
 
