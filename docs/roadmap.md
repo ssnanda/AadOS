@@ -242,4 +242,6 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [ ] Connect ssnanda@live.com through the Outlook.com app (Azure app "AadOS", Default Directory, Personal accounts only; Mail.ReadWrite, Mail.Send, User.Read)
 - [x] Rewrite the Outlook.com setup steps in Settings → Mail & People with Azure's current screen labels ("Try Azure for free", "Personal accounts only", Manage → API permissions, Overview → "Add a certificate or secret")
 - [ ] Microsoft 365 Family members (personal accounts): connect each with ＋ Add → Outlook.com when wanted; same app registration
-- [ ] OneDrive storage (Microsoft 365 Family, 1 TB) inside AadOS under Documents / Storage
+- [~] Microsoft 365 integration (files, not mail): Documents → ☁ OneDrive — connect accounts (same Azure app as Outlook.com, scope Files.ReadWrite, redirect /oauth/microsoft365/callback), quota bar, browse, search, preview, download, upload (≤ 25 MB), new folder, rename, delete to the OneDrive recycle bin. Built; waiting on verification
+- [x] Outlook.com settings: Test button for the app credentials, save rejects a swapped ID/secret, saved ID shown, ＋ Add menu stays open on hover
+- [ ] Later Microsoft 365 ideas: OneDrive files in AadOS search and the Assistant, save email attachments to OneDrive, mobile-native OneDrive screen
