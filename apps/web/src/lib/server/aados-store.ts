@@ -81,7 +81,8 @@ export type PipelineItem = {
 type ZohoState = { clientId: string; clientSecret: string; dataCenter: string; oauthState: string; oauthStateExpiresAt: number; pending?: PendingFlows };
 type GmailState = { clientId: string; clientSecret: string; oauthState: string; oauthStateExpiresAt: number; pkceVerifier?: string; pending?: PendingFlows };
 /** `clientId`/`clientSecret`/`pending`: the work (Microsoft 365) app. `personal*`: the separate Outlook.com/Hotmail/Live app. */
-type OutlookState = { clientId: string; clientSecret: string; pending?: PendingFlows; personalClientId?: string; personalClientSecret?: string; personalPending?: PendingFlows };
+/** `secretId` / `personalSecretId`: Azure's Secret ID of the saved secret (not secret; only shown to tell which Azure secret is in use). */
+type OutlookState = { clientId: string; clientSecret: string; secretId?: string; pending?: PendingFlows; personalClientId?: string; personalClientSecret?: string; personalSecretId?: string; personalPending?: PendingFlows };
 /** Retired local to-do (tasks now live in Asana). Type kept so stored records round-trip untouched. */
 export type Task = {
   id: string; title: string; due: string; done: boolean; createdAt: string; emailKey?: string; priority?: 'high' | 'normal' | 'low'; completedAt?: string;
@@ -248,7 +249,7 @@ export function normalizeState(saved: Partial<AadOSState> & { zoho?: Record<stri
     ...defaults, ...saved,
     zoho: { clientId: saved.zoho?.clientId || '', clientSecret: saved.zoho?.clientSecret || '', dataCenter: saved.zoho?.dataCenter || 'com', oauthState: '', oauthStateExpiresAt: 0, pending: saved.zoho?.pending || {} },
     gmail: { clientId: saved.gmail?.clientId || '', clientSecret: saved.gmail?.clientSecret || '', oauthState: saved.gmail?.oauthState || '', oauthStateExpiresAt: saved.gmail?.oauthStateExpiresAt || 0, pkceVerifier: '', pending: saved.gmail?.pending || {} },
-    outlook: { clientId: saved.outlook?.clientId || '', clientSecret: saved.outlook?.clientSecret || '', pending: saved.outlook?.pending || {}, personalClientId: saved.outlook?.personalClientId || '', personalClientSecret: saved.outlook?.personalClientSecret || '', personalPending: saved.outlook?.personalPending || {} },
+    outlook: { clientId: saved.outlook?.clientId || '', clientSecret: saved.outlook?.clientSecret || '', pending: saved.outlook?.pending || {}, personalClientId: saved.outlook?.personalClientId || '', personalClientSecret: saved.outlook?.personalClientSecret || '', personalSecretId: saved.outlook?.personalSecretId || '', secretId: saved.outlook?.secretId || '', personalPending: saved.outlook?.personalPending || {} },
     accounts,
     dismissed: saved.dismissed || [],
     tasks: saved.tasks || [],

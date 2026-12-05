@@ -36,12 +36,18 @@ async function json(response: Response) {
  * token endpoint. Microsoft checks the app and secret before the code, so "invalid_grant" means both are right. */
 export async function testOutlookCredentials(kind: MicrosoftKind, clientId: string, clientSecret: string, redirectUri: string): Promise<{ ok: boolean; text: string }> {
   if (!clientId || !clientSecret) return { ok: false, text: 'Enter or save both the Application (client) ID and the Client secret Value first.' };
+  // The personal-account token endpoint can answer invalid_grant even for an unknown app, so check the shapes first:
+  // the Application (client) ID is a GUID; a secret Value (e.g. "iw68Q~…") never is, while a Secret ID is.
+  const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!guid.test(clientId) && guid.test(clientSecret)) return { ok: false, text: `Swapped: the ID field holds a secret Value (${clientId.slice(0, 4)}…) and the secret field holds a Secret ID (${clientSecret.slice(0, 8)}…). Put the Application (client) ID from Overview in the first field and the secret Value in the second.` };
+  if (!guid.test(clientId)) return { ok: false, text: `Application (client) ID ${clientId.slice(0, 4)}… is not an ID; it looks like a secret Value. Copy Overview → Application (client) ID.` };
+  if (guid.test(clientSecret)) return { ok: false, text: `Client secret ${clientSecret.slice(0, 8)}… is the Secret ID. Copy the Value column instead (create a new secret if it is no longer shown).` };
   try {
     const r = await fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code: 'aados-credential-test', redirect_uri: redirectUri, grant_type: 'authorization_code', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) });
     const body = await r.json().catch(() => ({})) as { error?: string; error_description?: string; error_codes?: number[] };
     const err = String(body.error || ''), desc = String(body.error_description || '').split(/\r?\n/)[0], codes = body.error_codes || [];
     const who = kind === 'personal' ? 'personal accounts' : 'work accounts';
-    if (err === 'invalid_grant') return { ok: true, text: `Microsoft accepted the Application (client) ID and Client secret Value for ${who}. Use ＋ Add to sign in.` };
+    if (err === 'invalid_grant') return { ok: true, text: `Both values have the right shape and Microsoft did not reject them for ${who}. Microsoft confirms the app itself only at sign-in: use ＋ Add.` };
     if (codes.includes(7000215) || codes.includes(7000222) || /secret/i.test(desc)) return { ok: false, text: `Application (client) ID found, but the Client secret Value is wrong or expired (${desc || err}).` };
     if (err === 'unauthorized_client' || codes.includes(700016)) return { ok: false, text: `Microsoft does not know this Application (client) ID for ${who}. Check Overview → Application (client) ID and Authentication → Supported account types (${desc || err}).` };
     if (/redirect/i.test(desc)) return { ok: false, text: `ID and secret look fine, but the Redirect URI is not registered: add ${redirectUri} under Authentication → Web.` };
