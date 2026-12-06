@@ -28,7 +28,8 @@ export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
     view, account: p.get('account') || '', provider: p.get('provider') || '', sender: p.get('sender') || '', from: p.get('from') || '', to: p.get('to') || '',
     read: p.get('read') === 'read' ? 'read' : p.get('read') === 'unread' ? 'unread' : p.get('read') === 'all' ? 'all' : '', category: (CATEGORIES as readonly string[]).includes(p.get('category') || '') ? p.get('category')! : '',
     pipeline: p.get('pipeline') || '', thread: p.get('thread') || '', folder: p.get('folder') || '', kind: p.get('kind') || '',
-    saved: p.get('saved') === 'coupon' ? 'coupon' : p.get('saved') === 'gift-card' ? 'gift-card' : '', q: (p.get('q') || '').trim(), page: Number(p.get('page')) || 1, pageSize
+    saved: p.get('saved') === 'coupon' ? 'coupon' : p.get('saved') === 'gift-card' ? 'gift-card' : '', q: (p.get('q') || '').trim(),
+    searchScope: p.get('searchScope') === 'subject' ? 'subject' : p.get('searchScope') === 'body' ? 'body' : '', page: Number(p.get('page')) || 1, pageSize
   };
 }
 
@@ -62,7 +63,7 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   if (shopView) query.view = 'all';
   const shop = shopView ? { tiles: shopTiles(rows, shopView.id) } : null;
   // Searches also match email body text (PostgreSQL full-text index; empty when not available).
-  const bodyHits = query.q ? await bodyMatches(query.q) : undefined;
+  const bodyHits = query.q && query.searchScope !== 'subject' ? await bodyMatches(query.q, query.searchScope === 'body' ? 'body' : 'generic') : undefined;
   query.dayStart = Date.parse(rangeUtc([todayIn(state.prefs.timeZone)], state.prefs.timeZone).from);
   const result = queryInbox(rows, query, undefined, bodyHits, state.tabRules);
   if (shopView && !query.kind && !query.saved && !query.q) Object.assign(result, { rows: [], total: 0, page: 1, pages: 1 });

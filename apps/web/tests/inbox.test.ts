@@ -54,6 +54,17 @@ test('filters, search, pagination and counts', () => {
   assert.equal(queryInbox(rows, { view: 'all', account: 'gmail-a' }, now).counts.all, 60);
 });
 
+test('search scope can be limited to subject or indexed body', () => {
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-gmail-a', 'subject', { subject: 'LinkedIn notice', summary: '' }),
+    item('inbox-gmail-a', 'body', { subject: 'Zoho notice', summary: '' })
+  ] });
+  const bodyHits = new Set(['gmail-a\u0000body']);
+  assert.deepEqual(queryInbox(rows, { q: 'linkedin', searchScope: 'subject' }, undefined, bodyHits).rows.map((r) => r.messageId), ['subject']);
+  assert.deepEqual(queryInbox(rows, { q: 'linkedin', searchScope: 'body' }, undefined, bodyHits).rows.map((r) => r.messageId), ['body']);
+  assert.deepEqual(queryInbox(rows, { q: 'linkedin' }, undefined, bodyHits).rows.map((r) => r.messageId).sort(), ['body', 'subject']);
+});
+
 test('thread count and thread filter', () => {
   const rows = buildRows({ pipelines, accounts, items: [item('inbox-gmail-a', 'm1', { threadId: 't1' }), item('inbox-gmail-a', 'm2', { threadId: 't1' }), item('inbox-gmail-a', 'm3', { threadId: 't2' })] });
   assert.equal(rows.find((r) => r.messageId === 'm1')!.threadCount, 2);

@@ -42,13 +42,14 @@ export async function indexBodies() {
   const owner = new Map(state.pipelines.map((p) => [p.id, p.accountId]));
   const accounts = state.items.map((i) => i.accountId || owner.get(i.pipelineId) || ''), ids = state.items.map((i) => i.messageId);
   await db.query(`DELETE FROM mail_bodies b WHERE NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS k(a, m) WHERE k.a = b.account_id AND k.m = b.provider_message_id)`, [accounts, ids]);
-  const have = new Set((await db.query('SELECT account_id, provider_message_id FROM mail_bodies')).rows.map((r) => `${r.account_id}\u0000${r.provider_message_id}`));
+  const have = new Set((await db.query('SELECT account_id, provider_message_id FROM mail_bodies WHERE body_text IS NOT NULL')).rows.map((r) => `${r.account_id}\u0000${r.provider_message_id}`));
   const todo = jobs.filter((j) => !have.has(`${j.account.id}\u0000${j.item.messageId}`)).slice(0, PER_RUN);
   if (!todo.length) return;
   let added = 0;
   await fetchBodies(state, todo, async ({ item, account }, body: Body) => {
-    const text = `${item.subject} ${item.sender} ${item.to || ''} ${body.html ? htmlToText(body.html) : body.text}`.slice(0, MAX_TEXT);
-    await db.query('INSERT INTO mail_bodies (account_id, provider_message_id, text) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [account.id, item.messageId, text]);
+    const bodyText = (body.html ? htmlToText(body.html) : body.text).slice(0, MAX_TEXT);
+    const text = `${item.subject} ${item.sender} ${item.to || ''} ${bodyText}`.slice(0, MAX_TEXT);
+    await db.query('INSERT INTO mail_bodies (account_id, provider_message_id, text, body_text) VALUES ($1, $2, $3, $4) ON CONFLICT (account_id, provider_message_id) DO UPDATE SET text = EXCLUDED.text, body_text = EXCLUDED.body_text, indexed_at = now()', [account.id, item.messageId, text, bodyText]);
     added++;
   }, { concurrency: CONCURRENCY, inlineImages: false });
   console.log(`[aados] body search: indexed ${added}/${todo.length} (${have.size + added} total)`);
@@ -60,14 +61,15 @@ function toTsQuery(q: string) {
   return pieces.map((p) => `${p}:*`).join(' & ');
 }
 
-/** Emails whose stored text (subject, sender, recipients, body) contains every search word, as `account\0messageId`. */
-export async function bodyMatches(q: string): Promise<Set<string>> {
+/** Emails whose generic text or body-only text contains every search word, as `account\0messageId`. */
+export async function bodyMatches(q: string, scope: 'generic' | 'body' = 'generic'): Promise<Set<string>> {
   const tsq = toTsQuery(q);
   if (!tsq) return new Set();
   try {
     const db = await pool();
     if (!db) return new Set();
-    const r = await db.query(`SELECT account_id, provider_message_id FROM mail_bodies WHERE search @@ to_tsquery('simple', $1) LIMIT 5000`, [tsq]);
+    const column = scope === 'body' ? 'body_search' : 'search';
+    const r = await db.query(`SELECT account_id, provider_message_id FROM mail_bodies WHERE ${column} @@ to_tsquery('simple', $1) LIMIT 5000`, [tsq]);
     return new Set(r.rows.map((x) => `${x.account_id}\u0000${x.provider_message_id}`));
   } catch (cause) {
     console.warn('[aados] body search failed:', cause instanceof Error ? cause.message : cause);
@@ -94,9 +96,10 @@ export async function bodyTexts(state: AadOSState, rows: { key: string; accountI
   const owner = new Map(state.pipelines.map((p) => [p.id, p.accountId]));
   const items = state.items.filter((i) => missing.has(`${i.accountId || owner.get(i.pipelineId) || ''}:${i.messageId}`));
   await fetchBodies(state, jobsFor(state, items), async ({ item, account }, body) => {
-    const text = `${item.subject} ${item.sender} ${item.to || ''} ${body.html ? htmlToText(body.html) : body.text}`.slice(0, MAX_TEXT);
+    const bodyText = (body.html ? htmlToText(body.html) : body.text).slice(0, MAX_TEXT);
+    const text = `${item.subject} ${item.sender} ${item.to || ''} ${bodyText}`.slice(0, MAX_TEXT);
     out.set(`${account.id}:${item.messageId}`, text);
-    if (db) await db.query('INSERT INTO mail_bodies (account_id, provider_message_id, text) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [account.id, item.messageId, text]).catch(() => undefined);
+    if (db) await db.query('INSERT INTO mail_bodies (account_id, provider_message_id, text, body_text) VALUES ($1, $2, $3, $4) ON CONFLICT (account_id, provider_message_id) DO UPDATE SET text = EXCLUDED.text, body_text = EXCLUDED.body_text, indexed_at = now()', [account.id, item.messageId, text, bodyText]).catch(() => undefined);
   }, { concurrency: CONCURRENCY, inlineImages: false });
   return out;
 }

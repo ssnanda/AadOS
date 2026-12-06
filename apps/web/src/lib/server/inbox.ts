@@ -14,7 +14,7 @@ export type InboxQuery = {
   kind?: string;
   /** Saved value on the message (Shopping tiles: Coupons, Gift Cards). */
   saved?: 'coupon' | 'gift-card' | '';
-  q?: string; page?: number; pageSize?: number;
+  q?: string; searchScope?: 'subject' | 'body' | ''; page?: number; pageSize?: number;
 };
 export type InboxRow = {
   key: string; id: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; summary: string;
@@ -294,7 +294,11 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
 
   // Searching works like a mail client: the whole account (or all inboxes), every folder and tab — not just the tab/folder on screen.
   const searching = terms.length > 0;
-  const textMatch = (r: InboxRow) => matchesText(r, terms) || Boolean(bodyHits?.has(`${r.accountId}\u0000${r.messageId}`));
+  const textMatch = (r: InboxRow) => query.searchScope === 'subject'
+    ? terms.every((term) => r.subject.toLowerCase().replace(/['’`]/g, '').includes(term))
+    : query.searchScope === 'body'
+      ? Boolean(bodyHits?.has(`${r.accountId}\u0000${r.messageId}`))
+      : matchesText(r, terms) || Boolean(bodyHits?.has(`${r.accountId}\u0000${r.messageId}`));
   const pool = searching || PROPERTY_VIEWS.includes(view) ? accountRows : scoped;
   // Exception: a search on the P2P tab stays inside P2P (unposted first; read=all adds posted). "All mail" widens it.
   const p2pSearch = searching && view === 'cashapp';
