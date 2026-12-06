@@ -71,6 +71,16 @@ test('thread count and thread filter', () => {
   assert.equal(queryInbox(rows, { view: 'all', thread: 't1' }).total, 2);
 });
 
+test('credit-card disputes use their own queue, not the retired To-do state', () => {
+  const sender = 'Cardmember Service Account Alerts <fidelityealerts@alert.fidelityrewards.com>';
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-gmail-a', 'disputed', { sender, subject: 'Fidelity Credit Card Debit Posted', summary: 'A debit of $50.00', disputed: true }),
+    item('inbox-gmail-a', 'old-todo', { sender, subject: 'Fidelity Credit Card Debit Posted', summary: 'A debit of $20.00', actionState: 'actionable' })
+  ] });
+  assert.deepEqual(queryInbox(rows, { view: 'disputes' }).rows.map((r) => r.messageId), ['disputed']);
+  assert.equal(queryInbox(rows, { view: 'all' }).counts.disputes, 1);
+});
+
 test('categories are rule-based and honour manual override', () => {
   assert.ok(classify({ subject: 'Your order #12345 has shipped', sender: 'orders@store.com', summary: '' }).includes('Orders and Deliveries'));
   assert.ok(classify({ subject: 'Your statement is ready', sender: 'billing@bank.com', summary: 'Amount due $40 by Nov 30' }).includes('Bills'));
