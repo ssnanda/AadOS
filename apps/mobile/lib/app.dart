@@ -120,7 +120,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   List<String> _bar() {
     final shared = _sharedUnread.value;
     bool show(String t) => t == _tab || switch (t) {
-          'mail' => _inbox.unreadAll > 0,
+          'mail' => _inbox.unreadAll > 0 || _inbox.count('disputes') > 0,
           'nanda' || 'wozig' => (shared[t] ?? 0) > 0,
           'asana' => _asanaDue.value > 0,
           _ => !t.startsWith('more:'),
@@ -160,10 +160,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _select('mail');
   }
 
-  // Home-screen icon: all unread mail (every account and folder) + shared mailboxes + Asana tasks due (overdue or today).
-  // One number is all iOS allows.
+  // Home-screen icon: all unread mail (every account and folder) + shared mailboxes + Asana tasks due (overdue or today)
+  // + credit-card disputes (already read, so not in the unread count). One number is all iOS allows.
   void _badge() {
-    AppBadge.set(_inbox.unreadAll + _sharedTotal + _asanaDue.value);
+    AppBadge.set(_inbox.unreadAll + _sharedTotal + _asanaDue.value + _inbox.count('disputes'));
   }
 
   /// Shared mailboxes' unread total (Zoho; slower, so every 5 minutes and on resume). Errors keep the last number.

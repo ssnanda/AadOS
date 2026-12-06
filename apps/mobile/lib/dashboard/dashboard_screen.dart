@@ -129,6 +129,8 @@ class DashboardScreenState extends State<DashboardScreen> {
       (Icons.print_outlined, 'Scanned Docs', _count('scans'), const InboxQuery(view: 'scans'), Colors.blueGrey),
       (Icons.account_balance_outlined, 'Rentec ACH failures', _count('rentec'), const InboxQuery(view: 'rentec'), AppColors.action),
       (Icons.payments_outlined, 'P2P to post', _count('cashapp'), const InboxQuery(view: 'cashapp'), AppColors.action),
+      // Credit-card alerts marked Dispute (on the web); hidden at zero like the other metrics.
+      (Icons.report_problem_outlined, 'Dispute', _count('disputes'), const InboxQuery(view: 'disputes'), AppColors.danger),
     ];
     // Saved coupons / gift cards: a chip each in Views, with how many expire within a week.
     final soon = ymd(DateTime.now().add(const Duration(days: 7))), today = ymd(DateTime.now());

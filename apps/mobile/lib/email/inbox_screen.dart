@@ -248,9 +248,9 @@ class _InboxScreenState extends State<InboxScreen> {
 
   /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, P2P) and All mail, with counts.
   // Age chips, unread only and non-overlapping: Today; Last week = yesterday–7 days back; Last month = 8–30; Month before = 31–60.
-  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Last week', 'unread-month': 'Last month', 'unread-older': 'Month before', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'all': 'All mail'};
+  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Last week', 'unread-month': 'Last month', 'unread-older': 'Month before', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'disputes': 'Dispute', 'all': 'All mail'};
   // Same rule as the web: these tabs show only when they have something (or are the one open).
-  static const _hideWhenEmpty = {'leads', 'scans', 'rentec', 'cashapp'};
+  static const _hideWhenEmpty = {'leads', 'scans', 'rentec', 'cashapp', 'disputes'};
   // Age chips also hide when empty or when they hold every unread message (Unread already shows them).
   static const _ageViews = {'unread-today', 'unread-week', 'unread-month', 'unread-older'};
   bool _showView(String v) {
@@ -260,7 +260,7 @@ class _InboxScreenState extends State<InboxScreen> {
     if (_ageViews.contains(v)) return n > 0 && n != c.count('unread');
     return true;
   }
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'unread-older': Icons.history, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'all': Icons.all_inbox_outlined};
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'unread-older': Icons.history, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'disputes': Icons.report_problem_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(
