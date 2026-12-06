@@ -14,12 +14,13 @@ import { isUnread } from './search';
 import { aiConfigured } from './ai/service';
 import { kindMeta } from '../kinds';
 import { rangeUtc, todayIn } from '../calendar/view';
+import { parseCreditCardTransaction, type CreditCardTransaction } from '../credit-card';
 
 /** One Shopping tile: `key` is `saved:<coupon|gift-card>` or `kind:<parsed kind>`; picking it lists those emails. */
 export type ShopTile = { key: string; label: string; icon: string; tone: string; count: number; detail: string };
 
 // Tabs: unread, recent, smart views, all. Older views (important, needs-reply, inbox, read) still work for existing links.
-const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'unread-older', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
+const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'unread-older', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
 
 /** URL parameters → inbox query (unknown values fall back to the defaults). */
 export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
@@ -76,13 +77,18 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   if (hasDatabase()) for (const [k, v] of await getInsights(await database(), result.rows.map((r) => r.key)).catch(() => new Map())) if (v.status === 'done' && v.insight) insights[k] = { summary: v.insight.summary, category: v.insight.category, confidence: v.insight.confidence, needsReply: v.insight.needsReply, paymentDue: v.insight.paymentDue };
   // Rentec: ACH return vs card failure from each visible email's "Message:" line (index first; new mail read once, read-only).
   const failures: Record<string, RentecFailure> = {};
+  const ccTransactions: Record<string, CreditCardTransaction> = {};
   if (query.view === 'rentec' && !query.q) {
     const texts = await bodyTexts(state, result.rows.filter((r) => r.achFailure), { fetch: true }).catch(() => new Map<string, string>());
     for (const [k, t] of texts) { const f = parseRentecFailure(t); if (f) failures[k] = f; }
   }
+  if (query.view === 'cc' && !query.q) {
+    const texts = await bodyTexts(state, result.rows, { fetch: true }).catch(() => new Map<string, string>());
+    for (const row of result.rows) ccTransactions[row.key] = parseCreditCardTransaction(texts.get(row.key) || `${row.subject} ${row.summary}`, row.disputed);
+  }
   const folderName = query.folder ? (folderSummary(state)[query.account || '']?.find((f) => f.id === query.folder)?.name || query.folder) : '';
   return {
-    folderName, insights, failures, aiAvailable: hasDatabase(),
+    folderName, insights, failures, ccTransactions, aiAvailable: hasDatabase(),
     // Why AI replies are unavailable ('' = ready); the Reply menu shows this instead of hiding the options.
     aiBlocked: !aiConfigured(state) ? 'Connect the AJMCP gateway in Settings → AI' : !state.ai.enabled ? 'Turn on AI in Settings → AI' : !state.ai.share.email ? 'Allow Email in Settings → AI' : !hasDatabase() ? 'AI drafts need PostgreSQL storage' : '',
     query, ...result, saved, shop,
@@ -164,6 +170,8 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         if (op === 'mark-read') { item.seen = true; item.unread = false; }
         else if (op === 'mark-unread') { item.seen = false; item.unread = true; globalThis.__aadosSeen?.delete(`${item.pipelineId}\u0000${item.messageId}`); }
         else if (op === 'actionable' || op === 'dismissed' || op === 'reviewed') item.actionState = op;
+        else if (op === 'dispute') { item.actionState = 'actionable'; item.importance = 'high'; }
+        else if (op === 'clear-dispute') { delete item.actionState; item.importance = 'normal'; }
         else if (op === 'clear-action') delete item.actionState;
         else if (op === 'follow-up') item.followUp = item.followUp || new Date().toISOString();
         else if (op === 'clear-follow-up') delete item.followUp;
