@@ -99,6 +99,19 @@ test('credit-card disputes use their own queue, not the retired To-do state', ()
   assert.equal(queryInbox(rows, { view: 'all' }).counts.cc, 1);
 });
 
+test('Not sure is its own CC queue; Dispute wins over it', () => {
+  const sender = 'Cardmember Service Account Alerts <fidelityealerts@alert.fidelityrewards.com>';
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-gmail-a', 'unsure', { sender, subject: 'Fidelity Credit Card Debit Posted', summary: 'A debit of $5.00', unsure: true }),
+    item('inbox-gmail-a', 'both', { sender, subject: 'Fidelity Credit Card Debit Posted', summary: 'A debit of $6.00', unsure: true, disputed: true }),
+    item('inbox-gmail-a', 'plain', { sender, subject: 'Fidelity Credit Card Debit Posted', summary: 'A debit of $7.00' })
+  ] });
+  assert.deepEqual(queryInbox(rows, { view: 'unsure' }).rows.map((r) => r.messageId), ['unsure']);
+  assert.deepEqual(queryInbox(rows, { view: 'cc' }).rows.map((r) => r.messageId), ['plain']);
+  const c = queryInbox(rows, { view: 'all' }).counts;
+  assert.equal(c.unsure, 1); assert.equal(c.disputes, 1); assert.equal(c.cc, 1);
+});
+
 test('categories are rule-based and honour manual override', () => {
   assert.ok(classify({ subject: 'Your order #12345 has shipped', sender: 'orders@store.com', summary: '' }).includes('Orders and Deliveries'));
   assert.ok(classify({ subject: 'Your statement is ready', sender: 'billing@bank.com', summary: 'Amount due $40 by Nov 30' }).includes('Bills'));

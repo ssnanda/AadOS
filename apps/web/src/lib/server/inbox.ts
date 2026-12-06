@@ -5,7 +5,7 @@ import { classify, couponExpiry, detectAction, importance, type ActionKind } fro
 import { recipients } from '../recipients.ts';
 import { isCreditCardAlert, isStatementAlert } from '../credit-card.ts';
 
-export type InboxView = 'inbox' | 'all' | 'unread' | 'unread-today' | 'unread-week' | 'unread-month' | 'unread-older' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'cc' | 'statements' | 'disputes' | 'rent';
+export type InboxView = 'inbox' | 'all' | 'unread' | 'unread-today' | 'unread-week' | 'unread-month' | 'unread-older' | 'important' | 'needs-reply' | 'recent' | 'read' | 'attention' | 'people' | 'bills' | 'bulk' | 'leads' | 'scans' | 'rentec' | 'cashapp' | 'cc' | 'statements' | 'disputes' | 'unsure' | 'rent';
 export type InboxQuery = {
   /** Local midnight today (ms) in the user's time zone, for the unread-today/week/month/older views. */
   dayStart?: number;
@@ -28,6 +28,8 @@ export type InboxRow = {
   /** When the payment was marked posted (Cash App) / the ACH failure handled (Rentec); '' = not yet. */
   posted: string;
   disputed: boolean;
+  /** CC alert marked Not sure (and not disputed). */
+  unsure: boolean;
   /** A Rentec Direct ACH / payment failure (shown unread until handled). Notices (autopay on/changed/cancelled) are not. */
   achFailure: boolean;
   savedKind: 'coupon' | 'gift-card' | ''; savedExpiry: string;
@@ -37,7 +39,7 @@ export type InboxRow = {
 };
 export type InboxResult = {
   rows: InboxRow[]; total: number; page: number; pageSize: number; pages: number;
-  counts: { inbox: number; all: number; unread: number; unreadToday: number; unreadWeek: number; unreadMonth: number; unreadOlder: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; cc: number; statements: number; disputes: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
+  counts: { inbox: number; all: number; unread: number; unreadToday: number; unreadWeek: number; unreadMonth: number; unreadOlder: number; important: number; needsReply: number; recent: number; read: number; attention: number; people: number; bills: number; bulk: number; leads: number; scans: number; rentec: number; cashapp: number; cc: number; statements: number; disputes: number; unsure: number; rent: number; categories: Record<string, number>; accounts: Record<string, number> };
 };
 
 export const RECENT_DAYS = 7;
@@ -108,6 +110,7 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       importance: copies.find((c) => c.importance)?.importance,
       actionState: copies.find((c) => c.actionState)?.actionState,
       disputed: copies.some((c) => c.disputed),
+      unsure: copies.some((c) => c.unsure),
       followUp: copies.find((c) => c.followUp)?.followUp,
       posted: copies.find((c) => c.posted)?.posted,
       savedValue: copies.find((c) => c.savedValue)?.savedValue,
@@ -127,7 +130,7 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       unread: copies.every((c) => c.unread !== false),
       accountId, accountEmail: account?.email || '', provider: account?.provider || '', categories,
       importance: importance(merged, categories, ctx), action: suggestion?.kind || null, actionReason: suggestion?.reason || '', due: suggestion?.due || '',
-      reviewed: merged.actionState === 'reviewed', followUp: merged.followUp || '', posted: merged.posted || '', disputed: merged.disputed, achFailure: /rentec/i.test(first.sender) && isAchFailure(first.subject),
+      reviewed: merged.actionState === 'reviewed', followUp: merged.followUp || '', posted: merged.posted || '', disputed: merged.disputed, unsure: merged.unsure && !merged.disputed, achFailure: /rentec/i.test(first.sender) && isAchFailure(first.subject),
       savedKind: merged.savedValue?.kind || (automaticCouponExpiry ? 'coupon' : ''), savedExpiry: merged.savedValue?.expiresOn || automaticCouponExpiry,
       inInbox: copies.some((c) => byPipeline.get(c.pipelineId)?.system), threadId, threadCount: 1,
       pipelines: [...new Set(copies.map((c) => byPipeline.get(c.pipelineId)).filter((p): p is Pipeline => Boolean(p && !p.system)).map((p) => p.name))],
@@ -247,7 +250,7 @@ function matchesText(row: InboxRow, terms: string[]) {
   return terms.every((term) => hay.includes(term) || (noAddress && term.includes('@')));
 }
 
-const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'disputes', 'rent'];
+const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'disputes', 'unsure', 'rent'];
 
 /** `bodyHits`: `account\0messageId` of emails whose indexed body text matches the search (body-index.ts).
  *  `bodyFilter`: the same for the list header's Body box (`query.body`). */
@@ -262,7 +265,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
 
   // Counts reflect the whole (deduplicated) mailbox, narrowed only by account/provider scope.
   const scoped = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider) && (!query.folder || r.folders.includes(query.folder)));
-  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, unreadToday: 0, unreadWeek: 0, unreadMonth: 0, unreadOlder: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, cc: 0, statements: 0, disputes: 0, rent: 0, categories: {}, accounts: {} };
+  const counts: InboxResult['counts'] = { inbox: 0, all: scoped.length, unread: 0, unreadToday: 0, unreadWeek: 0, unreadMonth: 0, unreadOlder: 0, important: 0, needsReply: 0, recent: 0, read: 0, attention: 0, people: 0, bills: 0, bulk: 0, leads: 0, scans: 0, rentec: 0, cashapp: 0, cc: 0, statements: 0, disputes: 0, unsure: 0, rent: 0, categories: {}, accounts: {} };
   // Unread by age, non-overlapping, from the user's local midnight: Today; Last week = yesterday to 7 days back;
   // Last month = 8–30 days back; Month before = 31–60 days back. Each view is [start, end).
   const DAY = 86_400_000, day0 = query.dayStart ?? now - (now % DAY);
@@ -293,9 +296,10 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     if (inTab('scans', r, tabs)) counts.scans++;
     if (!r.posted && inTab('rentec', r, tabs)) counts.rentec++;
     if (!r.posted && inTab('cashapp', r, tabs)) counts.cashapp++;
-    if (!r.disputed && isCreditCardAlert(r)) counts.cc++;
+    if (!r.disputed && !r.unsure && isCreditCardAlert(r)) counts.cc++;
     if (isStatementAlert(r)) counts.statements++;
     if (r.disputed && isCreditCardAlert(r)) counts.disputes++;
+    if (r.unsure && isCreditCardAlert(r)) counts.unsure++;
   }
   counts.rent = counts.rentec + counts.cashapp;
   counts.recent = Math.min(RECENT_COUNT, scoped.length);
@@ -316,7 +320,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
     && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || (inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted)))
-    && (view !== 'cc' || (!r.disputed && isCreditCardAlert(r))) && (view !== 'statements' || isStatementAlert(r)) && (view !== 'disputes' || (r.disputed && isCreditCardAlert(r)))
+    && (view !== 'cc' || (!r.disputed && !r.unsure && isCreditCardAlert(r))) && (view !== 'statements' || isStatementAlert(r)) && (view !== 'disputes' || (r.disputed && isCreditCardAlert(r))) && (view !== 'unsure' || (r.unsure && isCreditCardAlert(r)))
     && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)

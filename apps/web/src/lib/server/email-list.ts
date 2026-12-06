@@ -20,7 +20,7 @@ import { parseCreditCardTransaction, type CreditCardTransaction } from '../credi
 export type ShopTile = { key: string; label: string; icon: string; tone: string; count: number; detail: string };
 
 // Tabs: unread, recent, smart views, all. Older views (important, needs-reply, inbox, read) still work for existing links.
-const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'unread-older', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'disputes', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
+const VIEWS: InboxView[] = ['unread', 'unread-today', 'unread-week', 'unread-month', 'unread-older', 'recent', 'leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'disputes', 'unsure', 'attention', 'people', 'bills', 'bulk', 'all', 'inbox', 'important', 'needs-reply', 'read', 'rent'];
 
 /** URL parameters → inbox query (unknown values fall back to the defaults). */
 export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
@@ -85,7 +85,7 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
     const texts = await bodyTexts(state, result.rows.filter((r) => r.achFailure), { fetch: true }).catch(() => new Map<string, string>());
     for (const [k, t] of texts) { const f = parseRentecFailure(t); if (f) failures[k] = f; }
   }
-  if ((query.view === 'cc' || query.view === 'disputes') && !query.q) {
+  if ((query.view === 'cc' || query.view === 'disputes' || query.view === 'unsure') && !query.q) {
     const texts = await bodyTexts(state, result.rows, { fetch: true }).catch(() => new Map<string, string>());
     for (const row of result.rows) ccTransactions[row.key] = parseCreditCardTransaction(texts.get(row.key) || `${row.subject} ${row.summary}`, row.disputed);
   }
@@ -173,8 +173,11 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         if (op === 'mark-read') { item.seen = true; item.unread = false; }
         else if (op === 'mark-unread') { item.seen = false; item.unread = true; globalThis.__aadosSeen?.delete(`${item.pipelineId}\u0000${item.messageId}`); }
         else if (op === 'actionable' || op === 'dismissed' || op === 'reviewed') item.actionState = op;
-        else if (op === 'dispute') { item.disputed = true; item.seen = true; item.unread = false; }
+        else if (op === 'dispute') { item.disputed = true; delete item.unsure; item.seen = true; item.unread = false; }
         else if (op === 'clear-dispute') delete item.disputed;
+        // Not sure: AadOS-only queue (the mailbox is not changed); Dispute or Clear takes it out.
+        else if (op === 'unsure') { if (!item.disputed) item.unsure = true; }
+        else if (op === 'clear-unsure') delete item.unsure;
         else if (op === 'clear-action') delete item.actionState;
         else if (op === 'follow-up') item.followUp = item.followUp || new Date().toISOString();
         else if (op === 'clear-follow-up') delete item.followUp;

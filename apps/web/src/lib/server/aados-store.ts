@@ -63,6 +63,8 @@ export type PipelineItem = {
   actionState?: 'actionable' | 'dismissed' | 'reviewed';
   /** Credit-card alert explicitly placed in the Dispute queue. Separate from retired local tasks/importance. */
   disputed?: boolean;
+  /** Credit-card alert parked in the Not sure queue (owner has not decided yet). Cleared by Dispute or Clear. */
+  unsure?: boolean;
   /** Saved value from this email. Expiry is optional for both kinds. */
   savedValue?: { kind: 'coupon' | 'gift-card'; expiresOn?: string; savedAt: string };
   /** Prevent an automatically detected coupon from reappearing after the owner removes it. */
