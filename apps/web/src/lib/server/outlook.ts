@@ -18,6 +18,10 @@ const GRAPH = 'https://graph.microsoft.com/v1.0';
 // MailboxSettings.ReadWrite: Outlook inbox rules (Settings → Rules), the counterpart of Gmail filters; sets canFilter.
 const SCOPES = ['offline_access', 'openid', 'profile', 'email', 'User.Read', 'Mail.ReadWrite', 'Mail.Send', 'MailboxSettings.ReadWrite'];
 const grantsRules = (scope: unknown) => /mailboxsettings\.readwrite/i.test(String(scope || ''));
+// A refresh may only ask for scopes the user already granted (else AADSTS70000 and mail sync stops), so the rules scope is
+// requested only once the account has it (canFilter); granting it is the Allow changes sign-in, which asks for all of SCOPES.
+const BASE_SCOPES = SCOPES.filter((s) => s !== 'MailboxSettings.ReadWrite');
+const refreshScopes = (account: MailAccount) => (account.canFilter ? SCOPES : BASE_SCOPES).join(' ');
 const immutable = { Prefer: 'IdType="ImmutableId"' };
 
 export function outlookCredentials(state: AadOSState, kind: MicrosoftKind = 'work') {
@@ -95,7 +99,9 @@ export async function outlookAccessToken(state: AadOSState, account: MailAccount
     const kind = kindOf(account);
     const { clientId, clientSecret } = outlookCredentials(state, kind);
     if (!clientId || !clientSecret) throw new Error('Microsoft account connection is not configured.');
-    const tokens = await json(await fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: account.refreshToken, grant_type: 'refresh_token', scope: SCOPES.join(' ') }), signal: AbortSignal.timeout(15_000) }));
+    const refresh = (scope: string) => fetch(`${AUTHORITY[kind]}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: account.refreshToken, grant_type: 'refresh_token', scope }), signal: AbortSignal.timeout(15_000) }).then(json);
+    // The rules permission was removed in the Microsoft account (or never really granted): fall back to mail-only access.
+    const tokens = await refresh(refreshScopes(account)).catch((cause) => { if (account.canFilter && /AADSTS70000/.test(String(cause?.message))) { account.canFilter = false; return refresh(BASE_SCOPES.join(' ')); } throw cause; });
     account.accessToken = String(tokens.access_token || ''); account.expiresAt = Date.now() + Number(tokens.expires_in || 3600) * 1000;
     if (tokens.refresh_token) account.refreshToken = String(tokens.refresh_token);
     if (tokens.scope) account.canFilter = grantsRules(tokens.scope);

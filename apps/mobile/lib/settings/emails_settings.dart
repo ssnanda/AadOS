@@ -49,15 +49,7 @@ class _EmailSettingsState extends SettingsPageState<EmailSettingsScreen> {
             ),
           ),
         ),
-        // The Outlook.com Azure app (Application (client) ID + secret Value) is set up on the web, with its guide.
-        if (p != 'outlook')
-          _Credentials(provider: p, d: d, state: this)
-        else if (d['outlookPersonalConfigured'] != true)
-          const ListTile(
-            dense: true,
-            leading: Icon(Icons.info_outline),
-            title: Text('Set up the Outlook.com app on the web first: Settings → Mail & People → Outlook.com.'),
-          ),
+        if (p != 'outlook') _Credentials(provider: p, d: d, state: this) else _OutlookCredentials(d: d, state: this),
       ],
     ];
   });
@@ -354,6 +346,99 @@ class _CredentialsState extends State<_Credentials> {
               child: const Text('Save'),
             ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Outlook.com Azure app (personal Microsoft accounts), field names as Azure shows them. Same `saveOutlook` /
+/// `testOutlook` actions as the web; Test checks the typed values (or the saved ones when blank).
+class _OutlookCredentials extends StatefulWidget {
+  const _OutlookCredentials({required this.d, required this.state});
+  final Map<String, dynamic> d;
+  final _EmailSettingsState state;
+  @override
+  State<_OutlookCredentials> createState() => _OutlookCredentialsState();
+}
+
+class _OutlookCredentialsState extends State<_OutlookCredentials> {
+  final _id = TextEditingController(), _secret = TextEditingController(), _secretId = TextEditingController();
+  Map<String, dynamic>? _test;
+
+  @override
+  void initState() {
+    super.initState();
+    _id.text = str(widget.d['outlookPersonalClientId']);
+    _secretId.text = str(widget.d['outlookPersonalSecretId']);
+  }
+
+  @override
+  void dispose() {
+    _id.dispose();
+    _secret.dispose();
+    _secretId.dispose();
+    super.dispose();
+  }
+
+  Map<String, Object?> get _fields => {'kind': 'personal', 'clientId': _id.text.trim(), 'clientSecret': _secret.text.trim(), 'secretId': _secretId.text.trim()};
+
+  @override
+  Widget build(BuildContext context) {
+    final configured = widget.d['outlookPersonalConfigured'] == true;
+    final hint = str(widget.d['outlookPersonalSecretHint']);
+    final redirect = str(widget.d['outlookRedirect']);
+    final test = _test;
+    return ExpansionTile(
+      initiallyExpanded: !configured,
+      leading: const Icon(Icons.key_outlined),
+      title: const Text('Outlook.com app (Azure)'),
+      subtitle: Text(configured ? 'Saved${hint.isEmpty ? '' : ' · secret $hint*****'}' : 'Not set up'),
+      children: [
+        Field(_id, 'Overview › Application (client) ID'),
+        Field(_secret, 'Certificates & secrets › Client secrets › Value', secret: true, hint: configured ? 'Saved${hint.isEmpty ? '' : ' ($hint*****)'} — leave blank to keep' : null),
+        Field(_secretId, '… › Secret ID (optional)'),
+        ListTile(
+          title: const Text('Authentication › Web › Redirect URI'),
+          subtitle: Text(redirect, style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
+          trailing: IconButton(
+            icon: const Icon(Icons.copy, size: 18),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: redirect));
+              toast(context, 'Copied.');
+            },
+          ),
+        ),
+        if (test != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Text(
+              '${test['ok'] == true ? '✓' : '✗'} ${str(test['text'])}',
+              style: TextStyle(fontWeight: FontWeight.w600, color: test['ok'] == true ? AppColors.follow : Theme.of(context).colorScheme.error),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Wrap(spacing: 8, children: [
+            FilledButton.tonal(
+              onPressed: widget.state.busy
+                  ? null
+                  : () async {
+                      final r = await widget.state.run('saveOutlook', fields: _fields, done: 'Saved.');
+                      if (r != null) setState(() { _secret.clear(); _test = null; });
+                    },
+              child: const Text('Save'),
+            ),
+            OutlinedButton(
+              onPressed: widget.state.busy
+                  ? null
+                  : () async {
+                      final r = await widget.state.run('testOutlook', fields: _fields);
+                      if (r != null && mounted) setState(() => _test = mapOf(r['outlookTest']));
+                    },
+              child: const Text('Test'),
+            ),
+          ]),
         ),
       ],
     );

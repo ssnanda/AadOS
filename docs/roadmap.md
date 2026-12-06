@@ -249,5 +249,6 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] Outlook inbox rules like Gmail filters (Settings → Rules, Create rule…, suggestions); needs MailboxSettings.ReadWrite → Reconnect once
 - [~] Family: Benefits is its own section (members who had Finance keep Benefits)
 - [~] Sideloop (moved from TapTether's SideLoader, 2026-12-05): app ☰ → Sideloop, Lockdown Probe under its ⋯ menu; hourly background renewal check (Workmanager, BGTask com.aadnanda.aados.sideloop-refresh) with failure alerts. Waiting on device verification
+- [~] App: Settings → Mail & People → Outlook.com app (Azure) panel: Application (client) ID, secret Value (saved hint), Secret ID, redirect URI copy, Save, Test (same web actions)
 - [~] Microsoft 365 setup moved to Settings → ☁ Microsoft 365 (Azure steps, connect, reconnect, disconnect); Documents → ☁ OneDrive only browses files
 - [ ] Later Microsoft 365 ideas: OneDrive files in AadOS search and the Assistant, save email attachments to OneDrive, mobile-native OneDrive screen
