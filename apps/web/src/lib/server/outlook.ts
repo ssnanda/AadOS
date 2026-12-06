@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 import { addFlow, consumeFlow } from './oauth-state';
 import { accountId, knownMessageIds, pipelineFolders, pruneFolderWindow, type AadOSState, type MailAccount, type PageResult, type Pipeline, type PipelineItem } from './aados-store';
 import { clean, parseMessage } from './pipeline-parser';
-import { needsReconnect } from './retry';
+import { fetchRetry, needsReconnect } from './retry';
 
 // `common` accepts both personal Microsoft accounts (Outlook.com/Hotmail/Live) and
 // organizational Microsoft 365 accounts. A company's Conditional Access policy may
@@ -112,8 +112,24 @@ export async function outlookAccessToken(state: AadOSState, account: MailAccount
   }
 }
 
+// Microsoft Graph allows 4 concurrent requests per mailbox per app ("Application is over its MailboxConcurrency limit",
+// HTTP 429). Sync, the body index and user actions (delete, mark read) share one queue per account so together they
+// stay under it; a 429 that still happens (another client of the same app) is retried, honouring Retry-After.
+const GRAPH_SLOTS = 3;
+const slots = new Map<string, { busy: number; waiting: (() => void)[] }>();
+async function inSlot<T>(key: string, run: () => Promise<T>): Promise<T> {
+  let s = slots.get(key);
+  if (!s) slots.set(key, (s = { busy: 0, waiting: [] }));
+  const q = s;
+  if (q.busy >= GRAPH_SLOTS) await new Promise<void>((resolve) => q.waiting.push(resolve)); // the releaser hands its slot over
+  else q.busy++;
+  try { return await run(); }
+  finally { const next = q.waiting.shift(); if (next) next(); else q.busy--; }
+}
+
 async function graph(state: AadOSState, account: MailAccount, path: string, init: RequestInit = {}) {
-  return fetch(path.startsWith('http') ? path : `${GRAPH}${path}`, { ...init, headers: { Authorization: `Bearer ${await outlookAccessToken(state, account)}`, ...immutable, ...(init.headers || {}) }, signal: init.signal || AbortSignal.timeout(20_000) });
+  const token = await outlookAccessToken(state, account);
+  return inSlot(account.id, () => fetchRetry(path.startsWith('http') ? path : `${GRAPH}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...immutable, ...(init.headers || {}) } }, { timeoutMs: 20_000 }));
 }
 
 export async function discoverOutlookFolders(state: AadOSState, account: MailAccount) {
