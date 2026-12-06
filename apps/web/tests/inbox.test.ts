@@ -65,6 +65,19 @@ test('search scope can be limited to subject or indexed body', () => {
   assert.deepEqual(queryInbox(rows, { q: 'linkedin' }, undefined, bodyHits).rows.map((r) => r.messageId).sort(), ['body', 'subject']);
 });
 
+test('list-header column filters narrow the list, a search included', () => {
+  const rows = buildRows({ pipelines, accounts, items: [
+    item('inbox-gmail-a', 'a', { sender: 'Fidelity <alerts@fidelity.com>', subject: 'Card debit posted', summary: '' }),
+    item('inbox-gmail-a', 'b', { sender: 'Chase <no-reply@chase.com>', subject: 'Card debit posted', summary: '' }),
+    item('inbox-gmail-a', 'c', { sender: 'Fidelity <alerts@fidelity.com>', subject: 'Statement ready', summary: '' })
+  ] });
+  const ids = (q: Parameters<typeof queryInbox>[1]) => queryInbox(rows, q).rows.map((r) => r.messageId).sort();
+  assert.deepEqual(ids({ view: 'all', subject: 'DEBIT' }), ['a', 'b']);
+  assert.deepEqual(ids({ view: 'all', subject: 'debit', sender: 'fidelity' }), ['a']);
+  assert.deepEqual(ids({ view: 'all', q: 'card', sender: 'chase' }), ['b']);
+  assert.deepEqual(ids({ view: 'all', mailbox: 'no-such-mailbox' }), []);
+});
+
 test('thread count and thread filter', () => {
   const rows = buildRows({ pipelines, accounts, items: [item('inbox-gmail-a', 'm1', { threadId: 't1' }), item('inbox-gmail-a', 'm2', { threadId: 't1' }), item('inbox-gmail-a', 'm3', { threadId: 't2' })] });
   assert.equal(rows.find((r) => r.messageId === 'm1')!.threadCount, 2);

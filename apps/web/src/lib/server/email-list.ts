@@ -30,7 +30,8 @@ export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
     read: p.get('read') === 'read' ? 'read' : p.get('read') === 'unread' ? 'unread' : p.get('read') === 'all' ? 'all' : '', category: (CATEGORIES as readonly string[]).includes(p.get('category') || '') ? p.get('category')! : '',
     pipeline: p.get('pipeline') || '', thread: p.get('thread') || '', folder: p.get('folder') || '', kind: p.get('kind') || '',
     saved: p.get('saved') === 'coupon' ? 'coupon' : p.get('saved') === 'gift-card' ? 'gift-card' : '', q: (p.get('q') || '').trim(),
-    searchScope: p.get('searchScope') === 'subject' ? 'subject' : p.get('searchScope') === 'body' ? 'body' : '', page: Number(p.get('page')) || 1, pageSize
+    searchScope: p.get('searchScope') === 'subject' ? 'subject' : p.get('searchScope') === 'body' ? 'body' : '',
+    subject: (p.get('subject') || '').trim(), mailbox: (p.get('mailbox') || '').trim(), page: Number(p.get('page')) || 1, pageSize
   };
 }
 

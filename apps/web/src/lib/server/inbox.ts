@@ -16,6 +16,8 @@ export type InboxQuery = {
   /** Saved value on the message (Shopping tiles: Coupons, Gift Cards). */
   saved?: 'coupon' | 'gift-card' | '';
   q?: string; searchScope?: 'subject' | 'body' | ''; page?: number; pageSize?: number;
+  /** Column filters from the list header (contains, case ignored); `mailbox` matches the account or a To address. */
+  subject?: string; mailbox?: string;
 };
 export type InboxRow = {
   key: string; id: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; summary: string;
@@ -325,6 +327,13 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (!query.kind || r.kinds.some((k) => query.pipeline ? k === `${query.pipeline}:${query.kind}` : k.endsWith(`:${query.kind}`)))
     && (!query.saved || r.savedKind === query.saved)
     && textMatch(r)));
+  // List-header column filters narrow whatever is shown, a search included.
+  const colSubject = (query.subject || '').toLowerCase(), colMailbox = (query.mailbox || '').toLowerCase();
+  if (colSubject || colMailbox || (searching && (sender || !Number.isNaN(from) || !Number.isNaN(to)))) filtered = filtered.filter((r) =>
+    (!colSubject || r.subject.toLowerCase().includes(colSubject))
+    && (!colMailbox || r.accountEmail.toLowerCase().includes(colMailbox) || r.to.some((t) => t.includes(colMailbox)))
+    && (!sender || r.sender.toLowerCase().includes(sender))
+    && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to));
   // Payment tabs hide resolved rows unless read=all; then unresolved first (newest first within each group).
   if ((view === 'rentec' && !searching) || view === 'cashapp') { filtered.sort((a, b) => Number(Boolean(a.posted)) - Number(Boolean(b.posted))); }
   // Saved coupons: soonest expiry first.
