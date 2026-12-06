@@ -94,6 +94,7 @@
       <p class="pulse">{#if ranked.length}{#if urgent}<b class="hot">{urgent} need{urgent === 1 ? 's' : ''} you now</b> · {/if}{ranked.length} thing{ranked.length === 1 ? '' : 's'} worth your attention{:else if pending.length}Checking {pending.join(', ')}…{:else}<b class="calm">You're all caught up.</b> Nothing needs you right now.{/if}</p>
       <div class="chips">
         {#if data.inbox.unread}<a href="/emails">✉ <b>{data.inbox.unread}</b> unread</a>{/if}
+        {#if data.inbox.disputes}<a href="/emails?view=disputes">⚠ <b>{data.inbox.disputes}</b> dispute{data.inbox.disputes === 1 ? '' : 's'}</a>{/if}
         {#if msgItems?.length}<a href="/messages">💬 <b>{msgItems.length}</b> texts</a>{/if}
       </div>
       <div class="quick"><a href="/calendar">＋ Event</a><a href="/messages">＋ Text</a></div>
@@ -156,6 +157,8 @@
       {#if briefOpen && briefing.sources?.length}<button class="link" onclick={() => (srcOpen = !srcOpen)}>{srcOpen ? 'Hide' : 'Show'} sources ({briefing.sources.length})</button>{#if srcOpen}<ul class="srcs">{#each briefing.sources as s (s.id)}<li><a href={s.href}><b>{s.id}</b> {s.title}{s.date ? ` · ${s.date}` : ''}</a></li>{/each}</ul>{/if}{/if}
     {/if}
   </section>{/if}
+
+  {#if data.inbox.disputes}<section class="views disputes"><h2>Credit card</h2><div><a href="/emails?view=disputes"><span>⚠</span><b>Dispute</b><em>{data.inbox.disputes}</em></a></div></section>{/if}
 
   {#if data.tiles.some((t) => t.count > 0)}<section class="views"><h2>Views with unread</h2><div>
     {#each data.tiles.filter((t) => t.count > 0) as t (t.id)}<a href={`/pipelines/${t.id}`} title={t.latest.map((m) => m.subject).join('\n')}><span>{icon(t.parser)}</span><b>{t.name}</b><em>{t.count}</em>{#if t.lastError}<i class="err" title={t.lastError}>!</i>{/if}</a>{/each}
@@ -220,6 +223,7 @@
   .views h2{font-size:12px;color:#8a95a8;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}
   .views div{display:flex;gap:8px;flex-wrap:wrap}.views a{display:flex;gap:7px;align-items:center;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:7px 11px;text-decoration:none;color:#29344c}.views a:hover{border-color:#b9c6f5}
   .views em{font-style:normal;background:#eef1ff;color:#3157de;border-radius:999px;padding:0 8px;font-weight:800;font-size:12px}.views .err{font-style:normal;color:#a5414d;font-weight:800}
+  .views.disputes a{border-color:#f0c36a;background:#fffaf0}.views.disputes span{color:#9a5b00}.views.disputes em{background:#fff0cd;color:#8a5000}
 
   @media(max-width:900px){.hero,.grid{grid-template-columns:1fr}}
   @media(max-width:600px){.hero{padding:16px}.hi h1{font-size:22px}.attn li{grid-template-columns:28px minmax(0,1fr) auto}.attn time{display:none}}

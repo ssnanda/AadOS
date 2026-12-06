@@ -122,7 +122,7 @@ export type MarkResult = { ok: true; marked: string[]; warning?: string } | { ok
 
 /**
  * Delete (to the provider's Trash) and read/unread are changed in Gmail/Zoho first; AadOS follows only where that worked.
- * The other ops are AadOS-only review state for the message (all its copies); the mailbox is never modified for them.
+ * Dispute also marks the provider email read; other review ops are AadOS-only local state.
  */
 /** `record: false` skips the undo log (used by Undo itself). */
 export async function markEmails(user: SessionUser | null, rawKeys: string[], op: string, value = '', opts: { record?: boolean } = {}): Promise<MarkResult> {
@@ -130,9 +130,9 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
   let errors: string[] = [];
   let applyKeys = keys;
   let tokens: Awaited<ReturnType<typeof applyToMailbox>>['tokens'] = [];
-  if (op === 'delete' || op === 'mark-read' || op === 'mark-unread') {
+  if (op === 'delete' || op === 'mark-read' || op === 'mark-unread' || op === 'dispute') {
     if (!keys.length) return { ok: false, error: 'Choose at least one email.' };
-    const r = await applyToMailbox(op, keys);
+    const r = await applyToMailbox(op === 'dispute' ? 'mark-read' : op, keys);
     errors = r.errors; applyKeys = r.done; tokens = r.tokens;
     if (!applyKeys.length) return { ok: false, error: errors.join(' ') || 'Nothing was changed.' };
   }
@@ -149,7 +149,7 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         recordUndo(state, op, [...new Set(flipped.map((c) => `${account(state, c)}:${c.messageId}`))], flipped);
       }
       // Keep the sidebar's per-folder unread counts (the provider's count, refreshed by the unread scan) in step right away.
-      if (op === 'delete' || op === 'mark-read' || op === 'mark-unread') {
+      if (op === 'delete' || op === 'mark-read' || op === 'mark-unread' || op === 'dispute') {
         const delta = op === 'mark-unread' ? 1 : -1, seen = new Set<string>();
         for (const item of copies) {
           const k = `${account(state, item)}:${item.messageId}`;
@@ -170,7 +170,7 @@ export async function markEmails(user: SessionUser | null, rawKeys: string[], op
         if (op === 'mark-read') { item.seen = true; item.unread = false; }
         else if (op === 'mark-unread') { item.seen = false; item.unread = true; globalThis.__aadosSeen?.delete(`${item.pipelineId}\u0000${item.messageId}`); }
         else if (op === 'actionable' || op === 'dismissed' || op === 'reviewed') item.actionState = op;
-        else if (op === 'dispute') item.disputed = true;
+        else if (op === 'dispute') { item.disputed = true; item.seen = true; item.unread = false; }
         else if (op === 'clear-dispute') delete item.disputed;
         else if (op === 'clear-action') delete item.actionState;
         else if (op === 'follow-up') item.followUp = item.followUp || new Date().toISOString();

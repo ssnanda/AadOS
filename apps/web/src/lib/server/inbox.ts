@@ -290,7 +290,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     if (inTab('scans', r, tabs)) counts.scans++;
     if (!r.posted && inTab('rentec', r, tabs)) counts.rentec++;
     if (!r.posted && inTab('cashapp', r, tabs)) counts.cashapp++;
-    if (isCreditCardAlert(r)) counts.cc++;
+    if (!r.disputed && isCreditCardAlert(r)) counts.cc++;
     if (isStatementAlert(r)) counts.statements++;
     if (r.disputed && isCreditCardAlert(r)) counts.disputes++;
   }
@@ -313,7 +313,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && (view !== 'read' || !r.unread)
     && (view !== 'attention' || isAttention(r, now)) && (view !== 'people' || isPeople(r)) && (view !== 'bills' || isBills(r, now)) && (view !== 'bulk' || isBulk(r))
     && (view !== 'leads' || inTab('leads', r, tabs)) && (view !== 'scans' || inTab('scans', r, tabs)) && (view !== 'rentec' || (inTab('rentec', r, tabs) && (query.read === 'all' || !r.posted))) && (view !== 'cashapp' || (inTab('cashapp', r, tabs) && (query.read === 'all' || !r.posted)))
-    && (view !== 'cc' || isCreditCardAlert(r)) && (view !== 'statements' || isStatementAlert(r)) && (view !== 'disputes' || (r.disputed && isCreditCardAlert(r)))
+    && (view !== 'cc' || (!r.disputed && isCreditCardAlert(r))) && (view !== 'statements' || isStatementAlert(r)) && (view !== 'disputes' || (r.disputed && isCreditCardAlert(r)))
     && (view !== 'rent' || inTab('rentec', r, tabs) || inTab('cashapp', r, tabs))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to)

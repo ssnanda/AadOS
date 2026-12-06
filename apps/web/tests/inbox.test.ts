@@ -79,6 +79,8 @@ test('credit-card disputes use their own queue, not the retired To-do state', ()
   ] });
   assert.deepEqual(queryInbox(rows, { view: 'disputes' }).rows.map((r) => r.messageId), ['disputed']);
   assert.equal(queryInbox(rows, { view: 'all' }).counts.disputes, 1);
+  assert.deepEqual(queryInbox(rows, { view: 'cc' }).rows.map((r) => r.messageId), ['old-todo']);
+  assert.equal(queryInbox(rows, { view: 'all' }).counts.cc, 1);
 });
 
 test('categories are rule-based and honour manual override', () => {
