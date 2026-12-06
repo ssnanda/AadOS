@@ -17,7 +17,7 @@ export type InboxQuery = {
   saved?: 'coupon' | 'gift-card' | '';
   q?: string; searchScope?: 'subject' | 'body' | ''; page?: number; pageSize?: number;
   /** Column filters from the list header (contains, case ignored); `mailbox` matches the account or a To address. */
-  subject?: string; mailbox?: string;
+  subject?: string; mailbox?: string; body?: string;
 };
 export type InboxRow = {
   key: string; id: string; pipelineId: string; messageId: string; subject: string; sender: string; receivedAt: string; summary: string;
@@ -249,8 +249,9 @@ function matchesText(row: InboxRow, terms: string[]) {
 
 const PROPERTY_VIEWS: InboxView[] = ['leads', 'scans', 'rentec', 'cashapp', 'cc', 'statements', 'disputes', 'rent'];
 
-/** `bodyHits`: `account\0messageId` of emails whose indexed body text matches the search (body-index.ts). */
-export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now(), bodyHits?: Set<string>, tabs?: TabRules): InboxResult {
+/** `bodyHits`: `account\0messageId` of emails whose indexed body text matches the search (body-index.ts).
+ *  `bodyFilter`: the same for the list header's Body box (`query.body`). */
+export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now(), bodyHits?: Set<string>, tabs?: TabRules, bodyFilter?: Set<string>): InboxResult {
   const view = query.view || 'all';
   // Pasted senders (\"Dunkin' Rewards <noreply@…>\") search as words: brackets, quotes and commas are ignored.
   const terms = (query.q || '').toLowerCase().replace(/['’`]/g, '').replace(/[<>"(),;!?]/g, ' ').split(/\s+/).filter(Boolean);
@@ -329,9 +330,11 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
     && textMatch(r)));
   // List-header column filters narrow whatever is shown, a search included.
   const colSubject = (query.subject || '').toLowerCase(), colMailbox = (query.mailbox || '').toLowerCase();
-  if (colSubject || colMailbox || (searching && (sender || !Number.isNaN(from) || !Number.isNaN(to)))) filtered = filtered.filter((r) =>
+  const colBody = query.body ? bodyFilter || new Set<string>() : null;
+  if (colSubject || colMailbox || colBody || (searching && (sender || !Number.isNaN(from) || !Number.isNaN(to)))) filtered = filtered.filter((r) =>
     (!colSubject || r.subject.toLowerCase().includes(colSubject))
     && (!colMailbox || r.accountEmail.toLowerCase().includes(colMailbox) || r.to.some((t) => t.includes(colMailbox)))
+    && (!colBody || colBody.has(`${r.accountId}\u0000${r.messageId}`))
     && (!sender || r.sender.toLowerCase().includes(sender))
     && (Number.isNaN(from) || Date.parse(r.receivedAt) >= from) && (Number.isNaN(to) || Date.parse(r.receivedAt) <= to));
   // Payment tabs hide resolved rows unless read=all; then unresolved first (newest first within each group).

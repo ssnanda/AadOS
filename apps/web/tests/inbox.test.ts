@@ -76,6 +76,9 @@ test('list-header column filters narrow the list, a search included', () => {
   assert.deepEqual(ids({ view: 'all', subject: 'debit', sender: 'fidelity' }), ['a']);
   assert.deepEqual(ids({ view: 'all', q: 'card', sender: 'chase' }), ['b']);
   assert.deepEqual(ids({ view: 'all', mailbox: 'no-such-mailbox' }), []);
+  const bodyFilter = new Set([`${rows.find((r) => r.messageId === 'c')!.accountId}\u0000c`]);
+  assert.deepEqual(queryInbox(rows, { view: 'all', body: 'ready' }, undefined, undefined, undefined, bodyFilter).rows.map((r) => r.messageId), ['c']);
+  assert.deepEqual(ids({ view: 'all', body: 'ready' }), []);
 });
 
 test('thread count and thread filter', () => {

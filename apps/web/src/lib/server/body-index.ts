@@ -62,14 +62,17 @@ function toTsQuery(q: string) {
 }
 
 /** Emails whose generic text or body-only text contains every search word, as `account\0messageId`. */
-export async function bodyMatches(q: string, scope: 'generic' | 'body' = 'generic'): Promise<Set<string>> {
+/** `within`: only these emails (`[accountId, messageId]`), with no row limit — the list header's Body box. */
+export async function bodyMatches(q: string, scope: 'generic' | 'body' = 'generic', within?: [string, string][]): Promise<Set<string>> {
   const tsq = toTsQuery(q);
-  if (!tsq) return new Set();
+  if (!tsq || within?.length === 0) return new Set();
   try {
     const db = await pool();
     if (!db) return new Set();
     const column = scope === 'body' ? 'body_search' : 'search';
-    const r = await db.query(`SELECT account_id, provider_message_id FROM mail_bodies WHERE ${column} @@ to_tsquery('simple', $1) LIMIT 5000`, [tsq]);
+    const r = within
+      ? await db.query(`SELECT b.account_id, b.provider_message_id FROM mail_bodies b JOIN unnest($2::text[], $3::text[]) AS k(a, m) ON k.a = b.account_id AND k.m = b.provider_message_id WHERE b.${column} @@ to_tsquery('simple', $1)`, [tsq, within.map((x) => x[0]), within.map((x) => x[1])])
+      : await db.query(`SELECT account_id, provider_message_id FROM mail_bodies WHERE ${column} @@ to_tsquery('simple', $1) LIMIT 5000`, [tsq]);
     return new Set(r.rows.map((x) => `${x.account_id}\u0000${x.provider_message_id}`));
   } catch (cause) {
     console.warn('[aados] body search failed:', cause instanceof Error ? cause.message : cause);

@@ -31,7 +31,7 @@ export function parseInboxQuery(p: URLSearchParams, pageSize = 50): InboxQuery {
     pipeline: p.get('pipeline') || '', thread: p.get('thread') || '', folder: p.get('folder') || '', kind: p.get('kind') || '',
     saved: p.get('saved') === 'coupon' ? 'coupon' : p.get('saved') === 'gift-card' ? 'gift-card' : '', q: (p.get('q') || '').trim(),
     searchScope: p.get('searchScope') === 'subject' ? 'subject' : p.get('searchScope') === 'body' ? 'body' : '',
-    subject: (p.get('subject') || '').trim(), mailbox: (p.get('mailbox') || '').trim(), page: Number(p.get('page')) || 1, pageSize
+    subject: (p.get('subject') || '').trim(), mailbox: (p.get('mailbox') || '').trim(), body: (p.get('body') || '').trim(), page: Number(p.get('page')) || 1, pageSize
   };
 }
 
@@ -67,7 +67,9 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   // Searches also match email body text (PostgreSQL full-text index; empty when not available).
   const bodyHits = query.q && query.searchScope !== 'subject' ? await bodyMatches(query.q, query.searchScope === 'body' ? 'body' : 'generic') : undefined;
   query.dayStart = Date.parse(rangeUtc([todayIn(state.prefs.timeZone)], state.prefs.timeZone).from);
-  const result = queryInbox(rows, query, undefined, bodyHits, state.tabRules);
+  // Header Body box: checked against the emails visible to this user only (the list it narrows), never a capped global match.
+  const bodyFilter = query.body ? await bodyMatches(query.body, 'body', rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider)).map((r) => [r.accountId, r.messageId] as [string, string])) : undefined;
+  const result = queryInbox(rows, query, undefined, bodyHits, state.tabRules, bodyFilter);
   if (shopView && !query.kind && !query.saved && !query.q) Object.assign(result, { rows: [], total: 0, page: 1, pages: 1 });
   const saved = {
     coupons: rows.filter((r) => r.savedKind === 'coupon').sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')).map((r) => ({ key: r.key, subject: r.subject, sender: r.sender, expiresOn: r.savedExpiry })),
