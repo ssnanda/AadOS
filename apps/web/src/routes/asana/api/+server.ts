@@ -102,7 +102,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (typeof b.htmlNotes === 'string') data.html_notes = asana.richTextForAsana(str(b.htmlNotes, 100_000));
         else if (typeof b.notes === 'string') data.notes = str(b.notes, 60_000);
         if (typeof b.assignee === 'string') data.assignee = b.assignee || null;
-        return json({ task: await asana.updateTask(c, gidsOf(b)[0], data) });
+        try { return json({ task: await asana.updateTask(c, gidsOf(b)[0], data) }); }
+        catch (e) {
+          // Diagnostic: show exactly which html_notes Asana refused, in the web container log.
+          if (data.html_notes && e instanceof Error && /xml/i.test(e.message)) console.error('[asana] html_notes rejected:', e.message, '\nEDITOR:', str(b.htmlNotes, 100_000), '\nSENT:', data.html_notes);
+          throw e;
+        }
       }
       case 'create': {
         const name = str(b.name, 1000).trim(); if (!name) throw new asana.AsanaError('Give the task a name.');

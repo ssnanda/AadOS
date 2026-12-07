@@ -146,10 +146,18 @@ export function safeRichText(xml: string): string {
 }
 /** Browser/mobile rich editor HTML converted to Asana's html_notes XML envelope. */
 export function richTextForAsana(html: string): string {
-  // html_notes must be well-formed XML: void tags must self-close. <br> becomes a literal newline (Asana's own line
-  // break, which safeRichText turns back into <br> on read); <hr> becomes <hr/>.
-  const safe = safeRichText(html).replace(/\s+(?:target|rel)="[^"]*"/gi, '').replace(/<(\/?)div>/gi, '<$1p>')
-    .replace(/<br>/gi, '\n').replace(/<hr>/gi, '<hr/>');
+  // html_notes is strict XML with Asana's own tag set (body strong em u s code pre blockquote ol ul li h1 h2 a hr table tr td).
+  // Anything else gets "XML is invalid", so map editor HTML onto it: paragraphs/divs and <br> become literal newlines
+  // (Asana's line break; safeRichText turns them back into <br> on read), void tags self-close, and HTML-only entities
+  // such as &nbsp; become numeric references.
+  const safe = safeRichText(html).replace(/\s+(?:target|rel)="[^"]*"/gi, '')
+    .replace(/<(\/?)b>/gi, '<$1strong>').replace(/<(\/?)i>/gi, '<$1em>').replace(/<(\/?)h3>/gi, '<$1h2>').replace(/<(\/?)th>/gi, '<$1td>')
+    .replace(/<\/?(?:thead|tbody)>/gi, '').replace(/<a>([\s\S]*?)<\/a>/gi, '$1')
+    .replace(/<(?:p|div)>(?:<br>)?<\/(?:p|div)>/gi, '\n').replace(/<\/(?:p|div)>/gi, '\n')
+    .replace(/<(?:p|div)>/gi, (_m, at: number, all: string) => (at && all[at - 1] !== '\n' ? '\n' : ''))
+    .replace(/<br>/gi, '\n').replace(/<hr>/gi, '<hr/>')
+    .replace(/&nbsp;/gi, '&#160;').replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi, '&amp;')
+    .replace(/\n+$/, '');
   return `<body>${safe.slice(0, 100_000)}</body>`;
 }
 export async function comments(c: Conn, gid: string) {
