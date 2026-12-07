@@ -49,7 +49,7 @@ export function recurrenceSummary(r: Recurrence | null | undefined): string {
 }
 
 export type Task = {
-  gid: string; name: string; notes: string; dueOn: string | null; dueAt: string | null; completed: boolean;
+  gid: string; name: string; notes: string; htmlNotes?: string; dueOn: string | null; dueAt: string | null; completed: boolean;
   projects: { gid: string; name: string }[]; sectionGid: string | null; sectionName: string | null;
   recurrence: Recurrence; assignee: { gid: string; name: string } | null; permalink: string; numSubtasks: number;
 };

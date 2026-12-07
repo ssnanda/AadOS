@@ -5,7 +5,7 @@ import { readState, updateState, type AadOSState } from './aados-store';
 import { NO_REPEAT, stageOf, type Recurrence, type Task } from '$lib/asana-model';
 
 const BASE = 'https://app.asana.com/api/1.0';
-const TASK_FIELDS = 'name,notes,due_on,due_at,completed,permalink_url,projects.name,assignee.name,assignee_section.name,recurrence,num_subtasks';
+const TASK_FIELDS = 'name,notes,html_notes,due_on,due_at,completed,permalink_url,projects.name,assignee.name,assignee_section.name,recurrence,num_subtasks';
 
 export class AsanaError extends Error { constructor(message: string, public status = 0) { super(message); } }
 type Query = Record<string, string | number | boolean | undefined>;
@@ -36,7 +36,7 @@ async function all(token: string, path: string, query: Query, maxPages = 20): Pr
 
 export function toTask(d: any): Task {
   return {
-    gid: String(d.gid), name: String(d.name || ''), notes: String(d.notes || ''), dueOn: d.due_on || null, dueAt: d.due_at || null, completed: Boolean(d.completed),
+    gid: String(d.gid), name: String(d.name || ''), notes: String(d.notes || ''), htmlNotes: d.html_notes ? safeRichText(String(d.html_notes)) : '', dueOn: d.due_on || null, dueAt: d.due_at || null, completed: Boolean(d.completed),
     projects: (d.projects || []).map((p: any) => ({ gid: String(p.gid), name: String(p.name || '') })),
     sectionGid: d.assignee_section?.gid || null, sectionName: d.assignee_section?.name || null,
     recurrence: (d.recurrence?.type ? d.recurrence : NO_REPEAT) as Recurrence,

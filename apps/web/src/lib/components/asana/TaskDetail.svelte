@@ -12,7 +12,7 @@
     onchange: (t: Task) => void; onremove: (gid: string) => void; onclose: () => void; ontimer: (gid: string, timer: Timer | null) => void;
   } = $props();
 
-  let name = $state(''), notes = $state(''), day = $state(''), time = $state('');
+  let name = $state(''), notes = $state(''), day = $state(''), time = $state(''), editingNotes = $state(false);
   type Sub = { gid: string; name: string; completed: boolean; dueOn?: string | null; dueAt?: string | null; assignee?: string };
   let detail = $state<{ subtasks: Sub[]; comments: { gid: string; text: string; html?: string; at: string; by: string }[]; attachments: { gid: string; name: string; url: string }[] } | null>(null);
   let newSub = $state(''), newComment = $state(''), error = $state(''), editingRepeat = $state(false), help = $state(''), helping = $state(false), timerNote = $state('');
@@ -20,7 +20,7 @@
     const t = task;
     untrack(() => {
       name = t.name; notes = t.notes; day = dueDay(t, timeZone) || ''; time = t.dueAt ? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t.dueAt)) : '';
-      detail = null; picked = []; moving = false; error = ''; help = ''; editingRepeat = false; timerNote = timer?.note || '';
+      detail = null; picked = []; moving = false; error = ''; help = ''; editingRepeat = false; editingNotes = false; timerNote = timer?.note || '';
       asanaApi('detail', { gid: t.gid }).then((d) => { if (task.gid === t.gid) detail = d; }).catch((e) => (error = e.message));
     });
   });
@@ -85,8 +85,13 @@
     <span>Timer</span><div class="row">{#if timer}<b class="clock">{clock(elapsed)}</b><button onclick={() => stopTimer()}>⏸ Stop &amp; log</button><button class="done" onclick={() => stopTimer(true)}>✓ Done</button>{:else}<button onclick={startTimer}>▶ Start timer</button>{/if}</div>
   </div>
   {#if timer}<textarea rows="2" bind:value={timerNote} onblur={() => asanaApi('timerNote', { gid: task.gid, note: timerNote }).catch(() => undefined)} placeholder="Work note (logged with the time)"></textarea>{/if}
-  <label class="lbl" for="notes">Description</label>
-  <textarea id="notes" rows="6" bind:value={notes} onblur={() => notes !== task.notes && save({ notes })}></textarea>
+  <div class="description-head"><span class="lbl">Description</span>{#if task.htmlNotes && !editingNotes}<button class="link" onclick={() => (editingNotes = true)}>Edit</button>{/if}</div>
+  {#if task.htmlNotes && !editingNotes}
+    <!-- Whitelisted on the server (safeRichText): Asana headings, lists, emphasis, and links. -->
+    <div class="description rich">{@html task.htmlNotes}</div>
+  {:else}
+    <textarea id="notes" aria-label="Description" rows="6" bind:value={notes} onblur={async () => { if (notes !== task.notes) await save({ notes }); editingNotes = false; }}></textarea>
+  {/if}
   {#if aiAvailable}<div class="row"><button class="ai" onclick={askHelp} disabled={helping}>✦ {helping ? 'Thinking…' : 'Help me do this'}</button></div>{#if help}<pre class="help">{help}</pre>{/if}{/if}
   <h4>Subtasks</h4>
   {#if detail}
@@ -124,6 +129,7 @@
   /* The description grows with its text and never collapses (in the old fixed-height panel it shrank to one thin line, so a
      description like "ADD HOURS IN COMMENTS" looked empty). */
   #notes{min-height:7em;field-sizing:content;max-height:60vh}form.row input{flex:1}
+  .description-head{display:flex;align-items:center;gap:10px}.description{border:1px solid #d9dfeb;border-radius:7px;padding:8px 10px;min-height:7em;max-height:60vh;overflow:auto;background:#fff;color:#29364f}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-size:12px;font-weight:700;color:#43516c;cursor:pointer}button:hover{border-color:#8da2f0;color:#3157de}
   .chip{background:#eef3ff;border-color:#cfdcff;color:#3157de}.done{background:#2a9d5c;border-color:#2a9d5c;color:#fff}.danger{color:#b53c50}.ai{background:#f3edff;border-color:#d9c9ff;color:#6a3fd6}
   .link{border:0;background:none;color:#3157de;padding:0}.clock{font-variant-numeric:tabular-nums;color:#3157de}
@@ -135,7 +141,7 @@
   .movepop{position:absolute;right:0;top:32px;z-index:30;width:280px;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:10px;display:grid;gap:5px}.movepop input{width:100%;box-sizing:border-box}
   .hit{border:0;text-align:left;font-weight:500;padding:6px 7px;border-radius:7px}.hit:hover{background:#eef3ff}.doneTxt{text-decoration:line-through;color:#8a95a8}
   .comments li{background:#f7f8fb;border-radius:8px;padding:6px 8px}.comments small{color:#8a95a8}.comments p{margin:2px 0 0;white-space:pre-wrap}
-  .rich{margin:2px 0 0;white-space:pre-wrap;overflow-x:auto}.rich :global(table){border-collapse:collapse;margin:6px 0;white-space:normal;background:#fff}.rich :global(td),.rich :global(th){border:1px solid #d9dfeb;padding:3px 8px;text-align:left;vertical-align:top}.rich :global(tr:first-child td){font-weight:700;background:#f2f4f9}.rich :global(ul),.rich :global(ol){padding-left:20px;margin:4px 0;white-space:normal}.rich :global(a){color:#3157de}
+  .rich{margin:2px 0 0;white-space:normal;overflow-x:auto;line-height:1.45}.rich :global(p){margin:4px 0}.rich :global(h1),.rich :global(h2),.rich :global(h3){margin:8px 0 4px;font-size:1em;font-weight:800}.rich :global(table){border-collapse:collapse;margin:6px 0;white-space:normal;background:#fff}.rich :global(td),.rich :global(th){border:1px solid #d9dfeb;padding:3px 8px;text-align:left;vertical-align:top}.rich :global(tr:first-child td){font-weight:700;background:#f2f4f9}.rich :global(ul),.rich :global(ol){display:block;padding-left:24px;margin:4px 0;white-space:normal}.rich :global(ul){list-style:disc}.rich :global(ol){list-style:decimal}.rich :global(ol ol){list-style:lower-alpha}.rich :global(ol ol ol){list-style:lower-roman}.rich :global(li){display:list-item;margin:2px 0}.rich :global(a){color:#3157de;text-decoration:underline;font-weight:600}
   .help{white-space:pre-wrap;font:12px/1.5 system-ui,sans-serif;background:#faf7ff;border:1px solid #ece3ff;border-radius:8px;padding:8px;margin:0}
   .err{color:#a5414d;margin:0}.muted{color:#8a95a8}footer{display:flex;align-items:center;gap:8px;border-top:1px solid #eef0f5;padding-top:8px}footer a{color:#3157de;font-weight:700;text-decoration:none}.sp{flex:1}
 </style>
