@@ -14,7 +14,8 @@
   // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
   type Ref = { accountId: string; address: string };
   type Box = { address: string; name: string; total: number; unread: number };
-  type Raw = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number };
+  type Purchase = { vendor: string; total: string; po: string; propertyAddress: string };
+  type Raw = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; purchase?: Purchase };
   type Msg = Raw & Ref & { mid: string; box: string };
   const bk = (r: Ref) => `${r.accountId}|${r.address}`;
   const call = (m: Msg) => ({ accountId: m.accountId, address: m.address, id: m.mid });
@@ -142,7 +143,7 @@
   // Reuse the object we already have for an email, so every list shows the same tags and read state.
   function adopt(raw: (Raw & Ref & { box: string })[]): Msg[] {
     const known = new Map([...unreadList, ...msgs, ...(open ? [open] : [])].map((m) => [m.id, m])), out = new Map<string, Msg>();
-    for (const r of raw) { const id = `${bk(r)}|${r.id}`, x = known.get(id); if (x) { x.unread = r.unread; if (r.tags) { x.tags = r.tags; x.assignees = r.assignees; } } out.set(id, x ?? { ...r, mid: r.id, id }); }
+    for (const r of raw) { const id = `${bk(r)}|${r.id}`, x = known.get(id); if (x) { x.unread = r.unread; x.purchase = r.purchase; if (r.tags) { x.tags = r.tags; x.assignees = r.assignees; } } out.set(id, x ?? { ...r, mid: r.id, id }); }
     return [...out.values()];
   }
   // Bulk: tick emails, then act on them all (one Zoho call per email, four at a time).
@@ -460,7 +461,7 @@
       <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span></button>
+        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.some((t) => tagById.has(t)) || m.assignees.length}<span class="meta">{#each m.tags as t (t)}{#if tagById.get(t)}<i class="tag" style={`--c:${tagById.get(t)?.color}`}>{tagById.get(t)?.name}</i>{/if}{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span>{#if m.purchase && (m.purchase.total || m.purchase.po || m.purchase.propertyAddress)}<span class="purchase">{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}</span>{/if}</button>
           <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
       {#if next}<button class="more" onclick={() => { paged = true; loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
@@ -505,6 +506,7 @@
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .r1{display:flex;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{margin-left:auto;flex:none}.r1 .meta{margin:0 0 0 auto;flex-wrap:nowrap;overflow:hidden}.r1 .meta + time{margin-left:8px}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:11px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
   .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
   .pane header{align-items:flex-start}.pane header div{flex:1;min-width:0}.pane h3{margin:0;font-size:15px}.pane small{color:#8a95a8}.acts{display:flex;gap:6px;flex-wrap:wrap}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .acts{flex:0 1 auto!important;justify-content:flex-end;align-items:center;gap:6px 10px}.grp{display:flex;gap:4px;align-items:center;flex:none!important}.grp+.grp{padding-left:10px;border-left:1px solid #e4e9f2}.grp.status{flex-basis:100%!important;justify-content:flex-end;border-left:0;padding-left:0}

@@ -1,9 +1,10 @@
 // Stored copy of the Zoho shared mailboxes (PostgreSQL, migration 20261202000001). Pages read this; shared-sync.ts keeps
 // it current; changes made in AadOS are written here as soon as Zoho accepted them.
 import type pg from 'pg';
+import type { PurchaseDetails } from './shared-purchase-parser';
 
 type Db = Pick<pg.Pool, 'query'>;
-export type StoredMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number };
+export type StoredMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; purchase?: PurchaseDetails };
 export type StoredTag = { id: string; name: string; color: string };
 export type StoredMember = { id: string; name: string; email: string };
 export type StoredBox = {
@@ -113,7 +114,7 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   const where = [SCOPE], args: unknown[] = [q.boxes.map((b) => b.accountId), q.boxes.map((b) => b.address)];
   const put = (v: unknown) => `$${args.push(v)}`;
   if (q.unreadOnly) where.push('m.unread');
-  for (const w of (q.text || '').split(/\s+/).filter(Boolean).slice(0, 12)) where.push(`concat_ws(' ', m.subject, m.sender, m.recipients, m.summary) ILIKE ${put(like(w))}`);
+  for (const w of (q.text || '').split(/\s+/).filter(Boolean).slice(0, 12)) where.push(`concat_ws(' ', m.subject, m.sender, m.recipients, m.summary, m.purchase_details::text) ILIKE ${put(like(w))}`);
   if (q.sender) where.push(`m.sender ILIKE ${put(like(q.sender))}`);
   if (q.from) where.push(`m.received_at >= ${put(q.from)}::bigint`);
   if (q.to) where.push(`m.received_at < ${put(q.to)}::bigint`);
@@ -125,8 +126,22 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   else if (q.who) where.push(`${put(q.who)}::text = ANY(m.assignees)`);
   if (q.before) where.push(`(m.received_at, m.message_id) < (${put(q.before.at)}::bigint, ${put(q.before.id)}::text)`);
   const r = await db.query(`SELECT m.* FROM shared_messages m WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ${put(q.limit + 1)}::int`, args);
-  const rows = r.rows.slice(0, q.limit).map((m) => ({ id: m.message_id, accountId: m.account_id, address: m.address, subject: m.subject, from: m.sender, to: m.recipients, summary: m.summary, at: Number(m.received_at), unread: m.unread, attachments: m.attachments, tags: m.tags, assignees: m.assignees, threadCount: m.threads }));
+  const rows = r.rows.slice(0, q.limit).map((m) => ({ id: m.message_id, accountId: m.account_id, address: m.address, subject: m.subject, from: m.sender, to: m.recipients, summary: m.summary, at: Number(m.received_at), unread: m.unread, attachments: m.attachments, tags: m.tags, assignees: m.assignees, threadCount: m.threads, purchase: m.purchase_details || undefined }));
   return { rows, more: r.rows.length > q.limit };
+}
+
+export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
+export async function purchaseCandidates(db: Db, accountId: string, address: string, limit = 12): Promise<PurchaseCandidate[]> {
+  const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND purchase_parsed_at = 0
+      AND (lower(sender) ~ 'lowe.?s|homedepot' OR lower(subject) ~ 'lowe.?s|home depot')
+    ORDER BY received_at DESC LIMIT $3::int`, [accountId, address, limit]);
+  return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
+}
+
+export async function savePurchase(db: Db, accountId: string, address: string, id: string, purchase: PurchaseDetails, parsedAt = Date.now()) {
+  await db.query(`UPDATE shared_messages SET purchase_details = $4::jsonb, purchase_parsed_at = $5::bigint
+    WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(purchase), parsedAt]);
 }
 
 /** Emails stored for these mailboxes that carry none of [tagIds] (read and unread). */

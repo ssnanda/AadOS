@@ -4,7 +4,10 @@
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
 import { busyReason } from './pipeline-scheduler';
-import { sharedBoxes, sharedLabels, sharedMessages, sharedPeople, type SharedBox } from './zoho-shared';
+import { sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, type SharedBox } from './zoho-shared';
+import { extractText } from './documents/extract';
+import { isPaymentBox } from '$lib/shared-groups';
+import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText } from './shared-purchase-parser';
 import * as store from './shared-store';
 
 const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000;
@@ -97,7 +100,35 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
     } catch (e) { console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   }
+  if (isPaymentBox(b.name)) await enrichPurchases(state, account, b.address);
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
+}
+
+/** Parse a small backlog on each sync. Lowe's facts live in the body; Home Depot puts them in attached PDFs. */
+async function enrichPurchases(state: AadOSState, account: MailAccount, address: string) {
+  const db = await sharedDb(), candidates = await store.purchaseCandidates(db, account.id, address);
+  for (const message of candidates) {
+    const vendor = purchaseVendor(message.from, message.subject);
+    if (!vendor) continue;
+    try {
+      const body = await sharedBody(state, account, address, message.id);
+      const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor)];
+      if (vendor === 'home-depot' && message.attachments) {
+        const { attachments } = await sharedAttachments(state, account, address, message.id);
+        for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
+          if (!attachment.id || attachment.size > 15 * 1024 * 1024) continue;
+          const bytes = await sharedAttachmentBytes(state, account, address, message.id, attachment.id);
+          const extracted = await extractText(bytes, 'application/pdf');
+          if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
+        }
+      }
+      await store.savePurchase(db, account.id, address, message.id, mergePurchase(...parts));
+    } catch (e) {
+      // Record the attempt so one malformed vendor email cannot block every later invoice forever.
+      await store.savePurchase(db, account.id, address, message.id, { vendor: vendor === 'lowes' ? "Lowe's" : 'Home Depot', total: '', po: '', propertyAddress: '' });
+      console.warn('[aados] shared purchase parse failed:', address, message.id, text(e));
+    }
+  }
 }
 
 /** Full history, 200 emails a call, resuming where the last pass stopped. */

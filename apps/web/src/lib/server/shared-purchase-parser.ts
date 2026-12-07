@@ -1,0 +1,39 @@
+export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string };
+
+const empty = (vendor = ''): PurchaseDetails => ({ vendor, total: '', po: '', propertyAddress: '' });
+const decode = (s: string) => s.replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
+export const readableEmailText = (html: string, text: string) => (text || decode(html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>|<\/tr>/gi, '\n').replace(/<[^>]+>/g, ' '))).replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+
+const oneLine = (v = '') => v.replace(/\s+/g, ' ').replace(/^[#:\-\s]+|[|,;\s]+$/g, '').trim().slice(0, 240);
+const money = (v = '') => {
+  const n = v.replace(/,/g, '').match(/\d+(?:\.\d{2})?/)?.[0];
+  return n ? `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+};
+const street = /\b\d{1,6}\s+[A-Z0-9][A-Z0-9.'’\- ]{1,80}\b(?:ST(?:REET)?|AVE(?:NUE)?|RD|ROAD|DR(?:IVE)?|LN|LANE|BLVD|BOULEVARD|CT|COURT|PL(?:ACE)?|PKWY|PARKWAY|HWY|HIGHWAY|WAY|TRL|TRAIL|CIR(?:CLE)?|TER(?:RACE)?)(?:\s*(?:#|APT|UNIT|STE|SUITE)\s*[A-Z0-9-]+)?\b/i;
+const labeled = (text: string, labels: string) => text.match(new RegExp(`(?:^|\\n)\\s*(?:${labels})\\s*(?:#|number|no\\.?)?\\s*[:\\-]?\\s*([^\\n]{2,240})`, 'im'))?.[1] || '';
+
+export function purchaseVendor(from: string, subject = ''): '' | 'lowes' | 'home-depot' {
+  const hay = `${from} ${subject}`.toLowerCase();
+  if (/\blowe'?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
+  if (/\bhome\s*depot\b|@[^\s>]*homedepot\.com\b/.test(hay)) return 'home-depot';
+  return '';
+}
+
+/** Extract stable invoice facts. A property-style PO is itself the property identifier; otherwise use an address label. */
+export function parsePurchase(text: string, vendor: 'lowes' | 'home-depot'): PurchaseDetails {
+  const out = empty(vendor === 'lowes' ? "Lowe's" : 'Home Depot');
+  const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
+  out.po = oneLine(labeled(source, 'P\\.?O\\.?|purchase order|job name'));
+  const total = labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total');
+  out.total = money(total);
+  const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
+  // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
+  const poProperty = out.po.match(street)?.[0] || (/^(?=.*[a-z])(?=.*(?:\s|\d)).{3,80}$/i.test(out.po) ? out.po : '');
+  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || source.match(street)?.[0] || '');
+  return out;
+}
+
+export function mergePurchase(...parts: PurchaseDetails[]): PurchaseDetails {
+  const first = parts.find((p) => p.vendor) || empty();
+  return { vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
+}
