@@ -4,6 +4,7 @@
   import { asanaApi } from '$lib/asana-client';
   import { dueDay, recurrenceSummary, stageOf, type Task } from '$lib/asana-model';
   import RecurrenceEditor from './RecurrenceEditor.svelte';
+  import RichTextEditor from './RichTextEditor.svelte';
   type Timer = { name: string; startedAt: string; note: string };
   let { task, sections, timeZone, timer, now, aiAvailable = false, onchange, onremove, onclose, ontimer, onopen, parent, onback }: {
     task: Task; sections: { gid: string; name: string }[]; timeZone: string; timer?: Timer; now: number; aiAvailable?: boolean;
@@ -12,20 +13,21 @@
     onchange: (t: Task) => void; onremove: (gid: string) => void; onclose: () => void; ontimer: (gid: string, timer: Timer | null) => void;
   } = $props();
 
-  let name = $state(''), notes = $state(''), day = $state(''), time = $state(''), editingNotes = $state(false);
+  let name = $state(''), day = $state(''), time = $state('');
   type Sub = { gid: string; name: string; completed: boolean; dueOn?: string | null; dueAt?: string | null; assignee?: string };
   let detail = $state<{ subtasks: Sub[]; comments: { gid: string; text: string; html?: string; at: string; by: string }[]; attachments: { gid: string; name: string; url: string }[] } | null>(null);
   let newSub = $state(''), newComment = $state(''), error = $state(''), editingRepeat = $state(false), help = $state(''), helping = $state(false), timerNote = $state('');
   $effect(() => {
     const t = task;
     untrack(() => {
-      name = t.name; notes = t.notes; day = dueDay(t, timeZone) || ''; time = t.dueAt ? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t.dueAt)) : '';
-      detail = null; picked = []; moving = false; error = ''; help = ''; editingRepeat = false; editingNotes = false; timerNote = timer?.note || '';
+      name = t.name; day = dueDay(t, timeZone) || ''; time = t.dueAt ? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t.dueAt)) : '';
+      detail = null; picked = []; moving = false; error = ''; help = ''; editingRepeat = false; timerNote = timer?.note || '';
       asanaApi('detail', { gid: t.gid }).then((d) => { if (task.gid === t.gid) detail = d; }).catch((e) => (error = e.message));
     });
   });
   async function run<T>(fn: () => Promise<T>): Promise<T | null> { error = ''; try { return await fn(); } catch (e) { error = e instanceof Error ? e.message : 'Failed.'; return null; } }
   const save = async (fields: Record<string, unknown>) => { const r = await run(() => asanaApi('update', { gid: task.gid, ...fields })); if (r?.task) onchange(r.task); };
+  const saveRich = async (htmlNotes: string, notes: string) => { const r = await asanaApi<{ task: Task }>('update', { gid: task.gid, htmlNotes, notes }); onchange(r.task); };
   const saveDue = async () => { const r = await run(() => asanaApi('due', { gid: task.gid, day: day || null, time })); if (r?.tasks?.[0]) onchange(r.tasks[0]); };
   async function moveTo(section: string) {
     const s = sections.find((x) => x.gid === section);
@@ -85,13 +87,8 @@
     <span>Timer</span><div class="row">{#if timer}<b class="clock">{clock(elapsed)}</b><button onclick={() => stopTimer()}>⏸ Stop &amp; log</button><button class="done" onclick={() => stopTimer(true)}>✓ Done</button>{:else}<button onclick={startTimer}>▶ Start timer</button>{/if}</div>
   </div>
   {#if timer}<textarea rows="2" bind:value={timerNote} onblur={() => asanaApi('timerNote', { gid: task.gid, note: timerNote }).catch(() => undefined)} placeholder="Work note (logged with the time)"></textarea>{/if}
-  <div class="description-head"><span class="lbl">Description</span>{#if task.htmlNotes && !editingNotes}<button class="link" onclick={() => (editingNotes = true)}>Edit</button>{/if}</div>
-  {#if task.htmlNotes && !editingNotes}
-    <!-- Whitelisted on the server (safeRichText): Asana headings, lists, emphasis, and links. -->
-    <div class="description rich">{@html task.htmlNotes}</div>
-  {:else}
-    <textarea id="notes" aria-label="Description" rows="6" bind:value={notes} onblur={async () => { if (notes !== task.notes) await save({ notes }); editingNotes = false; }}></textarea>
-  {/if}
+  <div class="description-head"><span class="lbl">Description</span></div>
+  {#key task.gid}<RichTextEditor html={task.htmlNotes || ''} text={task.notes} onsave={saveRich} />{/key}
   {#if aiAvailable}<div class="row"><button class="ai" onclick={askHelp} disabled={helping}>✦ {helping ? 'Thinking…' : 'Help me do this'}</button></div>{#if help}<pre class="help">{help}</pre>{/if}{/if}
   <h4>Subtasks</h4>
   {#if detail}

@@ -99,7 +99,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       case 'update': {
         const data: Record<string, unknown> = {};
         if (typeof b.name === 'string') data.name = str(b.name, 1000);
-        if (typeof b.notes === 'string') data.notes = str(b.notes, 60_000);
+        if (typeof b.htmlNotes === 'string') data.html_notes = asana.richTextForAsana(str(b.htmlNotes, 100_000));
+        else if (typeof b.notes === 'string') data.notes = str(b.notes, 60_000);
         if (typeof b.assignee === 'string') data.assignee = b.assignee || null;
         return json({ task: await asana.updateTask(c, gidsOf(b)[0], data) });
       }

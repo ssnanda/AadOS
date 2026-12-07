@@ -6,6 +6,7 @@ import '../core/api.dart';
 import '../core/ui.dart';
 import 'asana_api.dart';
 import 'rich_comment.dart';
+import 'rich_text_editor.dart';
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
 const _filters = [('due', 'Due'), ('incoming', 'Incoming'), ('todo', 'To do'), ('doing', 'Doing'), ('upcoming', 'Upcoming'), ('nodate', 'No date'), ('all', 'All')];
@@ -323,10 +324,9 @@ class AsanaTaskScreen extends StatefulWidget {
 
 class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
   late final TextEditingController _name = TextEditingController(text: widget.task.name);
-  late final TextEditingController _notes = TextEditingController(text: widget.task.notes);
   final _comment = TextEditingController();
   Map<String, dynamic>? _detail;
-  bool _changed = false, _busy = false, _editingNotes = false;
+  bool _changed = false, _busy = false;
   late bool _timing = widget.data.timers.containsKey(widget.task.gid);
 
   AsanaTask get t => widget.task;
@@ -340,7 +340,6 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
   @override
   void dispose() {
     _name.dispose();
-    _notes.dispose();
     _comment.dispose();
     super.dispose();
   }
@@ -378,15 +377,17 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
   }
 
   Future<void> _saveText() async {
-    final name = _name.text.trim(), notes = _notes.text;
-    if (name == t.name && notes == t.notes) return;
+    final name = _name.text.trim();
+    if (name == t.name) return;
     if (name.isEmpty) return;
-    await _do('update', {'name': name, 'notes': notes}, done: 'Saved');
+    await _do('update', {'name': name}, done: 'Saved');
   }
 
-  Future<void> _finishNotes() async {
-    await _saveText();
-    if (mounted) setState(() => _editingNotes = false);
+  Future<void> _saveDescription(String html, String text) async {
+    final r = await widget.api.op('update', {'gid': t.gid, 'htmlNotes': html, 'notes': text});
+    if (!mounted || r['task'] is! Map) return;
+    _changed = true;
+    setState(() => t.j.addAll(mapOf(r['task'])));
   }
 
   Future<void> _due() async {
@@ -484,16 +485,8 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
               }
             },
           ),
-          SectionLabel('Description', trailing: TextButton(onPressed: _busy ? null : () => _editingNotes ? _finishNotes() : setState(() => _editingNotes = true), child: Text(_editingNotes ? 'Done' : 'Edit'))),
-          if (_editingNotes)
-            TextField(controller: _notes, minLines: 6, maxLines: null, decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Add description'), onTapOutside: (_) => _finishNotes())
-          else
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(border: Border.all(color: cs.outlineVariant), borderRadius: BorderRadius.circular(8)),
-              child: t.notes.trim().isEmpty ? Text('No description', style: TextStyle(color: cs.onSurfaceVariant)) : RichComment(html: t.htmlNotes, text: t.notes),
-            ),
+          const SectionLabel('Description'),
+          AsanaRichTextEditor(key: ValueKey(t.gid), html: t.htmlNotes, text: t.notes, onSave: _saveDescription),
           if (_detail == null) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
           if (_detail?['error'] != null) Padding(padding: const EdgeInsets.all(8), child: Text(str(_detail!['error']), style: TextStyle(color: cs.error))),
           if (subs.isNotEmpty) ...[

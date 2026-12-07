@@ -144,6 +144,11 @@ export function safeRichText(xml: string): string {
     return lead + text.replace(/\n/g, '<br>');
   }).replace(/(?:<br>\s*){3,}/g, '<br><br>');
 }
+/** Browser/mobile rich editor HTML converted to Asana's html_notes XML envelope. */
+export function richTextForAsana(html: string): string {
+  const safe = safeRichText(html).replace(/\s+(?:target|rel)="[^"]*"/gi, '').replace(/<(\/?)div>/gi, '<$1p>');
+  return `<body>${safe.slice(0, 100_000)}</body>`;
+}
 export async function comments(c: Conn, gid: string) {
   return (await all(c.token, `/tasks/${gid}/stories`, { opt_fields: 'type,text,html_text,created_at,created_by.name' })).filter((x) => x.type === 'comment').map((x) => ({ gid: String(x.gid), text: String(x.text || ''), html: x.html_text ? safeRichText(String(x.html_text)) : '', at: String(x.created_at), by: String(x.created_by?.name || '') }));
 }
