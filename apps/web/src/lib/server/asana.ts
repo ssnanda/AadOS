@@ -124,9 +124,9 @@ export async function searchTasks(c: Conn, query: string) {
 }
 // Asana rich text (html_text) is XML with a small tag set; keep only these tags, no attributes except a safe link href.
 // Text between tags is already entity-escaped by Asana, and anything not on the list is dropped (its text stays).
-const RICH_TAGS = new Set(['body', 'strong', 'b', 'em', 'i', 'u', 's', 'code', 'pre', 'blockquote', 'ol', 'ul', 'li', 'h1', 'h2', 'h3', 'hr', 'br', 'p', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'a']);
+const RICH_TAGS = new Set(['body', 'div', 'strong', 'b', 'em', 'i', 'u', 's', 'code', 'pre', 'blockquote', 'ol', 'ul', 'li', 'h1', 'h2', 'h3', 'hr', 'br', 'p', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'a']);
 export function safeRichText(xml: string): string {
-  return xml.replace(/<(\/?)([a-zA-Z0-9]+)([^>]*)>/g, (_, close: string, raw: string, attrs: string) => {
+  const safe = xml.replace(/\r\n?/g, '\n').replace(/<(\/?)([a-zA-Z0-9]+)([^>]*)>/g, (_, close: string, raw: string, attrs: string) => {
     const tag = raw.toLowerCase();
     if (!RICH_TAGS.has(tag) || tag === 'body') return '';
     if (close) return tag === 'hr' || tag === 'br' ? '' : `</${tag}>`;
@@ -136,6 +136,13 @@ export function safeRichText(xml: string): string {
     }
     return `<${tag}>`;
   }).replace(/<(?![a-z/])/gi, '&lt;');
+  // Asana's html_notes can contain literal newlines between otherwise valid rich-text elements. HTML collapses those
+  // to spaces, which previously turned a structured filing/task log into one dense paragraph in AadOS. Convert only
+  // newlines in non-empty text nodes (not XML indentation), and cap blank space at one empty line.
+  return safe.replace(/(^|>)([^<]+)/g, (_m, lead: string, text: string) => {
+    if (!text.trim() || !text.includes('\n')) return lead + text;
+    return lead + text.replace(/\n/g, '<br>');
+  }).replace(/(?:<br>\s*){3,}/g, '<br><br>');
 }
 export async function comments(c: Conn, gid: string) {
   return (await all(c.token, `/tasks/${gid}/stories`, { opt_fields: 'type,text,html_text,created_at,created_by.name' })).filter((x) => x.type === 'comment').map((x) => ({ gid: String(x.gid), text: String(x.text || ''), html: x.html_text ? safeRichText(String(x.html_text)) : '', at: String(x.created_at), by: String(x.created_by?.name || '') }));

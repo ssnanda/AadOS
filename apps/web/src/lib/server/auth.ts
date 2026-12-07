@@ -12,6 +12,7 @@ const fingerprint = (v: string) => createHash('sha256').update(`aados-password-b
 export const ownerPasswordHash = () => security().effectivePasswordHash(env.AADOS_PASSWORD_HASH || '', fingerprint);
 /** Store a new owner password hash. Sessions are signed with the hash, so every other session ends. */
 export const setOwnerPasswordHash = (hash: string) => security().setPasswordHash(hash, env.AADOS_PASSWORD_HASH || '', fingerprint);
+export const ownerUsername = () => env.AADOS_USER || 'Owner';
 
 function signingKey(): Buffer {
   const secret = env.AADOS_SESSION_SECRET || '';
@@ -34,7 +35,7 @@ export function createSession(member?: { id: string; ver: number }): string {
 
 /** Who is signed in. The owner can do everything; a family member only what the owner allowed. */
 export type SessionUser = { id: string; name: string; owner: boolean; permissions: Permission[]; mailboxes: string[] | 'all'; ownAccounts: boolean };
-const OWNER = (): SessionUser => ({ id: 'owner', name: env.AADOS_USER || 'Owner', owner: true, permissions: [...PERMISSIONS], mailboxes: 'all', ownAccounts: false });
+const OWNER = (): SessionUser => { const p = security().ownerName(); return { id: 'owner', name: [p.firstName, p.lastName].filter(Boolean).join(' ') || ownerUsername(), owner: true, permissions: [...PERMISSIONS], mailboxes: 'all', ownAccounts: false }; };
 
 export function sessionUser(token: string | undefined): SessionUser | null {
   if (!token) return null;

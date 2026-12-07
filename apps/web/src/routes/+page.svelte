@@ -2,6 +2,10 @@
   import { invalidateAll } from '$app/navigation';
   import { onMount } from 'svelte';
   import AppShell from '$lib/components/AppShell.svelte';
+  import TaskDetail from '$lib/components/asana/TaskDetail.svelte';
+  import EmailViewer from '$lib/components/EmailViewer.svelte';
+  import { mailAction } from '$lib/mail-action';
+  import { dueShort, type Task } from '$lib/asana-model';
   import { startAutoSync } from '$lib/sync';
   import { freeWindows, greeting, rankAttention, SOURCE_META, type Attention, type AttentionSource } from '$lib/attention';
   import type { PageData } from './$types';
@@ -25,13 +29,17 @@
 
   // ── Needs your attention: synchronous items now, Messages / Asana / Finance merged as they stream in.
   let msgItems = $state<Attention[] | null>(null), asanaItems = $state<Attention[] | null>(null), fin = $state<Awaited<NonNullable<PageData['finance']>>>(null);
+  type AsanaData = NonNullable<Awaited<NonNullable<PageData['asana']>>>;
+  let asanaData = $state<AsanaData | null>(null), workTasks = $state<Task[]>([]), workTimers = $state<Record<string, { name: string; startedAt: string; note: string }>>({});
+  let openTask = $state<Task | null>(null), openEmail = $state<PageData['workEmails'][number] | null>(null), hiddenEmails = $state<string[]>([]);
+  const workEmails = $derived(data.workEmails.filter((e) => !hiddenEmails.includes(e.key)));
   let pending = $state<string[]>([]);
   $effect(() => {
     const m = data.messages, a = data.asana, f = data.finance;
     pending = [m && 'Messages', a && 'Asana', f && 'Finance'].filter(Boolean) as string[];
     const done = (name: string) => (pending = pending.filter((x) => x !== name));
     if (m) void m.then((x) => { msgItems = x; done('Messages'); }); else msgItems = null;
-    if (a) void a.then((x) => { asanaItems = x?.attention ?? null; done('Asana'); }); else asanaItems = null;
+    if (a) void a.then((x) => { asanaData = x; workTasks = x?.tasks ?? []; workTimers = x?.timers ?? {}; asanaItems = x?.attention ?? null; done('Asana'); }); else { asanaData = null; workTasks = []; asanaItems = null; }
     if (f) void f.then((x) => { fin = x; done('Finance'); }); else fin = null;
   });
   // "Done for now" hides an item until tomorrow (this browser only).
@@ -46,6 +54,19 @@
   const shown = $derived(ranked.filter((a) => !filter || a.source === filter));
   const urgent = $derived(ranked.filter((a) => a.score >= 80).length);
   const band = (score: number) => (score >= 80 ? 'now' : score >= 60 ? 'today' : 'look');
+  const workDate = (t: Task) => dueShort(t, data.calendar.today, data.tz).text;
+  const emailIndex = $derived(openEmail ? workEmails.findIndex((e) => e.key === openEmail?.key) : -1);
+  const replaceTask = (task: Task) => { workTasks = workTasks.map((t) => t.gid === task.gid ? task : t); openTask = task; };
+  const removeTask = (gid: string) => { workTasks = workTasks.filter((t) => t.gid !== gid); openTask = null; };
+  async function emailAct(op: string, close = false) {
+    if (!openEmail) return;
+    const current = openEmail, i = emailIndex;
+    if (op === 'delete') hiddenEmails = [...hiddenEmails, current.key];
+    if (close) openEmail = null; else openEmail = workEmails[i + 1] ?? workEmails[i - 1] ?? null;
+    const r = await mailAction(op, [current.key]);
+    if (!r.ok) { hiddenEmails = hiddenEmails.filter((k) => k !== current.key); openEmail = current; }
+    else await invalidateAll();
+  }
 
   // ── Today: up next, timeline with focus windows, week strip.
   type Ev = PageData['calendar']['todayEvents'][number];
@@ -92,12 +113,6 @@
       <small>{dateLine}</small>
       <h1>{hello}</h1>
       <p class="pulse">{#if ranked.length}{#if urgent}<b class="hot">{urgent} need{urgent === 1 ? 's' : ''} you now</b> · {/if}{ranked.length} thing{ranked.length === 1 ? '' : 's'} worth your attention{:else if pending.length}Checking {pending.join(', ')}…{:else}<b class="calm">You're all caught up.</b> Nothing needs you right now.{/if}</p>
-      <div class="chips">
-        {#if data.inbox.unread}<a href="/emails">✉ <b>{data.inbox.unread}</b> unread</a>{/if}
-        {#if data.inbox.disputes}<a href="/emails?view=disputes">⚠ <b>{data.inbox.disputes}</b> dispute{data.inbox.disputes === 1 ? '' : 's'}</a>{/if}
-        {#if data.inbox.unsure}<a href="/emails?view=unsure">? <b>{data.inbox.unsure}</b> CC not sure</a>{/if}
-        {#if msgItems?.length}<a href="/messages">💬 <b>{msgItems.length}</b> texts</a>{/if}
-      </div>
       <div class="quick"><a href="/calendar">＋ Event</a><a href="/messages">＋ Text</a></div>
     </div>
     <div class="side">
@@ -111,6 +126,16 @@
         <span class:up={fin.dayChange > 0} class:down={fin.dayChange < 0}>{fin.dayChange >= 0 ? '▲' : '▼'} {money(Math.abs(fin.dayChange))} ({Math.abs(fin.dayPct).toFixed(2)}%) today</span>
         {#if fin.spark.length > 1}<svg viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"><polyline points={spark(fin.spark)} /></svg>{/if}</a>{/if}
     </div>
+  </section>
+
+  <section class="card work">
+    <header><h2>Asana + Emails</h2><small class="muted">One work queue</small><span class="sp"></span><a href="/asana">All Asana</a><a href="/emails">All emails</a></header>
+    {#if openTask && asanaData}<div class="work-detail"><TaskDetail task={openTask} sections={asanaData.sections} timeZone={data.tz} timer={workTimers[openTask.gid]} {now} aiAvailable={data.briefing.configured} onchange={replaceTask} onremove={removeTask} onclose={() => (openTask = null)} ontimer={(gid, timer) => { const next = { ...workTimers }; if (timer) next[gid] = timer; else delete next[gid]; workTimers = next; }} /></div>
+    {:else if openEmail}<div class="work-detail"><EmailViewer embedded accountId={openEmail.accountId || openEmail.key.split(':')[0]} item={openEmail} unread={openEmail.unread} ai={data.briefing.configured} onclose={() => (openEmail = null)} onchanged={() => invalidateAll()} onmarkread={() => emailAct('mark-read', true)} onmarkunread={() => emailAct('mark-unread', true)} onkeepunread={() => emailAct('mark-unread')} ondelete={() => emailAct('delete')} ondeleteclose={() => emailAct('delete', true)} onprevious={() => { if (emailIndex > 0) openEmail = workEmails[emailIndex - 1]; }} onnext={() => { if (emailIndex >= 0 && emailIndex < workEmails.length - 1) openEmail = workEmails[emailIndex + 1]; }} canPrevious={emailIndex > 0} canNext={emailIndex >= 0 && emailIndex < workEmails.length - 1} onopen={(item) => (openEmail = workEmails.find((e) => e.key === item.key) ?? item)} /></div>
+    {:else}<div class="work-cols">
+      <section><h3><span>◉</span> Asana <b>{workTasks.length}</b></h3><div class="work-list">{#each workTasks.slice(0, 12) as task (task.gid)}<button onclick={() => (openTask = task)}><span class="dot"></span><span><strong>{task.name}</strong><small>{workDate(task)}{task.sectionName ? ` · ${task.sectionName}` : ''}</small></span><i>›</i></button>{:else}<p class="muted">{data.asana ? 'Loading Asana…' : 'No Asana tasks due.'}</p>{/each}</div></section>
+      <section><h3><span>✉</span> Emails <b>{workEmails.length}</b></h3><div class="work-list">{#each workEmails.slice(0, 12) as email (email.key)}<button onclick={() => (openEmail = email)}><span class="mail-dot"></span><span><strong>{email.subject || '(no subject)'}</strong><small>{email.sender}</small></span><i>›</i></button>{:else}<p class="muted">No unread emails.</p>{/each}</div></section>
+    </div>{/if}
   </section>
 
   <div class="grid">
@@ -175,11 +200,10 @@
   button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:5px 11px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}button:disabled{opacity:.6}.link{border:0;background:none;padding:0;color:#3157de}
 
   /* Hero */
-  .hero{display:grid;grid-template-columns:1fr minmax(260px,340px);gap:14px;background:linear-gradient(135deg,#1f2a5a 0%,#3157de 62%,#6a5ae0 100%);color:#fff;border-radius:18px;padding:20px 22px;box-shadow:0 10px 30px #3157de26}
-  .hi small{opacity:.75;font-weight:600}.hi h1{margin:2px 0 4px;font-size:26px;letter-spacing:-.01em}
-  .pulse{margin:0 0 12px;font-size:14px;opacity:.95}.pulse .hot{background:#ff6b6b;color:#fff;border-radius:999px;padding:1px 9px}.pulse .calm{color:#b9f5d0}
-  .chips,.quick{display:flex;gap:6px;flex-wrap:wrap}.chips{margin-bottom:10px}
-  .chips a{background:#ffffff1f;color:#fff;text-decoration:none;border-radius:999px;padding:4px 11px;font-size:12px}.chips a:hover{background:#ffffff33}.chips b{font-size:13px}
+  .hero{display:grid;grid-template-columns:1fr minmax(260px,340px);gap:12px;background:linear-gradient(135deg,#1f2a5a 0%,#3157de 62%,#6a5ae0 100%);color:#fff;border-radius:14px;padding:12px 16px;box-shadow:0 6px 18px #3157de20}
+  .hi small{opacity:.75;font-weight:600}.hi h1{margin:1px 0 2px;font-size:21px;letter-spacing:-.01em}
+  .pulse{margin:0 0 7px;font-size:13px;opacity:.95}.pulse .hot{background:#ff6b6b;color:#fff;border-radius:999px;padding:1px 8px}.pulse .calm{color:#b9f5d0}
+  .quick{display:flex;gap:6px;flex-wrap:wrap}
   .quick a{color:#dfe6ff;text-decoration:none;font-size:12px;font-weight:700;border:1px solid #ffffff40;border-radius:8px;padding:4px 10px}.quick a:hover{background:#ffffff1a}
   .side{display:grid;gap:10px;align-content:start}
   .next,.money{background:#ffffff17;border:1px solid #ffffff2e;border-radius:12px;padding:10px 12px;display:grid;gap:2px;color:#fff;text-decoration:none;position:relative;overflow:hidden}
@@ -187,6 +211,9 @@
   .next.live{background:#ff6b6b33;border-color:#ff9b9b66}
   .money b{font-size:20px}.money span{font-size:12px;font-weight:700;opacity:.9}.money .up{color:#a6f3c4}.money .down{color:#ffc2c2}
   .money svg{position:absolute;right:10px;bottom:8px;width:120px;height:30px;opacity:.6}.money polyline{fill:none;stroke:#fff;stroke-width:1.6;vector-effect:non-scaling-stroke}
+
+  /* Full-width combined work queue; detail components are the same ones used by the dedicated pages. */
+  .work header a{font-size:12px;font-weight:700;text-decoration:none}.work-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}.work-cols>section{min-width:0;border:1px solid #eef1f6;border-radius:11px;overflow:hidden}.work h3{display:flex;align-items:center;gap:7px;margin:0;padding:8px 10px;background:#f8f9fc;font-size:13px}.work h3 b{margin-left:auto;background:#eef1ff;color:#3157de;border-radius:999px;padding:1px 7px;font-size:11px}.work-list{max-height:360px;overflow:auto}.work-list>button{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;border:0;border-bottom:1px solid #f0f2f7;border-radius:0;padding:8px 10px;text-align:left}.work-list>button:hover{background:#f7f9ff}.work-list button>span:nth-child(2){display:grid;min-width:0}.work-list strong,.work-list small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.work-list strong{font-size:12px;color:#1f2a44}.work-list small{font-size:11px;color:#8a95a8;font-weight:500}.work-list i{font-style:normal;color:#a1aabd}.dot,.mail-dot{width:8px;height:8px;border-radius:50%;background:#e8566c}.mail-dot{background:#3157de}.work-list p{padding:12px;margin:0}.work-detail{min-height:420px}.work-detail :global(.detail){position:relative;top:auto;max-height:none}.work-detail :global(.viewer.embedded){position:relative;top:auto;height:min(720px,calc(100vh - 150px))}
 
   .grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:14px;align-items:start}
 
@@ -227,6 +254,6 @@
   .views.disputes a{border-color:#f0c36a;background:#fffaf0}.views.disputes span{color:#9a5b00}.views.disputes em{background:#fff0cd;color:#8a5000}
   .views.disputes a.unsure{border-color:#c9b8f5;background:#f8f5ff}.views.disputes a.unsure span{color:#5b3fa8}.views.disputes a.unsure em{background:#ece4ff;color:#5b3fa8}
 
-  @media(max-width:900px){.hero,.grid{grid-template-columns:1fr}}
+  @media(max-width:900px){.hero,.grid,.work-cols{grid-template-columns:1fr}}
   @media(max-width:600px){.hero{padding:16px}.hi h1{font-size:22px}.attn li{grid-template-columns:28px minmax(0,1fr) auto}.attn time{display:none}}
 </style>

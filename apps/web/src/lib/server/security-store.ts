@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 /** passwordHash: owner password changed in Settings; base = fingerprint of the deployment hash it replaced (a reset of
  *  the deployment login, e.g. `dev-local.sh --reset-user`, changes that hash and so makes the override inactive). */
-type Data = { validAfter: number; failures: Record<string, number[]>; passwordHash?: string; passwordBase?: string; members?: Member[] };
+type Data = { validAfter: number; failures: Record<string, number[]>; passwordHash?: string; passwordBase?: string; ownerFirstName?: string; ownerLastName?: string; members?: Member[] };
 
 /** Sections a family member can be allowed into (Settings is always owner-only). */
 // benefits: its own section (2026-12-05), so a member can see Benefits without Finance.
@@ -16,7 +16,7 @@ export type Permission = (typeof PERMISSIONS)[number];
 const withBenefits = (m: Member & { benefitsSplit?: boolean }): Member => m.benefitsSplit || !Array.isArray(m.permissions) || !m.permissions.includes('finance') || m.permissions.includes('benefits') ? m : { ...m, permissions: [...m.permissions, 'benefits'] };
 /** A family login. `mailboxes`: account ids they may read ('all' = every mailbox). `ver` bumps on password change/disable,
  *  ending that member's sessions. */
-export type Member = { id: string; name: string; username: string; passwordHash: string; permissions: Permission[]; mailboxes: string[] | 'all'; ver: number; disabled?: boolean; createdAt: string; /** May link their own email & calendar accounts (My accounts). */ ownAccounts?: boolean };
+export type Member = { id: string; name: string; firstName?: string; lastName?: string; username: string; passwordHash: string; permissions: Permission[]; mailboxes: string[] | 'all'; ver: number; disabled?: boolean; createdAt: string; /** May link their own email & calendar accounts (My accounts). */ ownAccounts?: boolean };
 
 export class SecurityStore {
   private dir: string;
@@ -24,7 +24,7 @@ export class SecurityStore {
   constructor(dir: string) { this.dir = dir; this.file = join(dir, 'security.json'); }
 
   private read(): Data {
-    try { const d = JSON.parse(readFileSync(this.file, 'utf8')); return { members: Array.isArray(d.members) ? d.members.map(withBenefits) : [], validAfter: Number(d.validAfter) || 0, failures: d.failures && typeof d.failures === 'object' ? d.failures : {}, ...(typeof d.passwordHash === 'string' ? { passwordHash: d.passwordHash, passwordBase: String(d.passwordBase || '') } : {}) }; }
+    try { const d = JSON.parse(readFileSync(this.file, 'utf8')); return { members: Array.isArray(d.members) ? d.members.map(withBenefits) : [], validAfter: Number(d.validAfter) || 0, failures: d.failures && typeof d.failures === 'object' ? d.failures : {}, ...(typeof d.passwordHash === 'string' ? { passwordHash: d.passwordHash, passwordBase: String(d.passwordBase || '') } : {}), ...(typeof d.ownerFirstName === 'string' ? { ownerFirstName: d.ownerFirstName } : {}), ...(typeof d.ownerLastName === 'string' ? { ownerLastName: d.ownerLastName } : {}) }; }
     catch { return { validAfter: 0, failures: {}, members: [] }; }
   }
   private write(data: Data) {
@@ -39,6 +39,8 @@ export class SecurityStore {
     return d.passwordHash && d.passwordBase === fingerprint(deploymentHash) ? d.passwordHash : deploymentHash;
   }
   setPasswordHash(hash: string, deploymentHash: string, fingerprint: (v: string) => string) { const d = this.read(); d.passwordHash = hash; d.passwordBase = fingerprint(deploymentHash); this.write(d); }
+  ownerName(): { firstName: string; lastName: string } { const d = this.read(); return { firstName: d.ownerFirstName || '', lastName: d.ownerLastName || '' }; }
+  setOwnerName(firstName: string, lastName: string) { const d = this.read(); d.ownerFirstName = firstName; d.ownerLastName = lastName; this.write(d); }
 
   /** Sessions issued before this time (ms) are rejected. */
   validAfter(): number { return this.read().validAfter; }

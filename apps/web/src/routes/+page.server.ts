@@ -63,7 +63,8 @@ export const load: PageServerLoad = async ({ locals }) => {
       .sort((a, b) => (dueDay(a, tz) || '9999').localeCompare(dueDay(b, tz) || '9999'));
     const attention: Attention[] = list.map((t) => ({ t, due: dueShort(t, today, tz) })).filter((x) => x.due.tone === 'overdue' || x.due.tone === 'today')
       .map(({ t, due }) => ({ id: `asana:${t.gid}`, source: 'asana', title: t.name, why: due.tone === 'overdue' ? `Overdue · was due ${due.text}` : `Due ${due.text}`, href: t.permalink || '/asana', external: Boolean(t.permalink), score: due.tone === 'overdue' ? 82 : 64 }));
-    return { total: list.length, items: list.slice(0, 8).map((t) => ({ gid: t.gid, name: t.name, due: dueShort(t, today, tz), link: t.permalink })), attention };
+    const workTasks = [...all].sort((a, b) => (dueDay(a, tz) || '9999').localeCompare(dueDay(b, tz) || '9999') || a.name.localeCompare(b.name));
+    return { total: workTasks.length, tasks: workTasks.slice(0, 40), sections: await asanaApi.mySections(conn).catch(() => []), timers: state.asanaTimers || {}, attention };
   })().catch(() => null) : null;
   // ── Needs your attention: everything ranked in one list (synchronous sources here; Messages, Asana and Finance stream in).
   const today = cal.today;
@@ -113,6 +114,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     attention, messages, finance,
     greetingName: user?.name || '',
     asana,
+    workEmails: rows.filter((r) => r.unread).slice(0, 40),
     tiles, accounts: state.accounts.length, unread: counts.unread, inbox,
     tz,
     briefing: { cached: can(user, 'assistant') ? await cachedBriefing() : null, aiEnabled: state.ai.enabled, configured: aiConfigured(state) },
