@@ -23,8 +23,11 @@ export function purchaseVendor(from: string, subject = ''): '' | 'lowes' | 'home
 export function parsePurchase(text: string, vendor: 'lowes' | 'home-depot'): PurchaseDetails {
   const out = empty(vendor === 'lowes' ? "Lowe's" : 'Home Depot');
   const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
-  out.po = oneLine(labeled(source, 'P\\.?O\\.?|purchase order|job name'));
-  const total = labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total');
+  // Lowe's calls the customer's PO/property identifier "Customer Code" on emailed register receipts.
+  out.po = oneLine(labeled(source, vendor === 'lowes' ? 'P\\.?O\\.?|purchase order|job name|customer code' : 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name'));
+  // Exact/qualified total lines only: do not mistake "Total # of items", "Total Tax" or "Total Savings" for the charge.
+  const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)') : source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
+  const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
   const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
   // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
