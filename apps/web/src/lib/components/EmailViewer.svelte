@@ -69,6 +69,9 @@
   function fit(e: Event) {
     const f = e.currentTarget as HTMLIFrameElement, d = f.contentDocument;
     if (!d) return;
+    // Keyboard events inside the email iframe do not bubble to the parent window.
+    // Forward the reader shortcuts so they work while the message body has focus.
+    d.addEventListener('keydown', keyboard);
     // Content height: the larger of the page box and the body's own scroll height (+ its 16px margins), so floats or
     // overflowing tables are not cut; re-measured whenever the content resizes (pictures, fonts).
     // Guard: an email whose body is height:100% grows with the frame, so tiny changes are ignored and resizing stops
@@ -88,8 +91,11 @@
   const size = (b: number) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
   async function close() { onclose(); await invalidateAll(); }
   function keyboard(event: KeyboardEvent) {
-    if (event.key === 'ArrowUp' && canPrevious) { event.preventDefault(); onprevious?.(); }
-    if (event.key === 'ArrowDown' && canNext) { event.preventDefault(); onnext?.(); }
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.isContentEditable || /^(input|textarea|select)$/i.test(target.tagName))) return;
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowLeft') && canPrevious) { event.preventDefault(); onprevious?.(); }
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowRight') && canNext) { event.preventDefault(); onnext?.(); }
     if (event.key === 'Escape') { event.preventDefault(); if (preview) preview = null; else close(); }
   }
   // Find: wrap matches (outside of tags) in <mark>. The frame stays script-free.
@@ -99,7 +105,7 @@
 </script>
 {#snippet title()}<button type="button" class="close" onclick={close} title="Close (Esc)">{embedded ? '✕' : '← Back'}</button><div class="ttl"><h3>{item.subject || '(no subject)'}</h3><p>{item.sender} · {new Date(item.receivedAt).toLocaleString()}</p></div>{/snippet}
 {#snippet lead()}{#if ondelete}<div class="action-pair delete-pair"><button type="button" class="delete" onclick={ondelete} title="Delete and preview the next email">🗑 Delete</button>{#if ondeleteclose}<button type="button" class="close-action delete" onclick={ondeleteclose} title="Delete and close preview">Delete &amp; close</button>{/if}</div>{/if}{#if unread && onmarkread}<button type="button" onclick={onmarkread} title="Mark read in the mailbox">✉ Mark read</button>{:else if onkeepunread}<div class="action-pair"><button type="button" onclick={onkeepunread} title="Mark unread and preview the next email">✉ Unread</button>{#if onmarkunread}<button type="button" class="close-action" onclick={onmarkunread} title="Mark unread and close preview">Unread &amp; close</button>{/if}</div>{/if}{#if primaryAction && onprimary}<button type="button" class="primary-action" onclick={onprimary}>✓ {primaryAction}</button>{/if}{#if item.key}<button type="button" class="asana" onclick={() => { asanaPrefill = { title: '', due: '' }; asanaOpen = true; }} title="Create an Asana follow-up task from this email (AI drafts it), then mark the email read">→ Asana</button>{/if}{/snippet}
-{#snippet trail()}<nav aria-label="Email navigation"><button type="button" onclick={onprevious} disabled={!canPrevious} title="Previous email (↑)">↑</button><button type="button" onclick={onnext} disabled={!canNext} title="Next email (↓)">↓</button></nav>{/snippet}
+{#snippet trail()}<nav aria-label="Email navigation"><button type="button" onclick={onprevious} disabled={!canPrevious} title="Previous email (↑ or ←)">↑</button><button type="button" onclick={onnext} disabled={!canNext} title="Next email (↓ or →)">↓</button></nav>{/snippet}
 <svelte:window onkeydown={keyboard} />
 <aside class="viewer" class:embedded aria-label="Email">
   {#if item.key}<MailTools item={{ ...item, key: item.key }} {accountId} aiAvailable={ai && !aiBlocked} {aiBlocked} onfind={(t) => (findTerm = t)} header={title} {lead} {trail} footer={footEl} {moreOpen} onmore={() => (moreOpen = !moreOpen)} {residentialPrimary} {onallinone} />
