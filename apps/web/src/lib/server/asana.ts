@@ -146,7 +146,10 @@ export function safeRichText(xml: string): string {
 }
 /** Browser/mobile rich editor HTML converted to Asana's html_notes XML envelope. */
 export function richTextForAsana(html: string): string {
-  const safe = safeRichText(html).replace(/\s+(?:target|rel)="[^"]*"/gi, '').replace(/<(\/?)div>/gi, '<$1p>');
+  // html_notes must be well-formed XML: void tags must self-close. <br> becomes a literal newline (Asana's own line
+  // break, which safeRichText turns back into <br> on read); <hr> becomes <hr/>.
+  const safe = safeRichText(html).replace(/\s+(?:target|rel)="[^"]*"/gi, '').replace(/<(\/?)div>/gi, '<$1p>')
+    .replace(/<br>/gi, '\n').replace(/<hr>/gi, '<hr/>');
   return `<body>${safe.slice(0, 100_000)}</body>`;
 }
 export async function comments(c: Conn, gid: string) {

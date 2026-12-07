@@ -12,11 +12,12 @@
   function changed() { status = 'Saving…'; clearTimeout(timer); timer = setTimeout(save, 700); }
   async function save() {
     clearTimeout(timer); pending = { html: editor.innerHTML, text: editor.innerText }; if (saving) return; saving = true;
-    while (pending) { const next = pending; pending = null; try { await onsave(next.html, next.text); status = 'Saved'; } catch { status = 'Save failed'; } }
+    while (pending) { const next = pending; pending = null; try { await onsave(next.html, next.text); status = 'Saved'; } catch (e) { status = `Save failed${e instanceof Error && e.message ? `: ${e.message.slice(0, 120)}` : ''}`; } }
     saving = false;
   }
   function link() { const url = prompt('Link URL', 'https://'); if (url && /^https?:\/\//i.test(url)) command('createLink', url); }
-  function separator() { command('insertHTML', '<hr><p><br></p>'); }
+  // Asana rejects <hr> in html_notes. A box-drawing line is plain text, so it survives both Asana and AadOS unchanged.
+  function separator() { command('insertHTML', '<p>────────────────────────────────</p><p><br></p>'); }
   function table() {
     const rows = Math.min(20, Math.max(1, Number(prompt('Rows', '3')) || 0)), cols = Math.min(10, Math.max(1, Number(prompt('Columns', '3')) || 0));
     if (!rows || !cols) return;
@@ -36,5 +37,5 @@
 </div>
 
 <style>
-  .editor-shell{border:1px solid #d9dfeb;border-radius:8px;overflow:hidden;background:#fff}.toolbar{display:flex;gap:3px;align-items:center;flex-wrap:wrap;padding:5px 7px;border-bottom:1px solid #e4e9f2;background:#f8f9fc}.toolbar button,.toolbar select{border:1px solid transparent;background:transparent;border-radius:5px;padding:4px 7px;color:#43516c;font:12px system-ui;cursor:pointer}.toolbar button:hover,.toolbar select:hover{background:#eef3ff;border-color:#cfdcff}.toolbar small{margin-left:auto;color:#1e7a47;font-weight:700}.toolbar small.bad{color:#b53c50}.editor{min-height:180px;max-height:65vh;overflow:auto;padding:10px;outline:0;line-height:1.45}.editor :global(p),.editor :global(div){margin:5px 0}.editor :global(hr){border:0;border-top:1px solid #b8c2d6;margin:18px 0}.editor :global(table){border-collapse:collapse;margin:6px 0}.editor :global(td),.editor :global(th){border:1px solid #d9dfeb;padding:4px 8px;min-width:70px;text-align:left}.editor :global(th){background:#f2f4f9}.editor :global(ul),.editor :global(ol){padding-left:24px}
+  .editor-shell{border:1px solid #d9dfeb;border-radius:8px;overflow:hidden;background:#fff}.toolbar{display:flex;gap:3px;align-items:center;flex-wrap:wrap;padding:5px 7px;border-bottom:1px solid #e4e9f2;background:#f8f9fc}.toolbar button,.toolbar select{border:1px solid transparent;background:transparent;border-radius:5px;padding:4px 7px;color:#43516c;font:12px system-ui;cursor:pointer}.toolbar button:hover,.toolbar select:hover{background:#eef3ff;border-color:#cfdcff}.toolbar small{margin-left:auto;color:#1e7a47;font-weight:700}.toolbar small.bad{color:#b53c50}.editor{min-height:180px;max-height:65vh;overflow:auto;padding:10px;outline:0;line-height:1.45}.editor :global(p),.editor :global(div){margin:5px 0}.editor :global(table){border-collapse:collapse;margin:6px 0}.editor :global(td),.editor :global(th){border:1px solid #d9dfeb;padding:4px 8px;min-width:70px;text-align:left}.editor :global(th){background:#f2f4f9}.editor :global(ul),.editor :global(ol){padding-left:24px}
 </style>
