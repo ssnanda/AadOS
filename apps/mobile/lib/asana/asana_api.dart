@@ -19,6 +19,7 @@ class AsanaTask {
   String get gid => str(j['gid']);
   String get name => str(j['name']);
   String get notes => str(j['notes']);
+  String get htmlNotes => str(j['htmlNotes']);
   String? get dueOn => j['dueOn'] == null ? null : str(j['dueOn']);
   String? get dueAt => j['dueAt'] == null ? null : str(j['dueAt']);
   bool get completed => j['completed'] == true;

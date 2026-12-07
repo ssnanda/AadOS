@@ -8,7 +8,7 @@ class RichComment extends StatelessWidget {
 
   static String _plain(String s) => s
       .replaceAll(RegExp(r'<(br|hr)\s*/?>', caseSensitive: false), '\n')
-      .replaceAll(RegExp(r'</(p|li|h[1-3]|blockquote|pre|ol|ul)>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'</(p|div|li|h[1-3]|blockquote|pre|ol|ul)>', caseSensitive: false), '\n')
       .replaceAll(RegExp(r'<li>', caseSensitive: false), '• ')
       .replaceAll(RegExp(r'<[^>]+>'), '')
       .replaceAll('&nbsp;', ' ')
@@ -30,7 +30,7 @@ class RichComment extends StatelessWidget {
     final parts = <Widget>[];
     var at = 0;
     void addText(String s) {
-      final t = _plain(s).replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+      final t = _plain(s).replaceAll(RegExp(r'[ \t]+\n'), '\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
       if (t.isNotEmpty) parts.add(SelectableText(t));
     }
 
