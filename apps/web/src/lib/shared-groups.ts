@@ -48,3 +48,43 @@ export const groupOf = (boxName: string) => groupIn(DEFAULT_LAYOUT, boxName);
 export const PAYMENT_BOXES = ['invoice', 'z-invoice'];
 export const PAYMENT_TAGS = ['unpaid', 'paid', 'autopay', 'not an invoice'];
 export const isPaymentBox = (boxName: string) => PAYMENT_BOXES.includes(key(boxName));
+
+/**
+ * Property (invoice@) / community (z-invoice@) guessed from an email's text; same rules as the Flutter app's
+ * _guessPlaces in apps/mobile/lib/shared/shared_screen.dart (keep the two in step). The vocabulary is the mailbox's own
+ * non-status tags. A tag matches when, as whole words with punctuation dropped and street suffixes shortened
+ * (Street → st …), the text contains: the full name; or for an address ("123 Main St") its number and first street word;
+ * or the name minus generic words ("Mason HOA" → "mason"). Longest match first, at most two, none when the email already
+ * carries one of the place tags.
+ */
+const STREET_WORDS: Record<string, string> = {
+  street: 'st', road: 'rd', drive: 'dr', avenue: 'ave', av: 'ave', lane: 'ln', court: 'ct', circle: 'cir',
+  boulevard: 'blvd', place: 'pl', parkway: 'pkwy', terrace: 'ter', trail: 'trl', highway: 'hwy'
+};
+const GENERIC_PLACE_WORDS = new Set([
+  'the', 'of', 'at', 'and', 'hoa', 'poa', 'coa', 'association', 'assoc', 'assn', 'community', 'communities', 'homeowners',
+  'homeowner', 'owners', 'property', 'properties', 'condominium', 'condominiums', 'condo', 'condos', 'inc', 'llc', 'unit'
+]);
+const placeWords = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean).map((w) => STREET_WORDS[w] ?? w);
+const placePhrases = new Map<string, string[]>();
+function phrasesOf(name: string) {
+  const k = key(name);
+  let out = placePhrases.get(k);
+  if (!out) {
+    const words = placeWords(name), core = words.filter((w) => !GENERIC_PLACE_WORDS.has(w)).join(' ');
+    out = [...new Set([words.join(' '), words.length >= 2 && /^\d+$/.test(words[0]) ? `${words[0]} ${words[1]}` : '', core.length >= 3 ? core : ''])].filter(Boolean);
+    placePhrases.set(k, out);
+  }
+  return out;
+}
+export function guessPlaces<T extends { id: string; name: string }>(msg: { subject: string; summary: string; from: string; tags: string[] }, boxTags: T[]): T[] {
+  const places = boxTags.filter((t) => !PAYMENT_TAGS.includes(key(t.name)));
+  if (!places.length || msg.tags.some((id) => places.some((t) => t.id === id))) return [];
+  const text = ` ${placeWords(`${msg.subject} ${msg.summary} ${msg.from.replace(/<[^>]*>/g, ' ')}`).join(' ')} `;
+  const hits = new Map<string, { tag: T; len: number }>();
+  for (const t of places) {
+    const p = phrasesOf(t.name).find((x) => text.includes(` ${x} `));
+    if (p && (hits.get(key(t.name))?.len ?? 0) < p.length) hits.set(key(t.name), { tag: t, len: p.length });
+  }
+  return [...hits.values()].sort((a, b) => b.len - a.len).slice(0, 2).map((h) => h.tag);
+}

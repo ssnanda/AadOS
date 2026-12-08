@@ -48,6 +48,51 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'not an invoice': (label: 'NOT AN INVOICE', hex: '#6b7280'),
 };
 
+/// Property (invoice@) / community (z-invoice@) guessed from an email's text. The vocabulary is the mailbox's own
+/// non-status Zoho tags, so a new property or community tag in Zoho is picked up with no app change. A tag name matches
+/// when, as whole words with punctuation dropped and street suffixes shortened (Street → st …), the text contains:
+/// the full name; or for an address ("123 Main St") its number and first street word ("123 Main"); or the name minus
+/// generic words ("Mason HOA" → "mason"). Longest match first; only a guess, shown unlike an applied tag.
+const _streetWords = {
+  'street': 'st', 'road': 'rd', 'drive': 'dr', 'avenue': 'ave', 'av': 'ave', 'lane': 'ln', 'court': 'ct', 'circle': 'cir',
+  'boulevard': 'blvd', 'place': 'pl', 'parkway': 'pkwy', 'terrace': 'ter', 'trail': 'trl', 'highway': 'hwy',
+};
+const _genericPlaceWords = {
+  'the', 'of', 'at', 'and', 'hoa', 'poa', 'coa', 'association', 'assoc', 'assn', 'community', 'communities', 'homeowners',
+  'homeowner', 'owners', 'property', 'properties', 'condominium', 'condominiums', 'condo', 'condos', 'inc', 'llc', 'unit',
+};
+
+List<String> _placeWords(String v) =>
+    [for (final w in v.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').split(' ')) if (w.isNotEmpty) _streetWords[w] ?? w];
+
+/// Whole-word phrases that identify a tag, longest first ("" entries dropped).
+final _placePhrases = <String, List<String>>{};
+List<String> _phrasesOf(SharedTag t) => _placePhrases[t.key] ??= () {
+      final words = _placeWords(t.name);
+      final core = words.where((w) => !_genericPlaceWords.contains(w)).join(' ');
+      return {
+        words.join(' '),
+        if (words.length >= 2 && RegExp(r'^\d+$').hasMatch(words[0])) '${words[0]} ${words[1]}',
+        if (core.length >= 3) core,
+      }.where((p) => p.isNotEmpty).toList();
+    }();
+
+List<SharedTag> _guessPlaces(SharedMsg m, SharedBoxMeta meta) {
+  final places = meta.tags.where((t) => !_invoiceStatuses.containsKey(t.key)).toList();
+  if (places.isEmpty || m.tags.any((id) => places.any((t) => t.id == id))) return const [];
+  final text = ' ${_placeWords('${m.subject} ${m.summary} ${displayName(m.from)}').join(' ')} ';
+  final hits = <String, ({SharedTag tag, int len})>{};
+  for (final t in places) {
+    for (final p in _phrasesOf(t)) {
+      if (!text.contains(' $p ')) continue;
+      if ((hits[t.key]?.len ?? 0) < p.length) hits[t.key] = (tag: t, len: p.length);
+      break;
+    }
+  }
+  final out = hits.values.toList()..sort((a, b) => b.len.compareTo(a.len));
+  return [for (final h in out.take(2)) h.tag];
+}
+
 /// The owner's saved layout (web Settings → Mail & People → Shared mailboxes), sent with every `boxes` reply: mailbox
 /// names per side in order, and whether mailboxes with no unread mail sort below. Until one arrives, [sharedGroups].
 Map<String, List<String>> _layout = {for (final g in sharedGroups) g.id: g.boxes};
@@ -521,6 +566,13 @@ class SharedListScreenState extends State<SharedListScreen> {
     });
   }
 
+  /// Guess chip tapped: tag the email with the guessed property/community (shown at once, rolled back on failure).
+  Future<void> _applyGuess(SharedMsg m, SharedTag t) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final error = await _setTag(m, t, true);
+    if (error != null) _toastHere(messenger, error);
+  }
+
   Future<String?> _setTag(SharedMsg m, SharedTag t, bool add) async {
     final before = m.tags;
     setState(() => m.tags = add ? [...m.tags, t.id] : m.tags.where((x) => x != t.id).toList());
@@ -871,6 +923,15 @@ class SharedListScreenState extends State<SharedListScreen> {
     final chips = <Widget>[
       if (_box == null) Tag(m.box, icon: Icons.inbox_outlined),
       for (final tag in m.tags.map(metaOf(m).tag).whereType<SharedTag>()) TagPill(tag),
+      // Invoice mailboxes with no property/community tag yet: the guessed one, square with a pin so it reads as a guess.
+      // Tap applies it as the real tag (the guess then disappears, since the email has a place tag).
+      if (_isPaymentBox(m.box))
+        for (final tag in _guessPlaces(m, metaOf(m)))
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _applyGuess(m, tag),
+            child: Tag(tag.name, color: tag.color, icon: Icons.place_outlined),
+          ),
       if (m.assignees.isNotEmpty) _assigneeChip(m, cs),
       if (m.threadCount > 1) Tag('${m.threadCount}', icon: Icons.forum_outlined),
     ];
