@@ -40,7 +40,7 @@ export async function ask(kind: Ask, key: string, signal?: AbortSignal) {
   if (!r) throw new Error('Email not found.');
   if (!state.ai.share.email) throw new AiError('disabled', 'email sharing off');
   const text = state.ai.emailBodies ? await body(r) : '';
-  const res = await chat(state, [{ role: 'user', content: askPrompt(kind, input(r, text), todayIn(tzOf(state))) }], signal);
+  const res = await chat(state, [{ role: 'user', content: askPrompt(kind, input(r, text), todayIn(tzOf(state))) }], signal, 'email');
   return { text: res.reply, provider: res.provider, model: res.model, usedBody: Boolean(text) };
 }
 
@@ -56,7 +56,7 @@ async function classifyRow(r: InboxRow, s: AadOSState, signal?: AbortSignal) {
   const key = r.key, db = await database();
   const fp = fingerprint(r);
   try {
-    const res = await chat(s, [{ role: 'user', content: insightPrompt(input(r), todayIn(tzOf(s))) }], signal);
+    const res = await chat(s, [{ role: 'user', content: insightPrompt(input(r), todayIn(tzOf(s))) }], signal, 'email');
     const insight = parseInsight(res.reply);
     if (!insight) { await saveInsight(db, key, fp, { error: 'AI reply was not valid JSON' }); throw new AiError('invalid_response', 'insight'); }
     await saveInsight(db, key, fp, { insight, provider: res.provider, model: res.model });
@@ -73,7 +73,7 @@ export async function draft(key: string, tone: Tone, current = '', draftId?: num
   if (!r) throw new Error('Email not found.');
   if (!state.ai.share.email) throw new AiError('disabled', 'email sharing off');
   const text = state.ai.emailBodies ? await body(r) : '';
-  const res = await chat(state, [{ role: 'user', content: draftPrompt(tone, input(r, text), current) }], signal);
+  const res = await chat(state, [{ role: 'user', content: draftPrompt(tone, input(r, text), current) }], signal, 'email');
   const content = cleanDraft(res.reply);
   const saved = await saveDraft(await database(), { id: tone === 'reply' || tone === 'regenerate' ? undefined : draftId, key, content, tone, aiGenerated: true, edited: false });
   return { draft: saved, provider: res.provider, model: res.model };

@@ -28,7 +28,7 @@ async function ask(state: AadOSState, content: string) {
   const now = Date.now(), at = Math.max(now, nextSlot);
   nextSlot = at + MIN_GAP_MS;
   if (at > now) await new Promise((r) => setTimeout(r, at - now));
-  return chat(state, [{ role: 'user', content }]);
+  return chat(state, [{ role: 'user', content }], undefined, 'digest');
 }
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Non-PDF coverage stays bounded; every PDF attached to an AAD review email is inspected. */

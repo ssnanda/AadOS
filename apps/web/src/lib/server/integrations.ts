@@ -7,10 +7,13 @@ import { normalizeBaseUrl } from './ai/ajmcp';
 type Source = 'env' | 'settings' | '';
 const pick = (e: string | undefined, s: string): [string, Source] => (e ? [e, 'env'] : s ? [s, 'settings'] : ['', '']);
 
-export function ajmcpConfig(state: Pick<AadOSState, 'integrations'>) {
+/** With `feature`, a token connected for that feature (Settings → AJMCP → Assistants) wins over the default token. */
+export function ajmcpConfig(state: Pick<AadOSState, 'integrations'>, feature?: string) {
   const [url, urlFrom] = pick(env.AADOS_AJMCP_URL, state.integrations.ajmcp.url);
+  const link = feature ? state.integrations.ajmcp.features?.[feature] : undefined;
+  if (link?.token) return { url: normalizeBaseUrl(url), token: link.token, from: { url: urlFrom, token: 'feature' as const } };
   const [token, tokenFrom] = pick(env.AADOS_AJMCP_TOKEN, state.integrations.ajmcp.token);
-  return { url: normalizeBaseUrl(url), token, from: { url: urlFrom, token: tokenFrom } };
+  return { url: normalizeBaseUrl(url), token, from: { url: urlFrom, token: tokenFrom as Source | 'feature' } };
 }
 
 /** AJMCP admin API (the AJMCP menu): same gateway URL, its own integration token (env AADOS_AJMCP_ADMIN_TOKEN wins). */

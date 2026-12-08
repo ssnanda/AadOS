@@ -76,3 +76,41 @@ export const AJMCP_ACTIONS = {
   'activity-clear': ['DELETE', '/activity']
 } as const;
 export type AjmcpAction = keyof typeof AJMCP_ACTIONS;
+
+/**
+ * Creates (or replaces) AadOS' own site token on one AJMCP assistant, like AJOps' Connect: signs in with the AJMCP
+ * admin login (used once for this call, never stored or logged) and asks for a token labelled per AadOS feature,
+ * so features never replace each other's tokens. The integration token cannot do this (AJMCP keeps tokens
+ * session-only).
+ */
+export async function ajmcpCreateSiteToken(state: Pick<AadOSState, 'integrations'>, username: string, password: string, assistant: string, label: string): Promise<string> {
+  if (!/^[a-z0-9][a-z0-9-_]{1,63}$/.test(assistant)) throw new AjmcpAdminError('Choose an assistant.');
+  const url = ajmcpAdminConfig(state).url;
+  if (!url) throw new AjmcpAdminError('Set the AJMCP gateway URL in Settings → AI first.');
+  const hosts = (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
+  if (!validBaseUrl(url, hosts)) throw new AjmcpAdminError('The AJMCP URL must start with https://');
+  const send = async (path: string, init: RequestInit) => {
+    try { const res = await fetch(`${url}/admin/api${path}`, { ...init, signal: AbortSignal.timeout(20_000) }); return { res, data: (await res.json().catch(() => ({}))) as Record<string, unknown> }; }
+    catch { throw new AjmcpAdminError('AJMCP is unreachable.'); }
+  };
+  const login = await send('/login', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ username, password, remember: false }) });
+  if (login.res.status === 429) throw new AjmcpAdminError('Too many sign-in attempts; wait a minute.', 429);
+  if (!login.res.ok) throw new AjmcpAdminError(login.data.error === 'invalid_credentials' ? 'Wrong AJMCP admin username or password.' : `AJMCP sign-in failed (HTTP ${login.res.status}).`, login.res.status);
+  const cookie = (login.res.headers.get('set-cookie') || '').split(';')[0];
+  if (!cookie.startsWith('ajmcp_session=')) throw new AjmcpAdminError('AJMCP sign-in failed.');
+  const clean = label.replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 40) || 'AadOS';
+  const made = await send(`/sites/${assistant}/tokens`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', cookie }, body: JSON.stringify({ label: clean, replace: true }) });
+  if (made.res.status === 404) throw new AjmcpAdminError('AJMCP has no assistant with that id.', 404);
+  if (!made.res.ok || typeof made.data.token !== 'string') throw new AjmcpAdminError(`AJMCP did not issue a token (HTTP ${made.res.status}${typeof made.data.error === 'string' ? `, ${made.data.error}` : ''}).`, made.res.status);
+  return made.data.token;
+}
+
+/** Lets a feature's site token revoke itself on disconnect (AJMCP: DELETE /v1/access-token). Best effort. */
+export async function ajmcpRevokeSiteToken(state: Pick<AadOSState, 'integrations'>, token: string): Promise<boolean> {
+  const url = ajmcpAdminConfig(state).url;
+  if (!url || !token) return false;
+  try {
+    const res = await fetch(`${url}/v1/access-token`, { method: 'DELETE', headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+    return res.ok || res.status === 401;
+  } catch { return false; }
+}

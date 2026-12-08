@@ -9,19 +9,26 @@ import { buildPrompt, fallbackAnswer, parseCitations, retrieve, type Source } fr
 import { searchDocumentPassages, tsTerms, addMessage, getConversation, createConversation } from './db';
 import { todayIn } from '../../calendar/view';
 import { validZone } from '../../calendar/model';
+import type { AiFeature } from './features';
 
-export const aiConfigured = (state: Pick<AadOSState, 'integrations'>) => { const c = ajmcpConfig(state); return Boolean(c.url && c.token); };
+export const aiConfigured = (state: Pick<AadOSState, 'integrations'>, feature?: AiFeature) => { const c = ajmcpConfig(state, feature); return Boolean(c.url && c.token); };
 export const gatewayHost = (state: Pick<AadOSState, 'integrations'>) => { try { return new URL(ajmcpConfig(state).url).host; } catch { return ''; } };
 
-let cached: { key: string; client: AjmcpClient } | null = null;
-/** Throws AiError not_configured/disabled; the token never leaves this module. */
-export function client(state: Pick<AadOSState, 'ai' | 'integrations'>, opts: { ignoreDisabled?: boolean } = {}): AjmcpClient {
-  const cfg = ajmcpConfig(state);
+// One client per token (default + each feature's own assistant token).
+const cached = new Map<string, AjmcpClient>();
+/** Throws AiError not_configured/disabled; the token never leaves this module. `feature` picks its assistant's token. */
+export function client(state: Pick<AadOSState, 'ai' | 'integrations'>, opts: { ignoreDisabled?: boolean; feature?: AiFeature } = {}): AjmcpClient {
+  const cfg = ajmcpConfig(state, opts.feature);
   if (!cfg.url || !cfg.token) throw new AiError('not_configured', 'missing URL or token');
   if (!state.ai.enabled && !opts.ignoreDisabled) throw new AiError('disabled', 'AI disabled');
   const key = `${cfg.url}|${cfg.token}|${env.AADOS_AJMCP_TIMEOUT_MS}`;
-  if (cached?.key !== key) cached = { key, client: createAjmcpClient({ baseUrl: cfg.url, token: cfg.token, httpHosts: (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean), timeoutMs: Number(env.AADOS_AJMCP_TIMEOUT_MS) || 60_000, retries: 2, limits: { maxBytes: Number(env.AADOS_AJMCP_MAX_BYTES) || undefined, maxChars: Number(env.AADOS_AJMCP_MAX_CHARS) || undefined, maxMessages: Number(env.AADOS_AJMCP_MAX_MESSAGES) || undefined } }) };
-  return cached.client;
+  let c = cached.get(key);
+  if (!c) {
+    if (cached.size > 20) cached.clear();
+    c = createAjmcpClient({ baseUrl: cfg.url, token: cfg.token, httpHosts: (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean), timeoutMs: Number(env.AADOS_AJMCP_TIMEOUT_MS) || 60_000, retries: 2, limits: { maxBytes: Number(env.AADOS_AJMCP_MAX_BYTES) || undefined, maxChars: Number(env.AADOS_AJMCP_MAX_CHARS) || undefined, maxMessages: Number(env.AADOS_AJMCP_MAX_MESSAGES) || undefined } });
+    cached.set(key, c);
+  }
+  return c;
 }
 
 /** Remember the outcome of the last AI call (shown in Settings → AI). Never stores prompts or replies. */
@@ -34,8 +41,8 @@ export async function recordAi(result: { ok: true; provider?: string; model?: st
 }
 
 /** One AI call with status bookkeeping. */
-export async function chat(state: Pick<AadOSState, 'ai' | 'integrations'>, messages: ChatMessage[], signal?: AbortSignal): Promise<ChatResult> {
-  try { const r = await client(state).chat(messages, signal); await recordAi({ ok: true, provider: r.provider, model: r.model }); return r; }
+export async function chat(state: Pick<AadOSState, 'ai' | 'integrations'>, messages: ChatMessage[], signal?: AbortSignal, feature?: AiFeature): Promise<ChatResult> {
+  try { const r = await client(state, { feature }).chat(messages, signal); await recordAi({ ok: true, provider: r.provider, model: r.model }); return r; }
   catch (e) { await recordAi({ ok: false, error: e }); throw e; }
 }
 
@@ -87,7 +94,7 @@ export async function answer(question: string, conversationId: string | null, si
     if (!state.ai.enabled) throw new AiError('disabled', 'off');
     // Earlier turns give the model conversational context (text only, no earlier sources).
     const history: ChatMessage[] = (conv?.messages || []).filter((m) => !m.error).slice(-8).map((m) => ({ role: m.role, content: m.content.slice(0, 1500) }));
-    const r = await chat(state, [...history, { role: 'user', content: buildPrompt(q, sources, { today: todayIn(tz), tz, window }) }], signal);
+    const r = await chat(state, [...history, { role: 'user', content: buildPrompt(q, sources, { today: todayIn(tz), tz, window }) }], signal, 'assistant');
     const parsed = parseCitations(r.reply, sources);
     content = parsed.text; provider = r.provider; model = r.model; latencyMs = r.latencyMs; usage = r.usage;
     kept = sources.filter((s) => parsed.cited.includes(s.id));
@@ -116,7 +123,7 @@ export async function askDocuments(question: string, ids: string[], signal?: Abo
   const sources: Source[] = hits.slice(0, 8).map((h, i) => ({ id: `S${i + 1}`, kind: 'document', ref: h.id, title: h.filename, date: h.date.slice(0, 10), href: `/documents/${h.id}`, excerpt: h.excerpt.replace(/\s+/g, ' ').slice(0, Math.floor(3400 / Math.max(hits.length, 1))), meta: h.category }));
   if (!sources.length) throw new Error('These documents have no extracted text yet.');
   const tz = tzOf(state);
-  const r = await chat(state, [{ role: 'user', content: buildPrompt(`${question} (Quote only text that appears in the sources; if a clause or value is not in them, say so.)`, sources, { today: todayIn(tz), tz }) }], signal);
+  const r = await chat(state, [{ role: 'user', content: buildPrompt(`${question} (Quote only text that appears in the sources; if a clause or value is not in them, say so.)`, sources, { today: todayIn(tz), tz }) }], signal, 'documents');
   const { text, cited } = parseCitations(r.reply, sources);
   return { text, sources: sources.filter((s) => cited.includes(s.id)).length ? sources.filter((s) => cited.includes(s.id)) : sources, provider: r.provider, model: r.model };
 }
