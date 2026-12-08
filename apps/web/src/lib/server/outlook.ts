@@ -177,8 +177,13 @@ export async function liveOutlookFolder(state: AadOSState, account: MailAccount,
 }
 
 export async function liveOutlookUnread(state: AadOSState, account: MailAccount, pipeline: Pipeline) {
+  // Re-read Graph's per-folder unreadItemCount first: the sidebar shows max(stored unread, provider unread), and the
+  // provider count was otherwise only set at connect time, so mail read elsewhere left stale badges forever.
+  // Folders that had unread before are scanned too, so their stored copies pick up the read state.
+  const before = new Map(account.folders.map((f) => [f.id, f.unread || 0]));
+  await discoverOutlookFolders(state, account);
   let added = 0;
-  for (const folder of account.folders.filter((f) => (f.unread || 0) > 0)) added += (await liveOutlookFolder(state, account, pipeline, folder.id)).added;
+  for (const folder of account.folders.filter((f) => (f.unread || 0) > 0 || (before.get(f.id) || 0) > 0)) added += (await liveOutlookFolder(state, account, pipeline, folder.id)).added;
   account.unreadCheckedAt = new Date().toISOString(); return { added };
 }
 
