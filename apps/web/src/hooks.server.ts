@@ -58,6 +58,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   // The mail viewer embeds attachments through our authenticated, same-origin proxy.
   // Keep every other AadOS page unframeable, while allowing that one response to
   // render in the viewer's PDF/image preview iframe.
-  response.headers.set('X-Frame-Options', event.url.pathname === '/emails/attachment' ? 'SAMEORIGIN' : 'DENY');
+  const framedAttachment = event.url.pathname === '/emails/attachment' || event.url.pathname === '/emails/shared/attachment';
+  response.headers.set('X-Frame-Options', framedAttachment ? 'SAMEORIGIN' : 'DENY');
   return response;
 };
