@@ -63,7 +63,7 @@ export const POST = async ({ request, locals }) => {
         const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
-          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
+          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
           ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => t.name.trim().toLowerCase() === tag).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];

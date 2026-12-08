@@ -30,10 +30,10 @@
   let asanaFor = $state<{ name: string; notes: string; day: string } | null>(null);
   let compose = $state<(Ref & { name: string; mine: string; to: string; subject: string; text: string; from: string }) | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
   let q = $state(''), searchInfo = $state(''), showFilters = $state(false);
-  const NO_FILTER = { sender: '', from: '', to: '', attachments: false };
+  const NO_FILTER = { sender: '', from: '', to: '', attachments: false, junk: false };
   const SHOP_VENDORS = [{ label: "Lowe's", sender: 'lowes' }, { label: 'HD', sender: 'homedepot' }, { label: 'F&D', sender: 'flooranddecor' }];
   let filter = $state({ ...NO_FILTER });
-  const hasFilter = $derived(Boolean(filter.sender.trim() || filter.from || filter.to || filter.attachments));
+  const hasFilter = $derived(Boolean(filter.sender.trim() || filter.from || filter.to || filter.attachments || filter.junk));
 
   const api = async (op: string, payload: Record<string, unknown> = {}) => {
     const res = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) }).catch(() => null);
@@ -340,8 +340,8 @@
   });
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
-  function shopVendor(sender: string) {
-    q = ''; filter = { ...NO_FILTER, sender }; fWho = ''; fTag = ''; tab = 'all'; picked = []; closeOpen(); next = null;
+  function shopVendor(sender: string, junk = false) {
+    q = ''; filter = { ...NO_FILTER, sender, junk }; fWho = ''; fTag = ''; tab = 'all'; picked = []; closeOpen(); next = null;
     void loadList();
   }
   function drop(ids: string[]) { const keep = (m: Msg) => !ids.includes(m.id); msgs = msgs.filter(keep); unreadList = unreadList.filter(keep); picked = picked.filter((id) => !ids.includes(id)); }
@@ -447,7 +447,7 @@
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender} title={hint} onclick={() => { filter.sender = ''; setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { filter.sender = ''; filter.junk = false; setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={tab === 'all' && filter.junk} title="Points, rewards, promos and surveys" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded}<div class="filterbar">
         {#if visibleStatusTags.length}<label><span>Status</span><select value={visibleStatusTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">Any status</option>{#each visibleStatusTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}
         {#if visibleOtherTags.length}<label><span>{secondaryTagLabel}</span><select value={visibleOtherTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each visibleOtherTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}

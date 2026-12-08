@@ -101,12 +101,15 @@ export async function changeMessage(db: Db, accountId: string, address: string, 
 }
 
 export type FeedQuery = {
-  boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; from?: number; to?: number; attachments?: boolean;
+  boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; junk?: boolean; from?: number; to?: number; attachments?: boolean;
   /** Tag IDs (any of them); who = member ID, 'none' = unassigned, '?' = assigned to nobody in `members`. */
   tags?: string[]; withoutTags?: string[]; who?: string; members?: string[]; before?: { at: number; id: string } | null; limit: number;
 };
 export type FeedRow = StoredMessage & { accountId: string; address: string };
 const SCOPE = '(m.account_id, m.address) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND NOT m.gone';
+/** Shop "Junk": store promos, points/rewards notices, surveys. Subjects that look like receipts/orders never count. */
+const JUNK = `(earned|earn|bonus|your) points|rewards?|% off|\\msale\\M|\\msave\\M|deals?\\M|\\moffer|coupon|promo|survey|feedback|how did we do|rate (your|us)|review (your|us)|tell us|newsletter|exclusive|limited.time|free (shipping|delivery)|don.t miss|last chance|ends (today|tonight|soon)|\\mnew arrivals|inspiration|ideas for|welcome to|\\mjoin\\M|sign up|members? (only|perk)|credit card|financing|gift card`;
+const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm)|\\mpo\\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote`;
 const like = (v: string) => `%${v.replace(/[\\%_]/g, '\\$&')}%`;
 
 /** Newest first; `more` = the limit cut the list. */
@@ -116,6 +119,7 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   if (q.unreadOnly) where.push('m.unread');
   for (const w of (q.text || '').split(/\s+/).filter(Boolean).slice(0, 12)) where.push(`concat_ws(' ', m.subject, m.sender, m.recipients, m.summary, m.purchase_details::text) ILIKE ${put(like(w))}`);
   if (q.sender) where.push(`m.sender ILIKE ${put(like(q.sender))}`);
+  if (q.junk) where.push(`m.subject ~* ${put(JUNK)} AND m.subject !~* ${put(NOT_JUNK)}`);
   if (q.from) where.push(`m.received_at >= ${put(q.from)}::bigint`);
   if (q.to) where.push(`m.received_at < ${put(q.to)}::bigint`);
   if (q.attachments) where.push('m.attachments');
