@@ -134,7 +134,8 @@
   const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
   const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
-  const visibleStatusTags = $derived(tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  // Shop receipts are not invoices: no PAID/UNPAID status filter there.
+  const visibleStatusTags = $derived(sel && norm(sel.name) === 'shop' ? [] : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
   const visibleOtherTags = $derived(tagTiles.filter((t) => !PAYMENT_TAGS.includes(t.key)));
   const secondaryTagLabel = $derived(sel && norm(sel.name) === 'z-invoice' ? 'Communities' : sel && norm(sel.name) === 'invoice' ? 'Properties' : 'Tags');
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
