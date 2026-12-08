@@ -134,7 +134,7 @@ export type PurchaseCandidate = { id: string; subject: string; from: string; att
 export async function purchaseCandidates(db: Db, accountId: string, address: string, limit = 12): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone AND purchase_parsed_at = 0
-      AND (lower(sender) ~ 'lowe.?s|homedepot' OR lower(subject) ~ 'lowe.?s|home depot')
+      AND (lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')
     ORDER BY received_at DESC LIMIT $3::int`, [accountId, address, limit]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }

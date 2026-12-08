@@ -12,27 +12,35 @@ const money = (v = '') => {
 const street = /\b\d{1,6}\s+[A-Z0-9][A-Z0-9.'’\- ]{1,80}\b(?:ST(?:REET)?|AVE(?:NUE)?|RD|ROAD|DR(?:IVE)?|LN|LANE|BLVD|BOULEVARD|CT|COURT|PL(?:ACE)?|PKWY|PARKWAY|HWY|HIGHWAY|WAY|TRL|TRAIL|CIR(?:CLE)?|TER(?:RACE)?)(?:\s*(?:#|APT|UNIT|STE|SUITE)\s*[A-Z0-9-]+)?\b/i;
 const labeled = (text: string, labels: string) => text.match(new RegExp(`(?:^|\\n)\\s*(?:${labels})\\s*(?:#|number|no\\.?)?\\s*[:\\-]?\\s*([^\\n]{2,240})`, 'im'))?.[1] || '';
 
-export function purchaseVendor(from: string, subject = ''): '' | 'lowes' | 'home-depot' {
+export type PurchaseVendor = 'lowes' | 'home-depot' | 'floor-decor';
+export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", 'home-depot': 'Home Depot', 'floor-decor': 'Floor & Decor' };
+
+export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor {
   const hay = `${from} ${subject}`.toLowerCase();
   if (/\blowe'?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
   if (/\bhome\s*depot\b|@[^\s>]*homedepot\.com\b/.test(hay)) return 'home-depot';
+  if (/\bfloor\s*(?:&|and)\s*d[eé]cor\b|@[^\s>]*flooranddecor\.com\b/.test(hay)) return 'floor-decor';
   return '';
 }
 
 /** Extract stable invoice facts. A property-style PO is itself the property identifier; otherwise use an address label. */
-export function parsePurchase(text: string, vendor: 'lowes' | 'home-depot'): PurchaseDetails {
-  const out = empty(vendor === 'lowes' ? "Lowe's" : 'Home Depot');
+export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDetails {
+  const out = empty(VENDOR_NAMES[vendor]);
   const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
   // Lowe's calls the customer's PO/property identifier "Customer Code" on emailed register receipts.
-  out.po = oneLine(labeled(source, vendor === 'lowes' ? 'P\\.?O\\.?|purchase order|job name|customer code' : 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name'));
+  const poLabels = { lowes: 'P\\.?O\\.?|purchase order|job name|customer code', 'home-depot': 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name', 'floor-decor': 'P\\.?O\\.?|purchase order|job name|project name' }[vendor];
+  out.po = oneLine(labeled(source, poLabels));
   // Exact/qualified total lines only: do not mistake "Total # of items", "Total Tax" or "Total Savings" for the charge.
-  const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)') : source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
+  const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)')
+    : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
+    // Floor & Decor order confirmations and emailed store receipts.
+    : labeled(source, 'order total|grand total|total paid|amount paid|balance paid');
   const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
   const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
   // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
   const poProperty = out.po.match(street)?.[0] || (/^(?=.*[a-z])(?=.*(?:\s|\d)).{3,80}$/i.test(out.po) ? out.po : '');
-  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || source.match(street)?.[0] || '');
+  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || '');
   return out;
 }
 
