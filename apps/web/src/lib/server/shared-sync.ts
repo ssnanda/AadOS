@@ -100,7 +100,8 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
     } catch (e) { console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   }
-  if (isPaymentBox(b.name)) await enrichPurchases(state, account, b.address);
+  // Purchase receipts live in the shared `shop` mailbox; invoice mailboxes may also receive them.
+  if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await enrichPurchases(state, account, b.address);
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
 
