@@ -19,6 +19,8 @@ export type ClassifyContext = { accountEmail?: string; familyNames?: string[]; n
 
 const has = (text: string, re: RegExp) => re.test(text);
 export const senderAddress = (sender: string) => (sender.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] || '').toLowerCase();
+/** Car rental, airline, hotel, rail and booking-site sender domains. */
+const TRAVEL_VENDOR = /@([\w-]+\.)*(sixt|hertz|avis|enterprise|budget|nationalcar|alamo|thrifty|dollar|turo|delta|united|aa|southwest|jetblue|alaskaair|spirit|flyfrontier|frontierairlines|aircanada|britishairways|lufthansa|marriott|hilton|hyatt|ihg|choicehotels|wyndham|bestwestern|airbnb|vrbo|expedia|booking|hotels|kayak|priceline|orbitz|travelocity|tripit|amtrak|brightline)\.(com|co|de|net)\b/i;
 const BULK_SENDER = /\b(no-?reply|do-?not-?reply|notifications?|newsletter|mailer|updates?|info|news|marketing|offers?|deals?|billing|support|alerts?|team)\b/i;
 
 /** Mail the owner sent themselves (sent copies, or "from me" in a mixed folder). */
@@ -47,13 +49,16 @@ export function classify(item: ClassifiableItem, ctx: ClassifyContext = {}): str
   if (has(head, /\b(renew(al|s|ed)?|expires? (on|soon|in)|expiring|expiration|will expire)\b/i)) out.add('Renewals');
   if (has(head, /\b(appointment|reservation|booking confirm|scheduled for|reminder:? .*(visit|appointment)|your visit|check-?up|calendar invite|invitation:)\b/i)) out.add('Appointments');
   if (has(head, /\b(flight|boarding pass|itinerary|hotel|check-?in|airline|trip|e-?ticket|rental car|reservation (code|number)|travel)\b/i)) out.add('Travel');
+  // Booking mail from travel companies (Sixt's "Your booking at San Juan Airport is confirmed" names no travel word).
+  const travelVendor = has(senderAddress(from), TRAVEL_VENDOR) && has(head, /\b(booking|booked|reservation|itinerary|confirm(ed|ation)?|check-?in|pick-?up|e-?ticket|boarding pass)\b/i);
+  if (travelVendor) out.add('Travel');
   if (has(from + ' ' + head, /\b(newsletter|weekly digest|daily digest|unsubscribe|view (this )?(email )?in (your )?browser|issue #\d+)\b/i)) out.add('Newsletters');
   if (has(head, /(\d+\s?% off|\bsale\b|\bdeals?\b|coupon|promo code|free shipping|limited time|last chance|exclusive offer|save \$?\d+|clearance)/i)) out.add('Promotions');
   if (has(head, /\b(security alert|new sign-?in|password|verification code|verify your|one-?time (code|passcode)|login attempt|your account|two-?factor|confirm your email)\b/i) || (BULK_SENDER.test(from) && out.size === 0)) out.add('Notifications');
   if ((ctx.familyNames || []).some((name) => name && from.toLowerCase().includes(name.toLowerCase()))) { out.add('Family'); out.add('Personal'); }
 
   // Person-to-person mail: not a bulk sender and not already a bulk/commerce category.
-  const bulk = ['Newsletters', 'Promotions', 'Notifications', 'Shopping', 'Receipts', 'Orders and Deliveries', 'Subscriptions'].some((c) => out.has(c));
+  const bulk = travelVendor || ['Newsletters', 'Promotions', 'Notifications', 'Shopping', 'Receipts', 'Orders and Deliveries', 'Subscriptions'].some((c) => out.has(c));
   if (!bulk && !BULK_SENDER.test(from) && senderAddress(from) && !isOutgoing(item, ctx)) out.add('Personal');
 
   if (importance(item, [...out], ctx) === 'high') out.add('Important');

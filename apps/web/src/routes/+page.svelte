@@ -8,6 +8,7 @@
   import { dueShort, type Task } from '$lib/asana-model';
   import { startAutoSync } from '$lib/sync';
   import { freeWindows, greeting, rankAttention, SOURCE_META, type Attention, type AttentionSource } from '$lib/attention';
+  import { dayLabel, TRAVEL_KINDS } from '$lib/travel';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -68,6 +69,14 @@
     else await invalidateAll();
   }
 
+  // ── Saved coupons / gift cards, what expires soon, and travel in the next 7 days (streamed).
+  let trips = $state<Awaited<NonNullable<PageData['travel']>> | null>(null), tripsLoading = $state(false);
+  $effect(() => { const t = data.travel; tripsLoading = Boolean(t); if (t) void t.then((x) => { trips = x; tripsLoading = false; }); else trips = null; });
+  const daysLeft = (day: string) => Math.round((Date.parse(`${day}T12:00:00Z`) - Date.parse(`${data.calendar.today}T12:00:00Z`)) / 86_400_000);
+  const senderName = (s: string) => s.replace(/<.*>/, '').replace(/"/g, '').trim() || s;
+  const savedHref = (r: { subject: string; kind: string }) => `/emails?view=all&saved=${r.kind}&q=${encodeURIComponent(r.subject || '')}`;
+  const tripWhen = (day: string, t: string) => `${dayLabel(day, data.calendar.today)}${t ? ` ${t}` : ''}`;
+
   // ── Today: up next, timeline with focus windows, week strip.
   type Ev = PageData['calendar']['todayEvents'][number];
   const timed = $derived(data.calendar.todayEvents.filter((e) => !e.allDay));
@@ -127,6 +136,22 @@
         {#if fin.spark.length > 1}<svg viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"><polyline points={spark(fin.spark)} /></svg>{/if}</a>{/if}
     </div>
   </section>
+
+  <!-- Coupons, gift cards and travel, with counts; expiring items and the next 7 days of travel listed under them -->
+  {#if data.saved.coupons || data.saved.giftCards || trips?.length || tripsLoading}<section class="saved">
+    <div class="tiles">
+      <a href="/emails?view=all&saved=coupon"><span>🎟</span><b>Coupons</b><em>{data.saved.coupons}</em></a>
+      <a href="/emails?view=all&saved=gift-card"><span>🎁</span><b>Gift cards</b><em>{data.saved.giftCards}</em></a>
+      {#if data.saved.expiring.length}<a class="hot" href="/emails?view=all&saved=coupon" title="Coupons and gift cards expiring in the next 30 days"><span>⏳</span><b>Expiring soon</b><em>{data.saved.expiring.length}</em></a>{/if}
+      <a href="/travel" title="Travel today through the next 7 days"><span>✈</span><b>Travel · 7 days</b><em>{tripsLoading ? '…' : trips?.length ?? 0}</em></a>
+    </div>
+    {#if data.saved.expiring.length}<ul class="exp">{#each data.saved.expiring.slice(0, 8) as x (x.key)}{@const d = daysLeft(x.expiresOn)}
+      <li class:urgent={d <= 7}><a href={savedHref(x)}><span>{x.kind === 'gift-card' ? '🎁' : '🎟'}</span><b>{senderName(x.sender)}</b><i>{x.subject}</i><time>{d === 0 ? 'Expires today' : d === 1 ? 'Expires tomorrow' : `Expires ${new Date(`${x.expiresOn}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })} · ${d}d`}</time></a></li>
+    {/each}{#if data.saved.expiring.length > 8}<li class="more-exp"><a href="/emails?view=all&saved=coupon">+{data.saved.expiring.length - 8} more</a></li>{/if}</ul>{/if}
+    {#if trips?.length}<ul class="trips">{#each trips as t (t.key)}{@const k = TRAVEL_KINDS[t.kind]}
+      <li class:today={t.startDate <= data.calendar.today}><a href="/travel"><span title={k.label}>{k.icon}</span><b>{t.startLabel || k.label} {tripWhen(t.startDate, t.startTime)}</b><i>{[t.route, t.location].filter(Boolean).join(' · ') || t.subject}</i><time>{t.endDate ? `${t.endLabel || 'Ends'} ${tripWhen(t.endDate, t.endTime)}` : senderName(t.sender)}</time></a></li>
+    {/each}</ul>{/if}
+  </section>{/if}
 
   <section class="card work">
     <header><h2>Asana + Emails</h2><small class="muted">One work queue</small><span class="sp"></span><a href="/asana">All Asana</a><a href="/emails">All emails</a></header>
@@ -211,6 +236,18 @@
   .next.live{background:#ff6b6b33;border-color:#ff9b9b66}
   .money b{font-size:20px}.money span{font-size:12px;font-weight:700;opacity:.9}.money .up{color:#a6f3c4}.money .down{color:#ffc2c2}
   .money svg{position:absolute;right:10px;bottom:8px;width:120px;height:30px;opacity:.6}.money polyline{fill:none;stroke:#fff;stroke-width:1.6;vector-effect:non-scaling-stroke}
+
+  /* Saved values + travel strip */
+  .saved{display:grid;gap:6px}.saved .tiles{display:flex;gap:8px;flex-wrap:wrap}
+  .saved .tiles a{display:flex;gap:7px;align-items:center;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:7px 12px;text-decoration:none;color:#29344c}.saved .tiles a:hover{border-color:#b9c6f5}
+  .saved .tiles em{font-style:normal;background:#fff3d6;color:#8a5000;border-radius:999px;padding:0 8px;font-weight:800;font-size:12px}
+  .saved .tiles a.hot{border-color:#f3b2b2;background:#fff6f5}.saved .tiles a.hot em{background:#e24c4c;color:#fff}
+  .exp,.trips{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:5px}
+  .exp a,.trips a{display:grid;grid-template-columns:20px auto minmax(0,1fr) auto;gap:7px;align-items:center;background:#fff;border:1px solid #e4e9f2;border-left:3px solid #f0a33a;border-radius:9px;padding:6px 10px;text-decoration:none;color:#29344c;font-size:12px}
+  .exp i,.trips i{font-style:normal;color:#6b7690;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.exp b,.trips b{white-space:nowrap}
+  .exp time,.trips time{font-size:11px;font-weight:800;color:#8a5000;white-space:nowrap}
+  .exp li.urgent a{border-left-color:#e24c4c;background:#fff6f5}.exp li.urgent time{color:#c03636}.more-exp a{display:block;border-left-color:#d9dfeb;color:#3157de;font-weight:700}
+  .trips a{border-left-color:#3157de}.trips time{color:#3157de}.trips li.today a{border-left-color:#e24c4c;background:#fff6f5}
 
   /* Full-width combined work queue; detail components are the same ones used by the dedicated pages. */
   .work header a{font-size:12px;font-weight:700;text-decoration:none}.work-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}.work-cols>section{min-width:0;border:1px solid #eef1f6;border-radius:11px;overflow:hidden}.work h3{display:flex;align-items:center;gap:7px;margin:0;padding:8px 10px;background:#f8f9fc;font-size:13px}.work h3 b{margin-left:auto;background:#eef1ff;color:#3157de;border-radius:999px;padding:1px 7px;font-size:11px}.work-list{max-height:360px;overflow:auto}.work-list>button{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;border:0;border-bottom:1px solid #f0f2f7;border-radius:0;padding:8px 10px;text-align:left}.work-list>button:hover{background:#f7f9ff}.work-list button>span:nth-child(2){display:grid;min-width:0}.work-list strong,.work-list small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.work-list strong{font-size:12px;color:#1f2a44}.work-list small{font-size:11px;color:#8a95a8;font-weight:500}.work-list i{font-style:normal;color:#a1aabd}.dot,.mail-dot{width:8px;height:8px;border-radius:50%;background:#e8566c}.mail-dot{background:#3157de}.work-list p{padding:12px;margin:0}.work-detail{min-height:420px}.work-detail :global(.detail){position:relative;top:auto;max-height:none}.work-detail :global(.viewer.embedded){position:relative;top:auto;height:min(720px,calc(100vh - 150px))}

@@ -17,6 +17,7 @@ import { db as financeDb, loadAll, portfolioSeries, recentAlerts } from '$lib/se
 import { currentSignals } from '$lib/server/finance/refresh';
 import { billScore, type Attention } from '$lib/attention';
 import { digestAttention } from '$lib/server/ai/weekly-digest-service';
+import { travelEntries, travelWithin } from '$lib/server/travel';
 
 // A slow provider (BlueBubbles over the tunnel, Postgres) resolves to null instead of hanging the streamed card.
 const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> => Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), ms))]);
@@ -110,8 +111,21 @@ export const load: PageServerLoad = async ({ locals }) => {
         .concat(alerts.map((a) => ({ id: `finalert:${a.key}`, source: 'finance' as const, title: a.title, why: a.kind === 'connection' ? 'Connection needs attention · Finance → Settings' : `Finance alert · ${new Date(a.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: tz })}`, href: '/finance', score: a.kind === 'connection' ? 74 : 68, at: a.at })))
     };
   })(), 9000) : null;
+  // ── Saved coupons / gift cards (same lists the app's Dashboard shows) and the ones about to expire (next 30 days).
+  const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const savedRow = (r: (typeof rows)[number]) => ({ key: r.key, subject: r.subject, sender: r.sender, expiresOn: r.savedExpiry || '', kind: r.savedKind });
+  const coupons = rows.filter((r) => r.savedKind === 'coupon'), giftCards = rows.filter((r) => r.savedKind === 'gift-card');
+  const soon = addDays(today, 30);
+  const saved = {
+    coupons: coupons.length, giftCards: giftCards.length,
+    expiring: [...coupons, ...giftCards].filter((r) => r.savedExpiry && r.savedExpiry >= today && r.savedExpiry <= soon)
+      .sort((a, b) => a.savedExpiry.localeCompare(b.savedExpiry)).map(savedRow)
+  };
+  // ── Travel today through the next 7 days (Travel-category emails, parsed); streamed so body fetches never block the page.
+  const travel = can(user, 'emails') || user?.ownAccounts ? withTimeout(travelEntries(state, rows, { fetch: true }).then((list) => travelWithin(list, today, 7)
+    .map((e) => ({ key: e.key, kind: e.kind, subject: e.subject, sender: e.sender, startDate: e.startDate, startTime: e.startTime, startLabel: e.startLabel, endDate: e.endDate, endTime: e.endTime, endLabel: e.endLabel, location: e.location, route: e.route, confirmation: e.confirmation }))), 9000) : null;
   return {
-    attention, messages, finance,
+    attention, messages, finance, saved, travel,
     greetingName: user?.name || '',
     asana,
     workEmails: rows.filter((r) => r.unread).slice(0, 40),
