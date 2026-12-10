@@ -8,7 +8,7 @@
   import { dueShort, type Task } from '$lib/asana-model';
   import { startAutoSync } from '$lib/sync';
   import { freeWindows, greeting, rankAttention, SOURCE_META, type Attention, type AttentionSource } from '$lib/attention';
-  import { dayLabel, TRAVEL_KINDS } from '$lib/travel';
+  import { dayLabel, senderBrand, TRAVEL_KINDS } from '$lib/travel';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -149,7 +149,7 @@
       <li class:urgent={d <= 7}><a href={savedHref(x)}><span>{x.kind === 'gift-card' ? '🎁' : '🎟'}</span><b>{senderName(x.sender)}</b><i>{x.subject}</i><time>{d === 0 ? 'Expires today' : d === 1 ? 'Expires tomorrow' : `Expires ${new Date(`${x.expiresOn}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })} · ${d}d`}</time></a></li>
     {/each}{#if data.saved.expiring.length > 8}<li class="more-exp"><a href="/emails?view=all&saved=coupon">+{data.saved.expiring.length - 8} more</a></li>{/if}</ul>{/if}
     {#if trips?.length}<ul class="trips">{#each trips as t (t.key)}{@const k = TRAVEL_KINDS[t.kind]}
-      <li class:today={t.startDate <= data.calendar.today}><a href="/travel"><span title={k.label}>{k.icon}</span><b>{t.startLabel || k.label} {tripWhen(t.startDate, t.startTime)}</b><i>{[t.route, t.location].filter(Boolean).join(' · ') || t.subject}</i><time>{t.endDate ? `${t.endLabel || 'Ends'} ${tripWhen(t.endDate, t.endTime)}` : senderName(t.sender)}</time></a></li>
+      <li class:today={t.startDate <= data.calendar.today}><a href="/travel"><span title={k.label}>{k.icon}</span><b>{t.startLabel || k.label} {tripWhen(t.startDate, t.startTime)}</b><i>{[t.route, t.location].filter(Boolean).join(' · ') || t.subject}</i><time>{t.endDate ? `${t.endLabel || 'Ends'} ${tripWhen(t.endDate, t.endTime)}` : senderBrand(t.sender)}</time></a></li>
     {/each}</ul>{/if}
   </section>{/if}
 

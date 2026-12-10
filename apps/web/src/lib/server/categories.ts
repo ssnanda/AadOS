@@ -55,6 +55,8 @@ export function classify(item: ClassifiableItem, ctx: ClassifyContext = {}): str
   if (has(from + ' ' + head, /\b(newsletter|weekly digest|daily digest|unsubscribe|view (this )?(email )?in (your )?browser|issue #\d+)\b/i)) out.add('Newsletters');
   if (has(head, /(\d+\s?% off|\bsale\b|\bdeals?\b|coupon|promo code|free shipping|limited time|last chance|exclusive offer|save \$?\d+|clearance)/i)) out.add('Promotions');
   if (has(head, /\b(security alert|new sign-?in|password|verification code|verify your|one-?time (code|passcode)|login attempt|your account|two-?factor|confirm your email)\b/i) || (BULK_SENDER.test(from) && out.size === 0)) out.add('Notifications');
+  // Newsletters and promotions that merely mention a trip are not travel arrangements (a vendor booking still is).
+  if (!travelVendor && (out.has('Newsletters') || out.has('Promotions'))) out.delete('Travel');
   if ((ctx.familyNames || []).some((name) => name && from.toLowerCase().includes(name.toLowerCase()))) { out.add('Family'); out.add('Personal'); }
 
   // Person-to-person mail: not a bulk sender and not already a bulk/commerce category.

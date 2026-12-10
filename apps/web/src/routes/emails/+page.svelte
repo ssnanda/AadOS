@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { travelCategories } from '$lib/travel';
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import { enhance } from '$app/forms';
   import { goto, invalidateAll } from '$app/navigation';
@@ -389,7 +390,7 @@
         <form method="POST" action="?/mark" use:enhance class="ops"><input type="hidden" name="key" value={r.key}>
           {#if data.query.view === 'cc' || data.query.view === 'disputes' || data.query.view === 'unsure'}{#if r.disputed}<button name="op" value="clear-dispute">Clear dispute</button>{:else}<button name="op" value="dispute" class="dispute">⚠ Dispute</button>{#if r.unsure}<button name="op" value="clear-unsure">Clear Not sure</button>{:else}<button name="op" value="unsure" class="unsure" title="Park it in Not sure and decide later">? Not sure</button>{/if}{/if}<button type="button" class="recognized" onclick={() => act('delete', [r.key])}>✓ Recognized · Delete</button>{/if}
           {#if canPost(r)}{#if r.posted}<button name="op" value="clear-posted">↺ Mark not {postedLabel.toLowerCase()}</button>{:else}<button name="op" value="posted" class="post">Mark {postedLabel.toLowerCase()}</button>{/if}{/if}
-          {#if data.query.view !== 'rentec'}<button type="button" onclick={() => (asanaRow = { key: r.key, subject: r.subject })} title="Create an Asana task from this email">→ Asana</button>{/if}
+          {#if data.query.view !== 'rentec'}<button type="button" onclick={() => (asanaRow = { key: r.key, subject: r.subject })} title="Create an Asana task from this email">→ Asana</button>{@const inTravel = r.categories.includes('Travel')}<button type="button" class="travel" class:on={inTravel} onclick={() => act('categories', [r.key], travelCategories(r.categories, !inTravel))} title={inTravel ? 'Remove from Travel' : 'Mark as Travel (shows on the Travel tab and Dashboard)'}>✈ {inTravel ? 'Remove from Travel' : 'Travel'}</button>{/if}
           {#if r.followUp}<button name="op" value="clear-follow-up" title="Older AadOS follow-up">Remove follow-up</button>{/if}
           {#if !payTab && data.query.view !== 'leads' && data.query.view !== 'scans'}{#if r.savedKind}<button name="op" value="clear-saved-value">Remove saved item</button>{:else}<button type="button" class:on={saveFor === r.key} onclick={() => (saveFor = saveFor === r.key ? null : r.key)} title="Save as a gift card or coupon">Gift card / Coupon</button>{/if}{/if}
         </form>
@@ -464,4 +465,5 @@
   .pager{display:flex;gap:16px;align-items:center;justify-content:center;margin:16px 0;font-size:12px;color:#8a95a8}.pager a{color:#3157de;font-weight:700;text-decoration:none}
   .empty{background:#fff;border:1px solid #e4e9f2;border-radius:14px;padding:35px;text-align:center;color:#8c96a8}.empty a{color:#3157de}
   @media(max-width:700px){.colhead{padding-left:10px;flex-wrap:wrap}.colhead input:nth-of-type(n){width:auto;flex:1 1 40%}header{margin-bottom:8px}.bulk{align-items:flex-start;flex-wrap:wrap;padding-left:10px}.bulk-actions{margin-left:0;width:100%}.row{grid-template-columns:auto 1fr}.from,.subj{font-size:16px}.subj{grid-column:1/-1;grid-row:2}.subj em{font-size:14px}.ops{margin:6px 0 0;flex-wrap:wrap}}
+  .ops .travel.on{background:#e8f1ff;border-color:#9dbcf5;color:#2456b8}
 </style>

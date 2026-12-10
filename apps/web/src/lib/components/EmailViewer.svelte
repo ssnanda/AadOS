@@ -5,6 +5,7 @@
   import RelatedPanel from './RelatedPanel.svelte';
   import AsanaFromEmail from './asana/AsanaFromEmail.svelte';
   import { mailAction } from '$lib/mail-action';
+  import { travelCategories } from '$lib/travel';
   // Read-only viewer: the body is fetched on demand and rendered in a sandboxed iframe.
   // Primary Delete/Unread actions advance through preview; their always-visible "& close" partners act and close.
   // The same action row repeats in a footer below the body.
@@ -20,9 +21,9 @@
   const isTravel = $derived(travelLocal ?? Boolean(item.categories?.includes('Travel')));
   async function toggleTravel() {
     if (!item.key || travelBusy) return;
-    const on = !isTravel, current = (item.categories || []).filter((c) => c !== 'Travel' && c !== 'Other');
+    const on = !isTravel;
     travelBusy = true; travelLocal = on;
-    const r = await mailAction('categories', [item.key], (on ? [...current, 'Travel'] : current.length ? current : ['Other']).join(','));
+    const r = await mailAction('categories', [item.key], travelCategories(item.categories, on));
     travelBusy = false;
     if (!r.ok) travelLocal = !on; else onchanged?.();
   }
@@ -118,7 +119,7 @@
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: ${allowImages ? 'https: http:' : ''}; style-src 'unsafe-inline'; font-src data:"><meta name="referrer" content="no-referrer"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}</style>${mark(b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`, findTerm)}`;
 </script>
 {#snippet title()}<button type="button" class="close" onclick={close} title="Close (Esc)">{embedded ? '✕' : '← Back'}</button><div class="ttl"><h3>{item.subject || '(no subject)'}</h3><p>{item.sender} · {new Date(item.receivedAt).toLocaleString()}</p></div>{/snippet}
-{#snippet lead()}{#if ondelete}<div class="action-pair delete-pair"><button type="button" class="delete" onclick={ondelete} title="Delete and preview the next email">🗑 Delete</button>{#if ondeleteclose}<button type="button" class="close-action delete" onclick={ondeleteclose} title="Delete and close preview">Delete &amp; close</button>{/if}</div>{/if}{#if unread && onmarkread}<button type="button" onclick={onmarkread} title="Mark read in the mailbox">✉ Mark read</button>{:else if onkeepunread}<div class="action-pair"><button type="button" onclick={onkeepunread} title="Mark unread and preview the next email">✉ Unread</button>{#if onmarkunread}<button type="button" class="close-action" onclick={onmarkunread} title="Mark unread and close preview">Unread &amp; close</button>{/if}</div>{/if}{#if primaryAction && onprimary}<button type="button" class="primary-action" onclick={onprimary}>✓ {primaryAction}</button>{/if}{#if item.key}<button type="button" class="asana" onclick={() => { asanaPrefill = { title: '', due: '' }; asanaOpen = true; }} title="Create an Asana follow-up task from this email (AI drafts it), then mark the email read">→ Asana</button><button type="button" class="travel" class:on={isTravel} disabled={travelBusy} onclick={toggleTravel} title={isTravel ? 'In Travel: click to remove from the Travel category' : 'Add to the Travel category (shows on the Travel tab and Dashboard)'}>✈ {isTravel ? 'In Travel' : 'Travel'}</button>{/if}{/snippet}
+{#snippet lead()}{#if ondelete}<div class="action-pair delete-pair"><button type="button" class="delete" onclick={ondelete} title="Delete and preview the next email">🗑 Delete</button>{#if ondeleteclose}<button type="button" class="close-action delete" onclick={ondeleteclose} title="Delete and close preview">Delete &amp; close</button>{/if}</div>{/if}{#if unread && onmarkread}<button type="button" onclick={onmarkread} title="Mark read in the mailbox">✉ Mark read</button>{:else if onkeepunread}<div class="action-pair"><button type="button" onclick={onkeepunread} title="Mark unread and preview the next email">✉ Unread</button>{#if onmarkunread}<button type="button" class="close-action" onclick={onmarkunread} title="Mark unread and close preview">Unread &amp; close</button>{/if}</div>{/if}{#if primaryAction && onprimary}<button type="button" class="primary-action" onclick={onprimary}>✓ {primaryAction}</button>{/if}{#if item.key}<button type="button" class="asana" onclick={() => { asanaPrefill = { title: '', due: '' }; asanaOpen = true; }} title="Create an Asana follow-up task from this email (AI drafts it), then mark the email read">→ Asana</button><button type="button" class="travel" class:on={isTravel} disabled={travelBusy} onclick={toggleTravel} title={isTravel ? 'In Travel: click to remove from the Travel category' : 'Add to the Travel category (shows on the Travel tab and Dashboard)'}>✈ {isTravel ? 'Remove from Travel' : 'Travel'}</button>{/if}{/snippet}
 {#snippet trail()}<nav aria-label="Email navigation"><button type="button" onclick={onprevious} disabled={!canPrevious} title="Previous email (↑ or ←)">↑</button><button type="button" onclick={onnext} disabled={!canNext} title="Next email (↓ or →)">↓</button></nav>{/snippet}
 <svelte:window onkeydown={keyboard} />
 <aside class="viewer" class:embedded aria-label="Email">
