@@ -455,6 +455,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 () => widget.inbox.setImportant([row.key], !row.important),
               ),
             ),
+            // ✈ Travel: shows the email on the Travel tab and the Dashboards (same as the web reader's button).
+            IconButton(
+              icon: Icon(
+                row.categories.contains('Travel') ? Icons.flight : Icons.flight_outlined,
+                color: row.categories.contains('Travel') ? AppColors.accent : null,
+              ),
+              tooltip: row.categories.contains('Travel') ? 'Remove from Travel' : 'Add to Travel',
+              onPressed: () async {
+                final on = !row.categories.contains('Travel');
+                final pending = widget.inbox.setTravel(row, on); // updates the row before it calls the server
+                setState(() {}); // so the icon flips at once
+                final msg = await pending;
+                if (!mounted) return;
+                setState(() {});
+                toast(context, msg.isNotEmpty ? msg : on ? 'Added to Travel' : 'Removed from Travel');
+              },
+            ),
             PopupMenuButton<String>(
               onSelected: _menu,
               itemBuilder: (_) => [

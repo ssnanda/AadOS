@@ -157,6 +157,24 @@ class InboxController extends ChangeNotifier {
 
   Future<String> setPosted(List<String> keys, bool on) => _optimistic(on ? 'posted' : 'clear-posted', keys, (r) => r.posted = on, (r, was) => r.posted = was, (r) => r.posted);
 
+  /// Adds or removes the Travel category (the web Travel tab and both Dashboards parse those emails). Stored categories
+  /// replace the automatic ones, so the current list is kept and only Travel changes; `row` may come from a related list.
+  Future<String> setTravel(EmailRow row, bool on) async {
+    final was = row.categories, current = [for (final c in was) if (c != 'Travel' && c != 'Other') c];
+    final next = on ? [...current, 'Travel'] : (current.isEmpty ? ['Other'] : current);
+    for (final r in [row, ...rows.where((r) => r.key == row.key && !identical(r, row))]) r.categories = next;
+    notifyListeners();
+    try {
+      final warning = await mail.mark('categories', [row.key], value: next.join(','));
+      await load(quiet: true);
+      return warning;
+    } on ApiException catch (e) {
+      for (final r in [row, ...rows.where((r) => r.key == row.key && !identical(r, row))]) r.categories = was;
+      notifyListeners();
+      return e.message;
+    }
+  }
+
   Future<String> saveValue(String key, {required String kind, String expiry = ''}) async {
     final row = rows.where((r) => r.key == key).firstOrNull;
     final oldKind = row?.savedKind ?? '', oldExpiry = row?.savedExpiry ?? '';

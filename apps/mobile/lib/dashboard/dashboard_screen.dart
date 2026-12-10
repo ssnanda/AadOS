@@ -17,7 +17,7 @@ import '../email/models.dart';
 import '../email/widgets.dart';
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
-/// Home: Views (with unread, plus saved coupons / gift cards), Today (the rest of today's events and the Asana tasks due),
+/// Home: Saved (coupons, gift cards, what expires soon, travel in the next 7 days), Views (with unread), Today (the rest of today's events and the Asana tasks due),
 /// mail metrics, then sections the bottom bar does not already show (Messages, AJMCP activity) and Benefits (collapsed).
 /// Mail tiles open Mail; section tiles open their tab or page. Asana and the SM tabs carry their counts on the bottom bar.
 /// Uses the inbox API with no account picked, so its counts cover every mailbox (the "recent" list keeps the call small).
@@ -48,6 +48,7 @@ class DashboardScreenState extends State<DashboardScreen> {
   bool _loading = false;
   int? _messages, _ajmcp, _ajmcpProblems; // null = not loaded / not available
   List<CalEvent>? _events; // what is left of today; null = not loaded
+  List<_Trip>? _trips; // travel today … next 7 days; null = not loaded / not available
   bool _benefitsOpen = false;
   static const _benefitsKey = 'dashboard.benefitsOpen';
 
@@ -97,6 +98,12 @@ class DashboardScreenState extends State<DashboardScreen> {
         if (mounted) setState(() => _events = today.where((e) => seen.add('${e.title}|${e.startRaw}')).toList());
       }).catchError((_) {});
     }
+    if (user?.can('emails') ?? true) {
+      // Travel-category emails parsed on the server (same as the web Dashboard and Travel page).
+      s.api.get('/api/mobile/emails/travel', timeout: const Duration(seconds: 60)).then((r) {
+        if (mounted) setState(() => _trips = [for (final x in maps(mapOf(r)['trips'])) _Trip.fromJson(x)]);
+      }).catch((_) {});
+    }
     if (user?.can('messages') ?? true) {
       s.api.get('/messages/data', timeout: const Duration(seconds: 60)).then((r) {
         if (mounted) setState(() => _messages = ((mapOf(r)['unread'] as List?) ?? const []).length);
@@ -132,13 +139,12 @@ class DashboardScreenState extends State<DashboardScreen> {
       // Credit-card alerts marked Dispute (on the web); hidden at zero like the other metrics.
       (Icons.report_problem_outlined, 'Dispute', _count('disputes'), const InboxQuery(view: 'disputes'), AppColors.danger),
     ];
-    // Saved coupons / gift cards: a chip each in Views, with how many expire within a week.
-    final soon = ymd(DateTime.now().add(const Duration(days: 7))), today = ymd(DateTime.now());
-    int expiring(List<SavedEmailValue> l) => l.where((x) => x.expiresOn.isNotEmpty && x.expiresOn.compareTo(today) >= 0 && x.expiresOn.compareTo(soon) <= 0).length;
-    final saved = <(IconData, String, List<SavedEmailValue>, InboxQuery)>[
-      (Icons.local_offer_outlined, 'Coupons', d?.savedCoupons ?? const [], const InboxQuery(view: 'all', saved: 'coupon')),
-      (Icons.card_giftcard_outlined, 'Gift cards', d?.savedGiftCards ?? const [], const InboxQuery(view: 'all', saved: 'gift-card')),
-    ];
+    // Saved coupons / gift cards (counts) and those expiring in the next 30 days, soonest first.
+    final today = ymd(DateTime.now()), soon = ymd(DateTime.now().add(const Duration(days: 30)));
+    final coupons = d?.savedCoupons ?? const <SavedEmailValue>[], gifts = d?.savedGiftCards ?? const <SavedEmailValue>[];
+    bool exp(SavedEmailValue x) => x.expiresOn.isNotEmpty && x.expiresOn.compareTo(today) >= 0 && x.expiresOn.compareTo(soon) <= 0;
+    final expiring = [for (final x in coupons) if (exp(x)) ('coupon', x), for (final x in gifts) if (exp(x)) ('gift-card', x)]
+      ..sort((a, b) => a.$2.expiresOn.compareTo(b.$2.expiresOn));
     return Scaffold(
       appBar: AppBar(
         leading: const MenuButton(),
@@ -161,8 +167,17 @@ class DashboardScreenState extends State<DashboardScreen> {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             if (_loading && d == null) const LinearProgressIndicator(minHeight: 2),
-            // Views are part of the Dashboard, at the top: one expandable list with unread counts, then saved coupons / gift cards.
-            if ((d?.views ?? const []).isNotEmpty || saved.any((x) => x.$3.isNotEmpty))
+            if (d != null && (coupons.isNotEmpty || gifts.isNotEmpty || (_trips?.isNotEmpty ?? false)))
+              _SavedCard(
+                coupons: coupons.length,
+                giftCards: gifts.length,
+                expiring: expiring,
+                trips: _trips,
+                onSaved: (kind, [q = '']) => widget.onOpen(InboxQuery(view: 'all', saved: kind, q: q)),
+                onTravel: () => _push(() => WebSectionScreen(session: SessionScope.read(context), title: 'Travel', path: '/travel')),
+              ),
+            // Views: one expandable list with unread counts.
+            if ((d?.views ?? const []).isNotEmpty)
               ExpansionTile(
                 leading: const Icon(Icons.dashboard_customize_outlined),
                 title: const Text('Views', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -182,16 +197,6 @@ class DashboardScreenState extends State<DashboardScreen> {
                           ])),
                           onPressed: () => widget.onOpen(InboxQuery(view: 'all', pipeline: v.id)),
                         ),
-                      for (final (icon, label, list, q) in saved)
-                        if (list.isNotEmpty)
-                          ActionChip(
-                            avatar: Icon(icon, size: 18, color: AppColors.star),
-                            label: Text.rich(TextSpan(children: [
-                              TextSpan(text: '$label  ${list.length}'),
-                              if (expiring(list) > 0) TextSpan(text: ' · ${expiring(list)} expiring', style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger)),
-                            ])),
-                            onPressed: () => widget.onOpen(q),
-                          ),
                     ]),
                   ),
                 ],
@@ -512,4 +517,116 @@ class _Notice extends StatelessWidget {
         decoration: BoxDecoration(color: AppColors.danger.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
         child: Text(text, style: const TextStyle(color: AppColors.danger, fontSize: 12.5)),
       );
+}
+
+/// One trip from /api/mobile/emails/travel (dates YYYY-MM-DD, times as written in the email).
+class _Trip {
+  _Trip.fromJson(Map<String, dynamic> j)
+      : key = str(j['key']), kind = str(j['kind']), subject = str(j['subject']), sender = str(j['sender']),
+        startDate = str(j['startDate']), startTime = str(j['startTime']), startLabel = str(j['startLabel']),
+        endDate = str(j['endDate']), endTime = str(j['endTime']), endLabel = str(j['endLabel']),
+        location = str(j['location']), route = str(j['route']), confirmation = str(j['confirmation']);
+  final String key, kind, subject, sender, startDate, startTime, startLabel, endDate, endTime, endLabel, location, route, confirmation;
+
+  IconData get icon => switch (kind) { 'flight' => Icons.flight, 'car' => Icons.directions_car_outlined, 'hotel' => Icons.hotel_outlined, 'train' => Icons.train_outlined, _ => Icons.luggage_outlined };
+  String get kindLabel => switch (kind) { 'flight' => 'Flight', 'car' => 'Car rental', 'hotel' => 'Stay', 'train' => 'Train', _ => 'Trip' };
+}
+
+/// Days from today to a YYYY-MM-DD day (negative = past).
+int _daysTo(String day) {
+  final d = DateTime.tryParse(day), n = DateTime.now();
+  return d == null ? 0 : DateTime(d.year, d.month, d.day).difference(DateTime(n.year, n.month, n.day)).inDays;
+}
+
+/// 'Today', 'Tomorrow', or 'Fri, Dec 19' (with 'in N days' inside a week).
+String _dayLabel(String day) {
+  final d = DateTime.tryParse(day);
+  if (d == null) return '';
+  final n = _daysTo(day), pretty = DateFormat('EEE, MMM d').format(d);
+  return n == 0 ? 'Today' : n == 1 ? 'Tomorrow' : n > 1 && n < 7 ? '$pretty · in $n days' : pretty;
+}
+
+String _senderName(String s) {
+  final n = s.replaceAll(RegExp(r'<.*>'), '').replaceAll('"', '').trim();
+  return n.isEmpty ? s : n;
+}
+
+/// Saved coupons / gift cards with counts, what expires in the next 30 days (red inside a week), and travel today …
+/// the next 7 days (the web Dashboard shows the same strip).
+class _SavedCard extends StatelessWidget {
+  const _SavedCard({required this.coupons, required this.giftCards, required this.expiring, required this.trips, required this.onSaved, required this.onTravel});
+  final int coupons, giftCards;
+  final List<(String, SavedEmailValue)> expiring;
+  final List<_Trip>? trips;
+  final void Function(String kind, [String q]) onSaved;
+  final VoidCallback onTravel;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context), cs = t.colorScheme, shown = expiring.take(6).toList(), list = trips ?? const <_Trip>[];
+    Widget chip(IconData icon, String label, String count, Color color, VoidCallback onTap) => ActionChip(
+          avatar: Icon(icon, size: 18, color: color),
+          label: Text.rich(TextSpan(children: [TextSpan(text: label), TextSpan(text: '  $count', style: TextStyle(fontWeight: FontWeight.w800, color: color))])),
+          onPressed: onTap,
+        );
+    Widget row({required IconData icon, required Color color, required String title, required String sub, required String trail, required VoidCallback onTap}) => InkWell(
+          onTap: onTap,
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(color: color.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(8), border: Border(left: BorderSide(color: color, width: 3))),
+            child: Row(children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Text(trail, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: color)),
+            ]),
+          ),
+        );
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: t.dividerColor.withValues(alpha: 0.4))),
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Wrap(spacing: 8, runSpacing: 6, children: [
+            chip(Icons.local_offer_outlined, 'Coupons', '$coupons', AppColors.star, () => onSaved('coupon')),
+            chip(Icons.card_giftcard_outlined, 'Gift cards', '$giftCards', AppColors.star, () => onSaved('gift-card')),
+            if (expiring.isNotEmpty) chip(Icons.hourglass_bottom, 'Expiring soon', '${expiring.length}', AppColors.danger, () => onSaved(expiring.first.$1)),
+            chip(Icons.flight_outlined, 'Travel · 7 days', trips == null ? '…' : '${list.length}', AppColors.accent, onTravel),
+          ]),
+        ),
+        for (final (kind, x) in shown)
+          () {
+            final n = _daysTo(x.expiresOn);
+            return row(
+              icon: kind == 'gift-card' ? Icons.card_giftcard_outlined : Icons.local_offer_outlined,
+              color: n <= 7 ? AppColors.danger : AppColors.action,
+              title: _senderName(x.sender),
+              sub: x.subject,
+              trail: n == 0 ? 'Expires today' : n == 1 ? 'Expires tomorrow' : '${DateFormat('MMM d').format(DateTime.parse(x.expiresOn))} · ${n}d',
+              onTap: () => onSaved(kind, x.subject),
+            );
+          }(),
+        if (expiring.length > shown.length)
+          Padding(padding: const EdgeInsets.fromLTRB(14, 0, 12, 4), child: Text('+${expiring.length - shown.length} more expiring', style: const TextStyle(fontSize: 12, color: AppColors.accent, fontWeight: FontWeight.w700))),
+        for (final trip in list)
+          row(
+            icon: trip.icon,
+            color: _daysTo(trip.startDate) <= 0 ? AppColors.danger : AppColors.accent,
+            title: '${trip.startLabel.isEmpty ? trip.kindLabel : trip.startLabel} ${_dayLabel(trip.startDate)}${trip.startTime.isEmpty ? '' : ' ${trip.startTime}'}',
+            sub: [trip.route, trip.location].where((x) => x.isNotEmpty).join(' · ').isEmpty ? trip.subject : [trip.route, trip.location].where((x) => x.isNotEmpty).join(' · '),
+            trail: trip.endDate.isEmpty ? (trip.confirmation.isEmpty ? '' : '#${trip.confirmation}') : '${trip.endLabel.isEmpty ? 'Ends' : trip.endLabel} ${_dayLabel(trip.endDate)}',
+            onTap: onTravel,
+          ),
+      ]),
+    );
+  }
 }

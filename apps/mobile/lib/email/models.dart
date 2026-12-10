@@ -66,7 +66,9 @@ class EmailRow {
 
   final String key, id, pipelineId, messageId, subject, sender, summary, accountId, accountEmail, provider, due, threadId;
   final DateTime? receivedAt;
-  final List<String> categories, pipelines;
+  /// Mutable so the reader's ✈ Travel toggle shows at once (the server list replaces it on the next load).
+  List<String> categories;
+  final List<String> pipelines;
 
   /// Addresses the email was sent to (aliases included), lower-case.
   final List<String> to;

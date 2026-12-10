@@ -73,7 +73,7 @@ export async function emailList(params: URLSearchParams, user: SessionUser | nul
   if (shopView && !query.kind && !query.saved && !query.q) Object.assign(result, { rows: [], total: 0, page: 1, pages: 1 });
   const saved = {
     coupons: rows.filter((r) => r.savedKind === 'coupon').sort((a, b) => (a.savedExpiry || '9999').localeCompare(b.savedExpiry || '9999')).map((r) => ({ key: r.key, subject: r.subject, sender: r.sender, expiresOn: r.savedExpiry })),
-    giftCards: rows.filter((r) => r.savedKind === 'gift-card').sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).map((r) => ({ key: r.key, subject: r.subject, sender: r.sender }))
+    giftCards: rows.filter((r) => r.savedKind === 'gift-card').sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).map((r) => ({ key: r.key, subject: r.subject, sender: r.sender, expiresOn: r.savedExpiry }))
   };
   // Cached AI insights for the visible rows only (never computed here).
   const insights: Record<string, { summary: string; category: string; confidence: number; needsReply: boolean; paymentDue: string | null }> = {};
