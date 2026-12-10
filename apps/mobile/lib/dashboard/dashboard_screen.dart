@@ -102,7 +102,7 @@ class DashboardScreenState extends State<DashboardScreen> {
       // Travel-category emails parsed on the server (same as the web Dashboard and Travel page).
       s.api.get('/api/mobile/emails/travel', timeout: const Duration(seconds: 60)).then((r) {
         if (mounted) setState(() => _trips = [for (final x in maps(mapOf(r)['trips'])) _Trip.fromJson(x)]);
-      }).catch((_) {});
+      }).catchError((_) {});
     }
     if (user?.can('messages') ?? true) {
       s.api.get('/messages/data', timeout: const Duration(seconds: 60)).then((r) {
