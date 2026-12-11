@@ -45,8 +45,21 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'unpaid': (label: 'UNPAID', hex: '#d83a3a'),
   'paid': (label: 'PAID', hex: '#2a9d5c'),
   'autopay': (label: 'AUTOPAY', hex: '#2f7cf6'),
-  'not an invoice': (label: 'NOT AN INVOICE', hex: '#6b7280'),
+  'contract': (label: 'CONTRACT', hex: '#6a4fe0'),
+  'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
 };
+
+/// A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores (tagKey on the web).
+String _tagKey(String name) {
+  final k = name.trim().toLowerCase(), spaced = k.replaceAll(RegExp(r'[\s_-]+'), ' ');
+  return _invoiceStatuses.containsKey(spaced) ? spaced : k;
+}
+
+/// Every invoice status in menu order: the mailbox's own tag, or one that is created when first used.
+List<SharedTag> _allStatuses(List<SharedTag> tags) => [
+      for (final e in _invoiceStatuses.entries)
+        tags.where((t) => t.key == e.key).firstOrNull ?? SharedTag({'name': e.value.label, 'color': e.value.hex}),
+    ];
 
 /// Property (invoice@) / community (z-invoice@) guessed from an email's text. The vocabulary is the mailbox's own
 /// non-status Zoho tags, so a new property or community tag in Zoho is picked up with no app change. A tag name matches
@@ -225,7 +238,7 @@ class SharedTag {
         color = _hex(str(j['color']));
   final String id, name, hex;
   final Color color;
-  String get key => name.trim().toLowerCase();
+  String get key => _tagKey(name);
   static Color _hex(String h) {
     final v = int.tryParse(h.replaceFirst('#', ''), radix: 16);
     return v == null || h.length != 7 ? Colors.blueGrey : Color(0xFF000000 | v);
@@ -527,7 +540,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Adds the tag [name] to all of [list] (or removes it when all have it). Invoice statuses are mutually exclusive
   /// and cannot be unticked without choosing a replacement status.
   Future<String?> tagMany(List<SharedMsg> list, String name, {String? hex}) async {
-    final key = name.trim().toLowerCase();
+    final key = _tagKey(name);
     final invoiceStatus = _invoiceStatuses.containsKey(key);
     final add = invoiceStatus || !list.every((m) => _hasTag(m, key));
     final todo = list.where((m) => _hasTag(m, key) != add).toList();
@@ -601,7 +614,8 @@ class SharedListScreenState extends State<SharedListScreen> {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (c) => StatefulBuilder(builder: (c, set) {
-        final all = _tagsFor({for (final m in list) m.boxKey});
+        final made = _tagsFor({for (final m in list) m.boxKey});
+        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))] : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
         final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
@@ -976,7 +990,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// emails; All counts everything stored (server tally).
   Widget _tiles(ColorScheme cs) {
     final tags = _tagsFor(_meta.keys);
-    final statuses = tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
+    final statuses = _paymentBox ? _allStatuses(tags) : tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
     final secondary = tags.where((t) => !_invoiceStatuses.containsKey(t.key)).toList();
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;

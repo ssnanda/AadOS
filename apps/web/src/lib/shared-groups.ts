@@ -46,7 +46,20 @@ export const groupOf = (boxName: string) => groupIn(DEFAULT_LAYOUT, boxName);
 
 /** Invoice mailboxes: every email gets exactly one invoice-status tag. */
 export const PAYMENT_BOXES = ['invoice', 'z-invoice'];
-export const PAYMENT_TAGS = ['unpaid', 'paid', 'autopay', 'not an invoice'];
+/** In menu order; `name` is what a missing one is created as. Same list as _invoiceStatuses in the Flutter app. */
+export const PAYMENT_STATUSES = [
+  { key: 'unpaid', name: 'UNPAID', color: '#d83a3a' },
+  { key: 'paid', name: 'PAID', color: '#2a9d5c' },
+  { key: 'autopay', name: 'AUTOPAY', color: '#2f7cf6' },
+  { key: 'contract', name: 'CONTRACT', color: '#6a4fe0' },
+  { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
+];
+export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);
+/** A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores. */
+export function tagKey(name: string) {
+  const k = name.trim().toLowerCase(), spaced = k.replace(/[\s_-]+/g, ' ');
+  return PAYMENT_TAGS.includes(spaced) ? spaced : k;
+}
 export const isPaymentBox = (boxName: string) => PAYMENT_BOXES.includes(key(boxName));
 
 /**
@@ -78,7 +91,7 @@ function phrasesOf(name: string) {
   return out;
 }
 export function guessPlaces<T extends { id: string; name: string }>(msg: { subject: string; summary: string; from: string; tags: string[] }, boxTags: T[]): T[] {
-  const places = boxTags.filter((t) => !PAYMENT_TAGS.includes(key(t.name)));
+  const places = boxTags.filter((t) => !PAYMENT_TAGS.includes(tagKey(t.name)));
   if (!places.length || msg.tags.some((id) => places.some((t) => t.id === id))) return [];
   const text = ` ${placeWords(`${msg.subject} ${msg.summary} ${msg.from.replace(/<[^>]*>/g, ' ')}`).join(' ')} `;
   const hits = new Map<string, { tag: T; len: number }>();

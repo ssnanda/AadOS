@@ -6,7 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_TAGS, sortBoxes } from '$lib/shared-groups';
+  import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -96,7 +96,7 @@
   type Member = { id: string; name: string; email: string };
   let meta = $state<Record<string, { tags: Tag[]; members: Member[]; people: Record<string, string> }>>({});
   const people = $derived(Object.assign({}, ...Object.values(meta).map((x) => x.people)) as Record<string, string>);
-  const norm = (v: string) => v.trim().toLowerCase();
+  const norm = tagNameKey;
   const tagById = $derived(new Map(Object.values(meta).flatMap((x) => x.tags).map((t) => [t.id, t])));
 
   // Dashboard tiles: tags first, then members with Unassigned last. Unread tabs count the list here (it is complete); All
@@ -135,7 +135,7 @@
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
   const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
   // Shop receipts are not invoices: no PAID/UNPAID status filter there.
-  const visibleStatusTags = $derived(sel && norm(sel.name) === 'shop' ? [] : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  const visibleStatusTags = $derived(sel && norm(sel.name) === 'shop' ? [] : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
   const visibleOtherTags = $derived(tagTiles.filter((t) => !PAYMENT_TAGS.includes(t.key)));
   const secondaryTagLabel = $derived(sel && norm(sel.name) === 'z-invoice' ? 'Communities' : sel && norm(sel.name) === 'invoice' ? 'Properties' : 'Tags');
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
@@ -199,7 +199,7 @@
   // typed search lists plain matches. The highlight starts below them, so a stray Enter does not remove a tag.
   let onTop = $state<string[]>([]);
   const tagList = $derived.by(() => {
-    const all = groupTags([...targetMeta.flatMap((x) => x.tags), ...(menu === 'bulk-tag' ? newTags : [])]).filter((t) => squash(t.name).includes(squash(tagQuery)));
+    const all = groupTags([...(menu === 'bulk-tag' ? unmade : []), ...targetMeta.flatMap((x) => x.tags)]).filter((t) => squash(t.name).includes(squash(tagQuery)));
     return tagQuery.trim() ? all : [...all.filter((t) => onTop.includes(t.key)), ...all.filter((t) => !onTop.includes(t.key))];
   });
   const topCount = $derived(tagQuery.trim() ? 0 : tagList.filter((t) => onTop.includes(t.key)).length);
@@ -244,14 +244,16 @@
   }
   // Bulk tagging: ticks only mark changes (draft: tag → add or remove); nothing reaches Zoho before Save.
   let draft = $state<Record<string, boolean>>({}), newTags = $state<Tag[]>([]);
+  // Tags Save may have to create: typed ones, and in invoice mailboxes every status.
+  const unmade = $derived<Tag[]>([...(target.length && target.every((m) => isPaymentBox(m.box)) ? PAYMENT_STATUSES.map((t) => ({ id: '', name: t.name, color: t.color })) : []), ...newTags]);
   $effect(() => { if (menu !== 'bulk-tag') return; if (pickedMsgs.length) target = pickedMsgs; else menu = ''; }); // follows the ticked emails
   /** What Save will do, per tag. `by`: an invoice status taken off because this other status is added. */
   const changes = $derived.by(() => {
-    const out: { key: string; name: string; color: string; add: boolean; count: number; by?: string }[] = [], all = groupTags([...targetMeta.flatMap((x) => x.tags), ...newTags]);
+    const out: { key: string; name: string; color: string; add: boolean; count: number; by?: string }[] = [], all = groupTags([...unmade, ...targetMeta.flatMap((x) => x.tags)]);
     const push = (key: string, add: boolean, count: number, by?: string) => { const t = all.find((x) => x.key === key); if (t && count) out.push({ ...t, add, count, by }); };
     for (const [key, add] of Object.entries(draft)) push(key, add, add ? target.length - tagged(target, key) : tagged(target, key));
     const status = PAYMENT_TAGS.find((k) => draft[k]);
-    if (status) for (const k of PAYMENT_TAGS) if (draft[k] === undefined) push(k, false, tagged(target.filter((m) => tagIn(m, status) || newTags.some((t) => norm(t.name) === status)), k), status);
+    if (status) for (const k of PAYMENT_TAGS) if (draft[k] === undefined) push(k, false, tagged(target.filter((m) => tagIn(m, status) || unmade.some((t) => norm(t.name) === status)), k), status);
     return out;
   });
   /** Click: add to all, then remove from all (if some have it), then back to no change. */
@@ -273,7 +275,7 @@
   }
   async function saveTags() {
     if (busy || !changes.length) return;
-    const list = [...target], todo = $state.snapshot(changes), create = newTags.filter((t) => draft[norm(t.name)]).map((t) => ({ name: t.name, color: t.color }));
+    const list = [...target], todo = $state.snapshot(changes), create = unmade.filter((t) => draft[norm(t.name)]).map((t) => ({ name: t.name, color: t.color }));
     busy = true;
     try { for (const t of create) await ensureTag(list, t.name, t.color); }
     catch (e) { notice = `Nothing was tagged: ${(e as Error).message}`; busy = false; return; }
@@ -300,11 +302,10 @@
   async function setInvoiceStatus(m: Msg, key: string) {
     if (busy || !isPaymentBox(m.box)) return;
     busy = true;
-    const specs: Record<string, { name: string; color: string }> = { unpaid: { name: 'UNPAID', color: '#d83a3a' }, paid: { name: 'PAID', color: '#2a9d5c' }, autopay: { name: 'AUTOPAY', color: '#2f7cf6' }, 'not an invoice': { name: 'NOT AN INVOICE', color: '#6b7280' } };
     try {
       const x = meta[bk(m)];
       if (!x) throw new Error('Tags could not be loaded.');
-      const spec = specs[key];
+      const spec = PAYMENT_STATUSES.find((t) => t.key === key);
       if (!spec) throw new Error('Unknown invoice status.');
       if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: spec.name, color: spec.color })).tag];
       await applyTag([m], key, true);
@@ -554,7 +555,7 @@
           <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span></div>
           <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
           <div class="grp"><button class:on={findOpen} onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button></div>
-          {#if isPaymentBox(o.box)}<div class="grp status">{#each [['unpaid', 'UNPAID'], ['paid', 'PAID'], ['autopay', 'AUTOPAY'], ['not an invoice', 'NOT AN INVOICE']] as [key, label]}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}
+          {#if isPaymentBox(o.box)}<div class="grp status">{#each PAYMENT_STATUSES as { key, name: label } (key)}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody">{#if body?.note}<p class="note">{body.note}</p>{/if}

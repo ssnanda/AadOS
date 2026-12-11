@@ -7,7 +7,7 @@ import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupIn, isPaymentBox, layoutOf, PAYMENT_TAGS } from '$lib/shared-groups';
+import { groupIn, isPaymentBox, layoutOf, PAYMENT_TAGS, tagKey } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -58,13 +58,13 @@ export const POST = async ({ request, locals }) => {
         // Unread is always complete (its tabs and tiles count it); All mail pages through the history.
         const counts = unreadOnly ? null : await store.tally(db, boxes, members);
         // Invoice mailbox: emails (read and unread) carrying no invoice-status tag, for its "No Status" tab.
-        const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(t.name.trim().toLowerCase())).map((t) => t.id);
+        const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(tagKey(t.name))).map((t) => t.id);
         const payBox = boxes.length === 1 && isPaymentBox(boxes[0].name), unlabeled = payBox && b.unlabeled === true;
         const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
           boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
-          ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => t.name.trim().toLowerCase() === tag).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : undefined, who: s(b.who, 320) || undefined, members })
+          ...(unreadOnly ? {} : { tags: tag ? boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(tag)).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
         return json({
@@ -103,7 +103,7 @@ export const POST = async ({ request, locals }) => {
         const name = s(b.name, 200).trim(), color = /^#[0-9a-f]{6}$/i.test(s(b.color, 7)) ? s(b.color, 7) : '#3157de';
         if (!name) throw new Error('Name the tag.');
         // A tag made in Zoho since the last sync is used as it is, not created twice.
-        const tag = await withAccount(accountId, async (st, a) => (await sharedTags(st, a, address).catch(() => [])).find((t) => t.name.trim().toLowerCase() === name.toLowerCase()) ?? createSharedTag(st, a, address, name, color));
+        const tag = await withAccount(accountId, async (st, a) => (await sharedTags(st, a, address).catch(() => [])).find((t) => tagKey(t.name) === tagKey(name)) ?? createSharedTag(st, a, address, name, color));
         if (hasDatabase()) await sharedDb().then(async (db) => { const x = (await store.boxes(db, [accountId])).find((v) => v.address === address); if (x) await store.saveBox(db, accountId, address, { tags: [...x.tags.filter((t) => t.id !== tag.id), tag] }); }).catch((e) => console.warn('[aados] new tag not stored:', e instanceof Error ? e.message : e));
         return json({ tag });
       }
