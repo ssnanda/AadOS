@@ -22,7 +22,7 @@ IPA_TAG='ios-latest'
 
 usage() {
   cat <<'USAGE'
-Usage: ./release.sh [options]
+Usage: ./release-all.sh [options]
 
 Detects what needs rebuilding, asks up front (Enter accepts), then runs oc-deploy.sh and build-ipa.sh in parallel.
 
@@ -69,7 +69,7 @@ failed() {
 }
 fail() { box "$R" "✗ STOPPED" "$*"; exit 1; }
 say() { printf '\n%s▶ %s%s\n' "$B$C" "$*" "$N"; }
-# Running ./release.sh is the decision to release: prompts only pause between steps, and Enter means yes.
+# Running ./release-all.sh is the decision to release: prompts only pause between steps, and Enter means yes.
 ask() { local reply; printf '%s [Y/n] ' "$1"; read -r reply; [[ ! "$reply" =~ ^[Nn]([Oo])?$ ]]; }
 
 DRY=false FORCE_WEB=false FORCE_MOBILE=false NO_WEB=false NO_MOBILE=false LOCAL_FIRST=false MARK_ONLY=false
@@ -106,7 +106,7 @@ surface_of() {
   case "$1" in
     apps/mobile/*) echo mobile ;;
     apps/web/*|apps/api/*|openshift/*|charts/*) echo web ;;
-    docs/*|*.md|bin/*|VERSION|altstore.json|apps/zillow-helper/*|.github/*|compose.yaml|.env.example|.editorconfig|.gitignore|.DS_Store|*/.DS_Store|build/*|release.sh) echo none ;;
+    docs/*|*.md|bin/*|VERSION|altstore.json|apps/zillow-helper/*|.github/*|compose.yaml|.env.example|.editorconfig|.gitignore|.DS_Store|*/.DS_Store|build/*|release-all.sh) echo none ;;
     *) echo other ;;
   esac
 }
@@ -199,7 +199,7 @@ if [[ "$LOCAL_FIRST" == true ]]; then
     say 'Local test IPA (./bin/build-ipa.sh --local)'
     ./bin/build-ipa.sh --local || failed 'Local test IPA (./bin/build-ipa.sh --local)' 'Result:   nothing published (ios-latest and AltStore unchanged)' "Log:      $ROOT/build/ios/ipa/flutter-build.log"
     echo; echo 'Install build/ios/ipa/aados.ipa on the phone and test it.'
-    ask 'Installed IPA works, publish it?' || { box "$Y" "STOPPED BEFORE PUBLISHING" "Run ./release.sh --mobile when ready."; exit 0; }
+    ask 'Installed IPA works, publish it?' || { box "$Y" "STOPPED BEFORE PUBLISHING" "Run ./release-all.sh --mobile when ready."; exit 0; }
     say 'Publish IPA (./bin/build-ipa.sh)'
     ./bin/build-ipa.sh || failed 'Publish IPA (./bin/build-ipa.sh)' "Log:      $ROOT/build/ios/ipa/flutter-build.log"
   fi

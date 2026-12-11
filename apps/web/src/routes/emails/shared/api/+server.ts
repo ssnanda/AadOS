@@ -81,6 +81,12 @@ export const POST = async ({ request, locals }) => {
       case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); await noteShared(accountId, address, id, { gone: true }); return json({ ok: true });
       // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).
       case 'tags': return json(await withAccount(accountId, async (st, a) => { const [tags, members] = await Promise.all([sharedTags(st, a, address), sharedMembers(st, a, address)]); const people = await sharedDirectory(st, a, address); return { tags, people, members }; }));
+      // Just the mailbox's tags, live (a tag menu was opened); the stored list is updated with them.
+      case 'tagList': {
+        const tags = await withAccount(accountId, (st, a) => sharedTags(st, a, address));
+        if (hasDatabase()) await sharedDb().then((db) => store.saveBox(db, accountId, address, { tags })).catch((e) => console.warn('[aados] tags not stored:', e instanceof Error ? e.message : e));
+        return json({ tags });
+      }
       // Newest messages of the view (up to 1000), for the member/tag filter rows and their counts.
       case 'facets': return json(await withAccount(accountId, (st, a) => sharedFacets(st, a, address, b.fresh === true)));
       case 'meta': {
@@ -96,8 +102,9 @@ export const POST = async ({ request, locals }) => {
       case 'newTag': {
         const name = s(b.name, 200).trim(), color = /^#[0-9a-f]{6}$/i.test(s(b.color, 7)) ? s(b.color, 7) : '#3157de';
         if (!name) throw new Error('Name the tag.');
-        const tag = await withAccount(accountId, (st, a) => createSharedTag(st, a, address, name, color));
-        if (hasDatabase()) await sharedDb().then(async (db) => { const x = (await store.boxes(db, [accountId])).find((v) => v.address === address); if (x) await store.saveBox(db, accountId, address, { tags: [...x.tags, tag] }); }).catch((e) => console.warn('[aados] new tag not stored:', e instanceof Error ? e.message : e));
+        // A tag made in Zoho since the last sync is used as it is, not created twice.
+        const tag = await withAccount(accountId, async (st, a) => (await sharedTags(st, a, address).catch(() => [])).find((t) => t.name.trim().toLowerCase() === name.toLowerCase()) ?? createSharedTag(st, a, address, name, color));
+        if (hasDatabase()) await sharedDb().then(async (db) => { const x = (await store.boxes(db, [accountId])).find((v) => v.address === address); if (x) await store.saveBox(db, accountId, address, { tags: [...x.tags.filter((t) => t.id !== tag.id), tag] }); }).catch((e) => console.warn('[aados] new tag not stored:', e instanceof Error ? e.message : e));
         return json({ tag });
       }
       case 'assign': {

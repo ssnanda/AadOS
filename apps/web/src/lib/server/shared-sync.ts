@@ -1,17 +1,17 @@
 // Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), read-only towards Zoho.
-// Every 5 minutes, and whenever someone has the page open: new emails and read/unread, one or two calls per mailbox.
-// Every 30 minutes: tags and assignees set in Zoho. Once a day: a walk over the full history, which also loads it the
+// Every 5 minutes, and whenever someone has the page open: new emails, read/unread and the list of tags, two or three calls per
+// mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
 import { busyReason } from './pipeline-scheduler';
-import { sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, type SharedBox } from './zoho-shared';
+import { sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox } from '$lib/shared-groups';
 import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES } from './shared-purchase-parser';
 import * as store from './shared-store';
 
 const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000;
-type Run = { current: Promise<void> | null; walking: boolean; doneAt: number; errors: Record<string, string>; timer?: ReturnType<typeof setInterval> };
+type Run = { current: Promise<void> | null; walking: boolean; doneAt: number; errors: Record<string, string>; timer?: ReturnType<typeof setInterval>; timerAt?: number };
 declare global { var __aadosSharedSync: Run | undefined; }
 const run = (): Run => (globalThis.__aadosSharedSync ??= { current: null, walking: false, doneAt: 0, errors: {} });
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -27,6 +27,9 @@ export async function sharedDb() {
 }
 /** Last sync per account: when one finished, and what went wrong. */
 export const sharedSyncState = () => ({ doneAt: run().doneAt, errors: run().errors });
+
+/** When the timer started and how often it fires (Settings shows the next run). */
+export const sharedTimer = () => ({ from: hasDatabase() ? run().timerAt ?? 0 : 0, every: EVERY });
 
 /** Check Zoho for changes now. One run at a time; a run that just finished counts. */
 export function syncShared(): Promise<void> {
@@ -99,6 +102,10 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
       await store.applyLabels(db, account.id, b.address, l.labels, l.who, start);
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
     } catch (e) { console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
+  } else {
+    // The tag list alone is one call, so a tag created in Zoho can be picked here within minutes.
+    try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
+    catch (e) { console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
   }
   // Purchase receipts live in the shared `shop` mailbox; invoice mailboxes may also receive them.
   if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await enrichPurchases(state, account, b.address);
@@ -174,6 +181,6 @@ export function startSharedSync() {
   const r = run();
   if (r.timer) return;
   const tick = () => { if (hasDatabase() && !busyReason()) void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
-  r.timer = setInterval(tick, EVERY); r.timer.unref?.();
+  r.timer = setInterval(tick, EVERY); r.timer.unref?.(); r.timerAt = Date.now();
   setTimeout(tick, 20_000).unref?.();
 }

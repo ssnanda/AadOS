@@ -7,7 +7,7 @@ import { financeTick } from './finance/refresh';
 import { autoAcknowledgeNow } from './asana';
 import { digestTick } from './ai/weekly-digest-service';
 
-declare global { var __aadosPipelineScheduler: ReturnType<typeof setInterval> | undefined; var __aadosSyncRunning: boolean | undefined; }
+declare global { var __aadosPipelineScheduler: ReturnType<typeof setInterval> | undefined; var __aadosSyncRunning: boolean | undefined; var __aadosPipelineTimerAt: number | undefined; }
 
 // Tunables (env): interval in minutes, max 1-minute load per CPU, min free-memory fraction.
 const num = (value: string | undefined, fallback: number) => { const n = Number(value); return Number.isFinite(n) && n > 0 ? n : fallback; };
@@ -54,4 +54,7 @@ export function startPipelineScheduler() {
   if (globalThis.__aadosPipelineScheduler) return;
   globalThis.__aadosPipelineScheduler = setInterval(() => { void pass(); }, INTERVAL_MS);
   globalThis.__aadosPipelineScheduler.unref();
+  globalThis.__aadosPipelineTimerAt = Date.now();
 }
+/** When the calendar timer started and how often it fires (Settings shows the next run). A busy machine skips a run. */
+export const calendarTimer = () => ({ from: globalThis.__aadosPipelineTimerAt ?? 0, every: INTERVAL_MS });

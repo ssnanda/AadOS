@@ -3,15 +3,20 @@ import { resetContactCache } from '$lib/server/contacts';
 import { security } from '$lib/server/auth';
 import { fail, redirect, type Actions } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
-import { ACCOUNT_DISCONNECTED, hasAccount, pipelineFolders, publicState, readState, updateState, type PipelineParser } from '$lib/server/aados-store';
+import { ACCOUNT_DISCONNECTED, hasAccount, pipelineFolders, publicState, readState, updateState, updateStateDetached, type PipelineParser } from '$lib/server/aados-store';
 import { beginOAuth as beginZoho, discoverAccountAndFolders } from '$lib/server/zoho';
 import { beginGmailOAuth, discoverGmailFolders } from '$lib/server/gmail';
 import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials, outlookServerManaged, testOutlookCredentials } from '$lib/server/outlook';
-import { clearCalendarData } from '$lib/server/calendar-sync';
+import { clearCalendarData, syncCalendars } from '$lib/server/calendar-sync';
+import { syncLive } from '$lib/server/pipeline-sync';
+import { calendarTimer } from '$lib/server/pipeline-scheduler';
+import { sharedTimer, syncShared } from '$lib/server/shared-sync';
+import { syncJob } from '$lib/server/sync-job';
+import { runRules } from '$lib/server/mail-rules';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, outlookPersonalSecretHint: personal.clientSecret.slice(0, 3), outlookPersonalSecretId: state.outlook.personalSecretId || '', outlookSecretId: state.outlook.secretId || '', outlookSecretHint: outlookServerManaged() ? '' : outlook.clientSecret.slice(0, 3), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout) }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, outlookPersonalSecretHint: personal.clientSecret.slice(0, 3), outlookPersonalSecretId: state.outlook.personalSecretId || '', outlookSecretId: state.outlook.secretId || '', outlookSecretHint: outlookServerManaged() ? '' : outlook.clientSecret.slice(0, 3), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout), timers: { calendar: calendarTimer(), shared: sharedTimer() } }; };
 export const actions: Actions = {
   // Shared mailboxes: which belong to SM NAC / SM Wozig, their order, read below (SharedLayoutEditor autosaves here).
   sharedLayout: async ({ request }) => {
@@ -145,7 +150,24 @@ export const actions: Actions = {
     try { await updateState(async (s)=>{ const account=s.accounts.find((item)=>item.id===id); if(!account)throw new Error('Account not found.'); if(account.provider==='zoho')await discoverAccountAndFolders(s,account); else if(account.provider==='gmail') await discoverGmailFolders(s,account); else await discoverOutlookFolders(s,account); }); return {refreshed:id}; }
     catch(c){return fail(400,{error:c instanceof Error?c.message:'Refresh failed.'});}
   },
-  // Sync every view/inbox feed that reads this account (only this account's folders).
+  // Sync now: this account's inbox, unread mail in its other folders, and its calendars. A Zoho account also starts a
+  // shared-mailbox check, which carries on in the background. Provider errors are recorded on the account.
+  syncNow: async ({ request }) => {
+    const id = String((await request.formData()).get('id') || '');
+    const account = (await readState()).accounts.find((item) => item.id === id);
+    if (!account) return fail(400, { error: 'Account not found.' });
+    if (syncJob().running) return fail(409, { error: 'A full sync is running. Try again when it finishes.' });
+    let added = 0, failed = 0;
+    try {
+      await updateStateDetached(async (s) => {
+        if (!account.paused) ({ added, failed } = await syncLive(s, { account: id, force: true }, new Set([id])));
+        failed += (await syncCalendars(s, id)).failed;
+      });
+    } catch (cause) { return fail(502, { error: cause instanceof Error ? cause.message : 'Sync failed.' }); }
+    if (added) runRules();
+    if (account.provider === 'zoho' && !account.paused) void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', e instanceof Error ? e.message : e));
+    return { synced: id, added, failed };
+  },
   // Re-consent with the read-only calendar scope for an existing account (Google: incremental auth, same login).
   // Google Contacts: one-time approval for personal contact display and owner-confirmed cleanup.
   enableContacts: async ({ request, url }) => {

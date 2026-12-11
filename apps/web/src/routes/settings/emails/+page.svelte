@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { enhance } from '$app/forms';
   import SharedLayoutEditor from '$lib/components/SharedLayoutEditor.svelte';
   import type { SubmitFunction } from '@sveltejs/kit';
@@ -17,6 +18,16 @@
   // Sync checkboxes save the moment they change (no Save button); the page keeps its scroll position.
   const autosave: SubmitFunction = () => async ({ update }) => { await update({ reset: false }); };
   const save = (e: Event & { currentTarget: HTMLInputElement }) => { const f = e.currentTarget.form; if (!f) return; (f.elements.namedItem('on') as HTMLInputElement).value = String(e.currentTarget.checked); f.requestSubmit(); };
+  let syncing = $state('');
+  const syncNow: SubmitFunction = ({ formData }) => { syncing = String(formData.get('id')); return async ({ update }) => { try { await update({ reset: false }); } finally { syncing = ''; } }; };
+  // Next runs come from the server's timers. Own mail has no timer: it syncs while Emails is open.
+  let now = $state(0);
+  onMount(() => { now = Date.now(); const t = setInterval(() => (now = Date.now()), 15_000); return () => clearInterval(t); });
+  const nextRun = (t: { from: number; every: number }) => (now && t.from ? new Date(t.from + Math.max(1, Math.ceil((now - t.from) / t.every)) * t.every).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '');
+  const nextText = (a: (typeof data.accounts)[number]) => {
+    const shared = a.provider === 'zoho' && !a.paused ? nextRun(data.timers.shared) : '', calendar = a.calendar && !a.calendarOff ? nextRun(data.timers.calendar) : '';
+    return ['Next:', [a.paused ? '' : 'email when Emails is open', shared && `shared mailboxes ${shared}`, calendar && `calendar ${calendar}`].filter(Boolean).join(' · ')].join(' ');
+  };
   const accountStatus = (a: (typeof data.accounts)[number]) => {
     if (a.lastError) return { label: /expired|revoked|sign.?in|oauth|token|auth/i.test(a.lastError) ? 'Reconnect' : 'Error', tone: 'error', title: a.lastError };
     const active = [!a.paused ? 'Email' : '', a.calendar && !a.calendarOff ? 'Calendar' : '', a.provider === 'gmail' && a.contacts && !a.contactsOff ? 'Contacts' : ''].filter(Boolean);
@@ -27,7 +38,9 @@
 {#snippet accountList(list: typeof data.accounts)}{#if list.length}<ul class="accounts">{#each list as a (a.id)}{@const full = a.canModify && a.canSend && ((a.provider !== 'gmail' && a.provider !== 'outlook') || a.canFilter)}
 <li id={`acct-${a.id}`}>
   <div class="ahead"><strong title={a.email}>{a.email || a.id}</strong>{#if a.ownerId}<span class="pill" title="Linked by a family member — their mail and calendar are private to them">{data.memberNames[a.ownerId] || 'Family'}'s</span>{/if}<span class="pill" class:ok={full} title={full ? 'Delete to Trash, mark read/unread, send, Gmail filters' : 'AadOS can only read this mailbox'}>{full ? 'Full access' : 'Read-only'}</span>{#if a.calendarWrite && !a.calendarOff}<span class="pill ok" title="AadOS can add and edit events">Calendar editing</span>{/if}
-    <small>{a.messages.toLocaleString()} emails · {a.folders.length} {a.provider==='gmail'?'labels':'folders'} · {a.lastSync ? `synced ${new Date(a.lastSync).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'not synced yet'}</small></div>
+    <small>{a.messages.toLocaleString()} emails · {a.folders.length} {a.provider==='gmail'?'labels':'folders'} · {a.lastSync ? `synced ${new Date(a.lastSync).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'not synced yet'}</small>
+    {#if !a.paused || (a.calendar && !a.calendarOff)}<form class="now" method="POST" action="?/syncNow" use:enhance={syncNow}><input type="hidden" name="id" value={a.id}><button class="link" disabled={Boolean(syncing)}>{syncing === a.id ? 'Syncing…' : '↻ Sync now'}</button></form>{/if}</div>
+  {#if !a.paused || (a.calendar && !a.calendarOff)}<small class="next">{#if form && 'synced' in form && form.synced === a.id}<b>{[form.added ? `${form.added} new` : '', form.failed ? 'Sync had errors' : form.added ? '' : 'Up to date'].filter(Boolean).join(' · ')}</b> · {/if}{nextText(a)}</small>{/if}
   {#if a.lastError}<small class="err">{a.lastError}</small>{/if}{#if a.calendarError}<small class="err">Calendar: {a.calendarError}</small>{/if}
   <div class="sync">
     <form method="POST" action="?/setSync" use:enhance={autosave}><input type="hidden" name="id" value={a.id}><input type="hidden" name="kind" value="mail"><input type="hidden" name="on" value={String(!a.paused)}><label class="chk"><input type="checkbox" checked={!a.paused} onchange={save}> ✉ Email</label></form>
@@ -140,6 +153,7 @@
   .account-tree{position:sticky;top:12px;overflow:hidden;background:#fff;border:1px solid #e3e8f1;border-radius:14px;padding:8px}.account-tree>button{display:grid;grid-template-columns:14px 28px minmax(0,1fr) auto;align-items:center;gap:7px;width:100%;border:0;padding:8px;text-align:left;cursor:pointer}.account-tree>button.active{background:#eef1ff;color:#3157de}.account-tree .branch{color:#8a95a8}.account-tree .icon{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;font-weight:800}.account-tree>button small{font-size:10px}.account-tree ul{list-style:none;margin:0;padding:2px 4px 8px 43px}.account-tree li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px}.account-tree li form{margin:0}.account-tree .acct-select{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;overflow:hidden;width:100%;border:0;padding:5px 7px;background:transparent;color:#66728a;text-align:left;cursor:pointer}.account-tree .acct-select>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.account-tree .acct-select>i{font-style:normal;font-size:9px;font-weight:800;color:#168252;background:#e3f6ec;border-radius:99px;padding:2px 6px}.account-tree .acct-select>i.paused{color:#936b20;background:#fff2d9}.account-tree .acct-select:hover,.account-tree .acct-select.active{color:#3157de;background:#f5f6fb}.account-tree .tree-reconnect{border:0;padding:3px 6px;background:#fde8eb;color:#b43c4c;font-size:9px;font-weight:800;cursor:pointer}.account-tree .tree-reconnect:hover{background:#f8cfd5}
   .accounts{list-style:none;margin:0 0 14px;padding:0;display:grid;gap:6px}.accounts li{border:1px solid #e7ebf2;border-radius:9px;padding:9px 12px;display:grid;gap:6px}
   .ahead{display:flex;gap:7px;align-items:center;flex-wrap:wrap;min-width:0}.ahead strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}.ahead small{color:#8a95a8;font-size:11px;margin-left:auto}
+  .ahead .now{margin:0}.ahead .now button:disabled{opacity:.5;cursor:default}.accounts .next{text-align:right}
   .pill{font-size:10px;font-weight:800;border-radius:99px;padding:2px 8px;background:#fff4df;color:#a1752a}.pill.ok{background:#e3f6f3;color:#0f7f74}
   .acts{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.acts form{margin:0}.acts button{padding:4px 9px;font-size:11px;border-radius:7px}.acts .sp{flex:1}.quiet{border-color:transparent!important;background:transparent!important}
   .accounts small,.hint{color:#8a95a8;font-size:11px}.accounts .err{color:#a5414d}.hint{margin:8px 0 0}.danger{color:#a5414d}

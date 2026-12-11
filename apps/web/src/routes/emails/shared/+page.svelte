@@ -172,6 +172,19 @@
   function toggleMenu(kind: string, list: Msg[]) {
     if (menu === kind) { menu = ''; return; }
     menu = kind; target = list;
+    if (!kind.includes('assign')) void freshTags(list); // tag, bulk-tag and each row's own menu
+  }
+  // The stored tag list can be a few minutes old: opening a tag menu re-reads it, so a tag just made in Zoho is there.
+  async function freshTags(list: Msg[]) {
+    await Promise.all([...new Map(list.map((m) => [bk(m), m])).values()].map(async (m) => {
+      try {
+        const { tags } = await api('tagList', { accountId: m.accountId, address: m.address });
+        const x = meta[bk(m)], hi = tagList[tagHi]?.key;
+        if (!x) return;
+        x.tags = tags;
+        tagHi = Math.max(0, tagList.findIndex((t) => t.key === hi)); // the highlight stays on the same tag
+      } catch { /* keep the stored list */ }
+    }));
   }
   const targetMeta = $derived([...new Set(target.map(bk))].map((k) => meta[k]).filter(Boolean));
   const targetMembers = $derived([...new Map(targetMeta.flatMap((x) => x.members).map((x) => [x.email, x])).values()]);
