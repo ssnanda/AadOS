@@ -195,14 +195,21 @@
   // creates the tag, Esc closes.
   let tagQuery = $state(''), tagHi = $state(0), tagInput = $state<HTMLInputElement>();
   const squash = (v: string) => v.toLowerCase().replace(/\s+/g, '');
-  const tagList = $derived(groupTags(targetMeta.flatMap((x) => x.tags)).filter((t) => squash(t.name).includes(squash(tagQuery))));
-  $effect(() => { if (menu) untrack(() => { tagQuery = ''; tagHi = 0; queueMicrotask(() => tagInput?.focus()); }); });
+  // Tags already on the emails when the menu opened come first. The order then holds, so ticking never moves a row; a
+  // typed search lists plain matches. The highlight starts below them, so a stray Enter does not remove a tag.
+  let onTop = $state<string[]>([]);
+  const tagList = $derived.by(() => {
+    const all = groupTags([...targetMeta.flatMap((x) => x.tags), ...(menu === 'bulk-tag' ? newTags : [])]).filter((t) => squash(t.name).includes(squash(tagQuery)));
+    return tagQuery.trim() ? all : [...all.filter((t) => onTop.includes(t.key)), ...all.filter((t) => !onTop.includes(t.key))];
+  });
+  const topCount = $derived(tagQuery.trim() ? 0 : tagList.filter((t) => onTop.includes(t.key)).length);
+  $effect(() => { if (menu) untrack(() => { tagQuery = ''; newTag = ''; draft = {}; newTags = []; onTop = [...new Set(target.flatMap((m) => [...tagKeys(m)]))]; tagHi = topCount < tagList.length ? topCount : 0; queueMicrotask(() => tagInput?.focus()); }); });
   function tagKey(e: KeyboardEvent) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = tagList.length; if (n) tagHi = (tagHi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; queueMicrotask(() => tagInput?.parentElement?.querySelector('label.hi')?.scrollIntoView({ block: 'nearest' })); return; }
     if (e.key === 'Enter' || (e.key === ' ' && tagList.length)) {
       e.preventDefault();
       const t = tagList[Math.min(tagHi, tagList.length - 1)];
-      if (t) void applyTag(target, t.key); else if (tagQuery.trim()) void createTag(tagQuery);
+      if (t) pickTag(t.key); else if (tagQuery.trim()) addTag(tagQuery);
     }
   }
   const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
@@ -225,17 +232,67 @@
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
   const guessesFor = (m: Msg) => (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
   const applyGuess = (m: Msg, t: Tag) => applyTag([m], norm(t.name), true);
-  /** Create the tag in each target mailbox that lacks it, then put it on the emails. */
+  const colorFor = (key: string) => scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
+  /** Create the tag in each of the emails' mailboxes that lacks it. */
+  async function ensureTag(list: Msg[], name: string, color: string) {
+    const key = norm(name);
+    for (const r of new Map(list.map((m) => [bk(m), m])).values()) {
+      const x = meta[bk(r)];
+      if (!x) throw new Error('Tags could not be loaded.');
+      if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: r.accountId, address: r.address, name, color })).tag];
+    }
+  }
+  // Bulk tagging: ticks only mark changes (draft: tag → add or remove); nothing reaches Zoho before Save.
+  let draft = $state<Record<string, boolean>>({}), newTags = $state<Tag[]>([]);
+  $effect(() => { if (menu !== 'bulk-tag') return; if (pickedMsgs.length) target = pickedMsgs; else menu = ''; }); // follows the ticked emails
+  /** What Save will do, per tag. `by`: an invoice status taken off because this other status is added. */
+  const changes = $derived.by(() => {
+    const out: { key: string; name: string; color: string; add: boolean; count: number; by?: string }[] = [], all = groupTags([...targetMeta.flatMap((x) => x.tags), ...newTags]);
+    const push = (key: string, add: boolean, count: number, by?: string) => { const t = all.find((x) => x.key === key); if (t && count) out.push({ ...t, add, count, by }); };
+    for (const [key, add] of Object.entries(draft)) push(key, add, add ? target.length - tagged(target, key) : tagged(target, key));
+    const status = PAYMENT_TAGS.find((k) => draft[k]);
+    if (status) for (const k of PAYMENT_TAGS) if (draft[k] === undefined) push(k, false, tagged(target.filter((m) => tagIn(m, status) || newTags.some((t) => norm(t.name) === status)), k), status);
+    return out;
+  });
+  /** Click: add to all, then remove from all (if some have it), then back to no change. */
+  function stage(key: string) {
+    if (busy) return;
+    const n = tagged(target, key), now = draft[key], next = now === undefined ? n < target.length : now && n > 0 && n < target.length ? false : undefined;
+    const rest = Object.entries(draft).filter(([k, add]) => k !== key && !(next && add && PAYMENT_TAGS.includes(key) && PAYMENT_TAGS.includes(k)));
+    draft = Object.fromEntries(next === undefined ? rest : [...rest, [key, next]]);
+  }
+  const pickTag = (key: string) => { if (menu === 'bulk-tag') stage(key); else void applyTag(target, key); };
+  function addTag(typed: string) {
+    if (menu !== 'bulk-tag') { void createTag(typed); return; }
+    const name = typed.trim(), key = norm(name);
+    if (!name || busy) return;
+    // Marked as new even when only some of the mailboxes have it, so Save creates it in the others.
+    if (!newTags.some((t) => norm(t.name) === key)) newTags = [...newTags, { id: '', name: scopeTags.find((t) => t.key === key)?.name ?? name, color: colorFor(key) }];
+    if (!draft[key] && tagged(target, key) < target.length) { if (draft[key] === false) stage(key); stage(key); }
+    tagQuery = ''; newTag = '';
+  }
+  async function saveTags() {
+    if (busy || !changes.length) return;
+    const list = [...target], todo = $state.snapshot(changes), create = newTags.filter((t) => draft[norm(t.name)]).map((t) => ({ name: t.name, color: t.color }));
+    busy = true;
+    try { for (const t of create) await ensureTag(list, t.name, t.color); }
+    catch (e) { notice = `Nothing was tagged: ${(e as Error).message}`; busy = false; return; }
+    menu = '';
+    const ids = (m: Msg, add: boolean) => todo.filter((c) => c.add === add && (!c.by || tagIn(m, c.by))).map((c) => tagIn(m, c.key)).filter((id) => id && m.tags.includes(id) !== add);
+    const missing = list.filter((m) => todo.some((c) => c.add && !tagIn(m, c.key))).length;
+    // One add call and one remove call per email, however many tags changed.
+    await each(list.filter((m) => ids(m, true).length || ids(m, false).length), async (m) => {
+      const add = ids(m, true), remove = ids(m, false);
+      if (add.length) { await api('tag', { ...call(m), tagIds: add, add: true }); m.tags = [...m.tags, ...add]; }
+      if (remove.length) { await api('tag', { ...call(m), tagIds: remove, add: false }); m.tags = m.tags.filter((x) => !remove.includes(x)); }
+    }, missing ? `${missing} skipped for a tag their mailbox doesn't have (add it as a new tag to create it there).` : '');
+  }
+  /** Create the tag where it is missing, then put it on the emails. */
   async function createTag(typed: string) {
     const name = typed.trim(), key = norm(name), list = target;
     if (!name || busy) return;
-    const color = scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
     try {
-      for (const r of new Map(list.map((m) => [bk(m), m])).values()) {
-        const x = meta[bk(r)];
-        if (!x) throw new Error('Tags could not be loaded.');
-        if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: r.accountId, address: r.address, name, color })).tag];
-      }
+      await ensureTag(list, name, colorFor(key));
       tagQuery = ''; newTag = '';
       await applyTag(list, key, true);
     } catch (e) { notice = (e as Error).message; }
@@ -432,12 +489,14 @@
 </script>
 
 <!-- Menus close on a click outside them or on Esc; Esc also closes the filters. -->
-<svelte:window onclick={(e) => { if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape') return; if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
+<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape') return; if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
 
-{#snippet tagMenu(left: boolean)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
-  {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}<label class:hi={i === tagHi} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={n > 0 && n === target.length} indeterminate={n > 0 && n < target.length} onchange={() => applyTag(target, t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i></label>{/each}
+{#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
+  {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}<label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
   {#if !tagList.length}<small class="muted">{tagQuery.trim() ? `No match · Enter adds “${tagQuery.trim()}”` : 'No tags yet.'}</small>{/if}
-  <form class="mrow" onsubmit={(e) => { e.preventDefault(); void createTag(newTag); }}><input bind:value={newTag} placeholder="New tag" aria-label="New tag"><button disabled={busy || !newTag.trim()}>Add</button></form></div>{/snippet}
+  <form class="mrow" onsubmit={(e) => { e.preventDefault(); addTag(newTag); }}><input bind:value={newTag} placeholder="New tag" aria-label="New tag"><button disabled={busy || !newTag.trim()}>Add</button></form>
+  {#if bulk}<div class="save">{#each changes as c (c.key)}<span class="chg"><b class:minus={!c.add}>{c.add ? 'Add' : 'Remove'}</b><i class="tag" style={`--c:${c.color}`}>{c.name}</i><small>{c.add ? 'to' : 'from'} {c.count} email{c.count === 1 ? '' : 's'}</small></span>{/each}
+    <span class="btns"><button type="button" disabled={busy} onclick={() => (menu = '')}>Cancel</button><button type="button" class="go" disabled={busy || !changes.length} onclick={saveTags}>{busy ? 'Saving…' : 'Save'}</button></span></div>{/if}</div>{/snippet}
 {#snippet assignMenu(left: boolean)}<div class="menu" class:left><button class="mi" onclick={() => assignTo({})}>Unassigned</button>
   {#if targetMembers.length}{#each targetMembers as mb (mb.email)}<button class="mi who" class:cur={target.every((m) => m.assignees.includes(mb.id || mb.email))} onclick={() => assignTo({ assigneeEmail: mb.email }, mb.id || mb.email)}><span class="av" style={`--h:${hue(mb.id || mb.email)}`}>{initials(mb.name)}</span><span><b>{mb.name}</b><small>{mb.email}</small></span></button>{/each}
   {:else}{#if emailOf(target[0])}<button class="mi" onclick={() => assignTo({ assigneeEmail: emailOf(target[0]) })}>Me ({emailOf(target[0])})</button>{/if}{#each targetPeople as [pid, pname] (pid)}<button class="mi" class:cur={target.every((m) => m.assignees.includes(pid))} onclick={() => assignTo({ assigneeId: pid })}>{pname}</button>{/each}{/if}
@@ -474,7 +533,7 @@
       {#if status}<small class="muted cnote">{status}</small>{/if}
       {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
         {#if picked.length}<b>{picked.length} selected</b>
-          <span class="rel"><button class:on={menu === 'bulk-tag'} onclick={() => toggleMenu('bulk-tag', pickedMsgs)}>🏷 Tag</button>{#if menu === 'bulk-tag'}{@render tagMenu(true)}{/if}</span>
+          <span class="rel"><button class:on={menu === 'bulk-tag'} onclick={() => toggleMenu('bulk-tag', pickedMsgs)}>🏷 Tag</button>{#if menu === 'bulk-tag'}{@render tagMenu(true, true)}{/if}</span>
           <span class="rel"><button disabled={busy} class:on={menu === 'bulk-assign'} onclick={() => toggleMenu('bulk-assign', pickedMsgs)}>👤 Assign</button>{#if menu === 'bulk-assign'}{@render assignMenu(true)}{/if}</span>
           <button disabled={busy} onclick={() => bulkRead(true)}>Mark read</button><button disabled={busy} onclick={() => bulkRead(false)}>Mark unread</button><button class="del" disabled={busy} onclick={bulkTrash}>Delete</button>
           <button class="link" onclick={() => (picked = [])}>Clear</button>{#if busy}<small class="muted">Updating…</small>{/if}
@@ -537,9 +596,9 @@
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;color:var(--c);border:1px dashed color-mix(in srgb,var(--c) 55%,#fff);background:color-mix(in srgb,var(--c) 7%,#fff);white-space:nowrap;cursor:pointer}.guess:hover{background:color-mix(in srgb,var(--c) 18%,#fff)}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
-  .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av,.tile .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
+  .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av,.tile .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
   .filterbar{display:flex;flex-wrap:wrap;align-items:end;gap:7px;padding:6px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filterbar label{display:grid;gap:2px;min-width:130px}.filterbar label span{font-size:10px;font-weight:800;letter-spacing:.35px;text-transform:uppercase;color:#8a95a8}.filterbar select{height:30px;max-width:220px;border:1px solid #d9dfeb;border-radius:7px;background:#fff;padding:3px 26px 3px 8px;font:inherit;font-size:12px;font-weight:650;color:#29344c}.filterbar .link{margin-bottom:6px}
-  .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;position:sticky;top:0;z-index:5;background:#fff}.bulk input{width:16px;height:16px}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
+  .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;position:sticky;top:0;z-index:5;background:#fff}.bulk>input{width:16px;height:16px}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
   .atts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-top:1px solid #e4e9f2;background:#fafbfd}.atts b{font-size:12px;color:#53607a;margin-right:4px}
   .att{display:inline-flex;align-items:center;border:1px solid #d9dfeb;border-radius:8px;background:#fff;overflow:hidden}.att a{padding:5px 9px;color:#29344c;text-decoration:none;font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.att a:hover{background:#eef3ff;color:#3157de}.att small{color:#8a95a8;font-weight:500}.att .dl{border-left:1px solid #e4e9f2;padding:5px 8px}
   .att .nm{border:0;background:none;padding:5px 9px;color:#29344c;font:inherit;font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.att .nm:hover,.att .nm.on{background:#eef3ff;color:#3157de}.att .nm small{color:#8a95a8;font-weight:500}
