@@ -1,3 +1,4 @@
+import { recordJob } from './job-monitor.ts';
 import { pipelineFolders, readState, updateState, type PageResult } from './aados-store';
 import { reconcileZohoUnread, syncZohoPage } from './zoho';
 import { reconcileGmailUnread, syncGmailPage } from './gmail';
@@ -18,6 +19,7 @@ export function startFullSync(ids: string[]): boolean {
   const job = syncJob();
   if (job.running) return false;
   Object.assign(job, idle(), { running: true, startedAt: new Date().toISOString(), total: ids.length });
+  recordJob('full', 'Started · ' + ids.length + ' views');
   void run(job, ids);
   return true;
 }
@@ -62,10 +64,12 @@ async function run(job: SyncJob, ids: string[]) {
       }
       if (!job.cancel) await updateState((state) => { const current = state.pipelines.find((item) => item.id === id); if (current) { current.lastSync = new Date().toISOString(); current.lastError = ''; } });
       job.done++;
+      recordJob('full', job.done + '/' + job.total + ' views · ' + job.scanned + ' scanned · ' + job.added + ' added');
     }
   } catch (cause) {
     job.error = cause instanceof Error ? cause.message : 'Sync failed';
   } finally {
+    recordJob('full', job.error ? 'Failed · ' + job.error : job.cancel ? 'Stopped' : 'Finished');
     job.stopped = job.cancel; job.cancel = false; job.running = false; job.finishedAt = new Date().toISOString();
   }
 }

@@ -8,8 +8,20 @@ export function status(id: string) {
   if (!runs.has(id)) runs.set(id, empty());
   return runs.get(id)!;
 }
+declare global { var __aadosJobLogs: Map<string, string[]> | undefined; }
+const logs = globalThis.__aadosJobLogs ??= new Map<string, string[]>();
+export const jobLog = (id: string) => logs.get(id) ?? [];
+export function recordJob(id: string, message: string) {
+  const lines = jobLog(id);
+  const clean = message.replace(/https?:\/\/\S+|(?:bearer|token|password|api[_-]?key|secret)["' :=]+[^,\s]+|[\w.+-]+@[\w.-]+/gi, '[redacted]').replace(/[\r\n]+/g, ' ');
+  lines.push(new Date().toISOString() + '  ' + clean.slice(0, 500));
+  if (lines.length > 100) lines.shift();
+  logs.set(id, lines);
+}
 export function failed(id: string, e: unknown) {
+  const previous = status(id).error;
   status(id).error = (e instanceof Error ? e.message : String(e)).replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi, '[redacted]').slice(0, 240);
+  if (previous !== status(id).error) recordJob(id, "Error · " + status(id).error);
 }
 export async function track<T>(id: string, work: (run: Run) => Promise<T>): Promise<T> {
   const run = status(id);
@@ -18,11 +30,19 @@ export async function track<T>(id: string, work: (run: Run) => Promise<T>): Prom
   const batch = parent?.active ? parent.started : 0;
   if (!run.active && (!batch || batch !== run.batch)) Object.assign(run, empty(), { started: Date.now(), batch });
   run.ended = 0;
+  if (!run.active) recordJob(id, 'Started');
   run.active++;
   try { return await work(run); }
   catch (e) { failed(id, e); throw e; }
-  finally { if (!--run.active) run.ended = Date.now(); }
+  finally {
+    if (!--run.active) {
+      run.ended = Date.now();
+      const result = run.error ? 'Failed · ' + run.error : run.skip ? 'Skipped · ' + run.skip : 'Finished';
+      const counts = run.total || run.done || id === 'shop' ? ' · ' + run.done + (run.total ? '/' + run.total : '') + (id === 'shop' ? ' tagged · ' + run.junk + ' JUNK' : ' processed') : '';
+      recordJob(id, result + counts + (run.detail ? ' · ' + run.detail : '') + ' · ' + (run.ended - run.started) + ' ms');
+    }
+  }
 }
 export function skip(id: string, reason: string) {
-  if (!status(id).active) status(id).skip = reason;
+  if (!status(id).active) { status(id).skip = reason; recordJob(id, 'Skipped · ' + reason); }
 }

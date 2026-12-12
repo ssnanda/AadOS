@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from '@sveltejs/kit';
-import { status, failed, since } from '$lib/server/job-monitor';
+import { status, failed, since, recordJob, jobLog } from '$lib/server/job-monitor';
 import { hasDatabase, hasAccount, readState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass, calendarTimer } from '$lib/server/pipeline-scheduler';
 import { runHistory, sharedTimer, syncShared } from '$lib/server/shared-sync';
@@ -24,39 +24,39 @@ function jobs() {
     const next = clock === shared && shared.from && now < shared.from + 20000 ? shared.from + 20000 : clock?.from ? clock.from + (Math.floor((now - clock.from) / clock.every) + 1) * clock.every : 0;
     list.push({ id, name, cadence, unit, run, next, group });
   }
-  add('shop','Shop status tags','After label refresh · batch of 12','tagged', () => syncShared('shop'), shared,'shared');
-  add('shared','Shared mailboxes','Every 5 min','mailboxes', () => syncShared(true), shared,'shared');
-  add('labels','Shared tags & assignments','New mail or 30 min · runs shared sync','labeled', () => syncShared(true), shared,'shared');
-  add('purchases','Purchase details','Shop & invoice sync · batch of 12','parsed', () => syncShared('purchases'), shared,'shared');
-  add('history','Shared mailbox history','Daily · resumes on sync','rows', () => runHistory(true), shared,'shared');
-  add('live','Live inbox sync','Open folder · Run now checks inboxes','', async () => {
+  add('shop','Tag Shop emails in Zoho','After label refresh · batch of 12','tagged', () => syncShared('shop'), shared,'shared');
+  add('shared','Sync Zoho shared mailboxes','Every 5 min','mailboxes', () => syncShared(true), shared,'shared');
+  add('labels','Sync Zoho tags and assignees','New mail or 30 min · runs shared sync','labeled', () => syncShared(true), shared,'shared');
+  add('purchases','Extract receipt and invoice details','Shop & invoice sync · batch of 12','parsed', () => syncShared('purchases'), shared,'shared');
+  add('history','Reconcile shared mailbox history','Daily · resumes on sync','rows', () => runHistory(true), shared,'shared');
+  add('live','Check inboxes for new mail','Open folder · Run now checks inboxes','', async () => {
     let added = 0;
     await updateStateDetached(async s => { added = (await syncLive(s, { force: true })).added; });
     if (added) runRules();
   }, undefined,'mail');
-  add('full','Full mail sync','On demand · all connected views','views', async () => {
+  add('full','Sync all connected mail views','On demand · all connected views','views', async () => {
     const state = await readState();
     const ids = state.pipelines.filter(p => hasAccount(state,p)).map(p => p.id);
     if (!ids.length) throw new Error('No connected views');
     if (!startFullSync(ids)) throw new Error('Already running');
   }, undefined,'mail');
-  add('rules','Automatic mail rules','On new mail · may move mail to Trash','rules', runRules);
-  add('calendar','Calendar sync','Scheduled & open calendar','accounts', calendarPass, calendar);
-  add('finance','Prices, snapshots & alerts','Market hours or every 12 h','updated', () => refreshPrices(), calendar);
-  add('asana','Asana auto-acknowledge','Scheduled & after completion','moved', autoAcknowledgeNow, calendar);
-  add('digest','Weekly reviews','Enabled views every 12 h','emails', () => digestTick(true), calendar);
-  add('triage','AI email triage','Every 3 min','processed', async () => { status('triage').detail = (await triagePass()).note; }, timer(3));
-  add('docs','Document extraction','Every 2 min · batch of 3','extracted', async () => {
+  add('rules','Apply automatic email rules','On new mail · may move mail to Trash','rules', runRules);
+  add('calendar','Sync calendar events','Scheduled & open calendar','accounts', calendarPass, calendar);
+  add('finance','Refresh market prices and alerts','Market hours or every 12 h','updated', () => refreshPrices(), calendar);
+  add('asana','Acknowledge incoming Asana tasks','Scheduled & after completion','moved', autoAcknowledgeNow, calendar);
+  add('digest','Generate AI weekly mail reviews','Enabled views every 12 h','emails', () => digestTick(true), calendar);
+  add('triage','Classify new emails with AI','Every 3 min','processed', async () => { status('triage').detail = (await triagePass()).note; }, timer(3));
+  add('docs','Extract text from pending documents','Every 2 min · batch of 3','extracted', async () => {
     if (!(await storageStatus()).configured) throw new Error('Storage not configured');
     await extractionPass();
   }, timer(2));
-  add('upload','Upload extraction','On upload · retry via Documents','files', null);
-  add('contacts','Google Contacts cache','On access after 1 h','contacts', () => contactList(true));
-  add('mirror','Search & summary mirror','On storage startup','', refreshMirror);
+  add('upload','Extract text from new uploads','On upload · retry via Documents','files', null);
+  add('contacts','Refresh Google Contacts','On access after 1 h','contacts', () => contactList(true));
+  add('mirror','Rebuild search and summary data','On storage startup','', refreshMirror);
   return list;
 }
 
-function snapshot() {
+function snapshot(logId = "") {
   const full = syncJob(), list = jobs();
   return list.map(({ run, ...job }) => {
     const r = { ...status(job.id) };
@@ -67,13 +67,13 @@ function snapshot() {
     const blocked = list.some(j => j.group === job.group && (queued.has(j.id) || status(j.id).active)) || (job.group === 'mail' && full.running);
     const off = !hasDatabase() && (job.group === 'shared' || ['finance','docs','triage','mirror'].includes(job.id));
     const state = r.active || queued.has(job.id) ? 'Running' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : 'Waiting';
-    return { ...job, ...r, state, manual: Boolean(run), blocked: blocked || off,
+    return { ...job, ...r, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
       error: r.error.replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi,'[redacted]').slice(0,240) };
   });
 }
-export const GET: RequestHandler = ({locals}) => {
+export const GET: RequestHandler = ({locals, url}) => {
   if (!locals.user?.owner) error(403);
-  return json(snapshot(), { headers: { 'cache-control': 'no-store' } });
+  return json(snapshot(url.searchParams.get("log") || ""), { headers: { 'cache-control': 'no-store' } });
 };
 export const POST: RequestHandler = async ({locals, request, url}) => {
   if (!locals.user?.owner || request.headers.get('origin') !== url.origin) error(403);
@@ -81,6 +81,7 @@ export const POST: RequestHandler = async ({locals, request, url}) => {
   const job = jobs().find(j => j.id === id);
   if (!job?.run) error(400, 'Unknown job');
   if (snapshot().find(j => j.id === id)?.blocked) error(409, 'Worker busy or disabled');
+  recordJob(id, 'Run now requested');
   queued.add(id);
   status(id).error = ''; status(id).skip = '';
   void Promise.resolve().then(job.run).catch(e => failed(id,e)).finally(() => queued.delete(id));

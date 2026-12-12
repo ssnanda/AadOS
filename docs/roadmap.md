@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Background Jobs and Shop filters
+1. [x] Add dashboard tiles that filter jobs.
+2. [x] Rename jobs and show copyable event logs.
+3. [x] Restore Shop’s subject-based Junk view alongside Zoho tagging.
+Browser verification pending.
+
 ## Background Jobs
 1. [x] Inventory timers, workers and event triggers.
 2. [x] Track current and latest run, progress, errors and next checks.
