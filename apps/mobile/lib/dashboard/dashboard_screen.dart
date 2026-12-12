@@ -10,6 +10,9 @@ import '../core/format.dart';
 import '../core/scope.dart';
 import '../core/theme.dart';
 import '../core/ui.dart' show maps, mapOf, str;
+import '../lunch/lunch.dart';
+import '../lunch/lunch_alerts.dart';
+import '../lunch/lunch_card.dart';
 import '../messages/messages_screen.dart';
 import '../more/web_section_screen.dart';
 import '../email/mail_api.dart';
@@ -17,7 +20,7 @@ import '../email/models.dart';
 import '../email/widgets.dart';
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
-/// Home: Saved (coupons, gift cards, what expires soon, travel in the next 7 days), Views (with unread), Today (the rest of today's events and the Asana tasks due),
+/// Home: School hot lunch (order reminder, today's or tomorrow's lunch), Saved (coupons, gift cards, what expires soon, travel in the next 7 days), Views (with unread), Today (the rest of today's events and the Asana tasks due),
 /// mail metrics, then sections the bottom bar does not already show (Messages, AJMCP activity) and Benefits (collapsed).
 /// Mail tiles open Mail; section tiles open their tab or page. Asana and the SM tabs carry their counts on the bottom bar.
 /// Uses the inbox API with no account picked, so its counts cover every mailbox (the "recent" list keeps the call small).
@@ -49,6 +52,8 @@ class DashboardScreenState extends State<DashboardScreen> {
   int? _messages, _ajmcp, _ajmcpProblems; // null = not loaded / not available
   List<CalEvent>? _events; // what is left of today; null = not loaded
   List<_Trip>? _trips; // travel today … next 7 days; null = not loaded / not available
+  LunchData? _lunch; // school hot lunch; null = not loaded / not available
+  bool _lunchAlertsOn = true;
   bool _benefitsOpen = false;
   static const _benefitsKey = 'dashboard.benefitsOpen';
 
@@ -82,6 +87,21 @@ class DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  /// School hot lunch, and the phone's 6 AM / 4 PM alerts from it (the shell also calls this when the app comes back).
+  /// A failed load keeps what is shown and what is scheduled.
+  Future<void> loadLunch() async {
+    final s = SessionScope.read(context);
+    if (!(s.user?.can('emails') ?? true)) return;
+    final token = s.token;
+    try {
+      final d = LunchData.fromJson(await s.api.get('/api/mobile/emails/lunch', timeout: const Duration(seconds: 60)));
+      if (!mounted || s.token != token) return; // signed out meanwhile: schedule nothing
+      setState(() => _lunch = d);
+      final on = await LunchAlerts.update(d.entries);
+      if (mounted) setState(() => _lunchAlertsOn = on);
+    } catch (_) {/* offline, or a server without this yet */}
+  }
+
   int _count(String key) => _data?.counts[key] ?? 0;
 
   /// Messages unread and AJMCP activity, each on its own (slow or missing ones never hold up the mail counts).
@@ -98,6 +118,7 @@ class DashboardScreenState extends State<DashboardScreen> {
         if (mounted) setState(() => _events = today.where((e) => seen.add('${e.title}|${e.startRaw}')).toList());
       }).catchError((_) {});
     }
+    loadLunch();
     if (user?.can('emails') ?? true) {
       // Travel-category emails parsed on the server (same as the web Dashboard and Travel page).
       s.api.get('/api/mobile/emails/travel', timeout: const Duration(seconds: 60)).then((r) {
@@ -167,6 +188,13 @@ class DashboardScreenState extends State<DashboardScreen> {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             if (_loading && d == null) const LinearProgressIndicator(minHeight: 2),
+            if (_lunch case final lunch?)
+              LunchCard(
+                data: lunch,
+                alertsOn: _lunchAlertsOn,
+                onMonth: () => _push(() => WebSectionScreen(session: SessionScope.read(context), title: 'Hot lunch', path: lunch.href)),
+                onReminder: (r) => widget.onOpen(InboxQuery(view: 'all', q: r.subject)),
+              ),
             if (d != null && (coupons.isNotEmpty || gifts.isNotEmpty || (_trips?.isNotEmpty ?? false)))
               _SavedCard(
                 coupons: coupons.length,

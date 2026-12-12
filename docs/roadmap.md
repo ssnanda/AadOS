@@ -257,4 +257,7 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] Dashboard: today's and next hot lunch (item, price) from "Your Lunch Order Confirmation"; on hold until the "Online Lunch System Receipt" arrives
 - [~] Dashboard → Aad → Lunch: current month schedule
 - [~] Dashboard: red reminder from "… Hot Lunch Ordering is Now Open!" until that month has a paid order or the deadline passes
+- [~] Receipt matching: a receipt pays the order before it even when total, order number or sender differ
+- [~] Web + app Dashboard: today's lunch until 4 PM, then the next day's (Monday's over a weekend)
+- [~] App: lunch card, red order reminder, and iPhone alerts at 4 PM (next day) and 6 AM (same day), scheduled on the phone
 - [ ] Check the order parser against a real orgsonline.org email (built on assumed layouts)

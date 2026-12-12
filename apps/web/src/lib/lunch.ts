@@ -11,6 +11,8 @@ export type LunchEmail = { key: string; subject: string; sender: string; receive
 export type LunchReminder = { key: string; subject: string; month: string; monthName: string; deadline: string; deadlineTime: string; held: boolean };
 export type LunchData = {
   today: string; entries: LunchEntry[]; reminders: LunchReminder[];
+  /** When the newest receipt email arrived; '' = none found. */
+  lastReceipt: string;
   /** Confirmations whose items could not be read. */
   unreadable: { key: string; subject: string; receivedAt: string }[];
   /** Confirmations whose items don't add up to the total in the email. */
@@ -28,6 +30,8 @@ const cents = (n: number) => Math.round(n * 100);
 
 const fromLunchSystem = (e: Pick<LunchEmail, 'sender'>) => /@(?:[\w-]+\.)*orgsonline\.org\b/i.test(e.sender);
 export function lunchKind(e: Pick<LunchEmail, 'sender' | 'subject'>): 'order' | 'receipt' | 'open' | '' {
+  // The receipt may come from a payment sender, so its subject is enough.
+  if (/\blunch system receipt\b/i.test(e.subject)) return 'receipt';
   if (fromLunchSystem(e)) return /\breceipt\b/i.test(e.subject) ? 'receipt' : /\border confirmation\b/i.test(e.subject) ? 'order' : '';
   if (/^\s*(?:re|fwd?)\s*:/i.test(e.subject) || /\bclosed\b/i.test(e.subject)) return '';
   return /\bhot lunch\b.*\border/i.test(e.subject) || /\border.*\bhot lunch\b/i.test(e.subject) ? 'open' : '';
@@ -97,18 +101,24 @@ function paidAmounts(text: string): Set<number> {
 
 type Order = { email: LunchEmail; lines: LunchLine[]; no: string; total: number; sum: number; paid: boolean };
 const lineKey = (l: LunchLine) => `${l.date}|${l.item.toLowerCase()}`;
-/** Marks orders paid. A receipt pays the newest earlier order with the same order number, items or total. */
+/**
+ * Marks orders paid. The site sends a receipt only after payment, so every receipt pays one order: the newest earlier
+ * one with the same order number, items or total; else (fees, another layout) the newest earlier one still on hold.
+ */
 function settle(orders: Order[], receipts: LunchEmail[]) {
+  const held = (r: LunchEmail, days: number) => orders.filter((o) => { const age = Date.parse(r.receivedAt) - Date.parse(o.email.receivedAt); return !o.paid && age >= -10 * 60_000 && age <= days * DAY; })
+    .sort((a, b) => b.email.receivedAt.localeCompare(a.email.receivedAt));
+  const unmatched: LunchEmail[] = [];
+  // Exact matches of every receipt first, so a loose one never takes another receipt's order.
   for (const r of [...receipts].sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))) {
-    const at = Date.parse(r.receivedAt), no = orderNo(r.text), amounts = paidAmounts(r.text);
+    const no = orderNo(r.text), amounts = paidAmounts(r.text), open = held(r, 30);
     const lines = new Set(parseOrder(r.text, r.receivedAt).map(lineKey));
-    const open = orders.filter((o) => { const age = at - Date.parse(o.email.receivedAt); return !o.paid && age >= -10 * 60_000 && age <= 30 * DAY; })
-      .sort((a, b) => b.email.receivedAt.localeCompare(a.email.receivedAt));
     const hit = open.find((o) => no && o.no === no)
       ?? open.find((o) => !(no && o.no) && o.lines.length && o.lines.every((l) => lines.has(lineKey(l))))
       ?? open.find((o) => !(no && o.no) && [o.total, o.sum].some((n) => n > 0 && amounts.has(cents(n))));
-    if (hit) hit.paid = true;
+    if (hit) hit.paid = true; else unmatched.push(r);
   }
+  for (const r of unmatched) { const hit = held(r, 7)[0]; if (hit) hit.paid = true; }
 }
 
 /** "…open through Thursday, December 17, at 11:59 p.m." → date and time. */
@@ -122,6 +132,13 @@ export function parseOpen(e: LunchEmail): { month: string; monthName: string; de
     deadline: m ? toIso(m[1], e.receivedAt) : '',
     deadlineTime: m?.[2] ? `${m[2]}:${m[3] || '00'} ${m[4].toUpperCase()}M` : ''
   };
+}
+/** The day whose lunch to show: today until 4 PM, then the next day; weekends move on to Monday. */
+export function lunchDay(today: string, hour: number): string {
+  const d = new Date(`${today}T12:00:00Z`);
+  if (hour >= 16) d.setUTCDate(d.getUTCDate() + 1);
+  while ([0, 6].includes(d.getUTCDay())) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
 }
 const minutesOf = (time: string) => { const m = time.match(/^(\d+):(\d+) ([AP])M$/); return m ? (Number(m[1]) % 12 + (m[3] === 'P' ? 12 : 0)) * 60 + Number(m[2]) : 24 * 60 - 1; };
 
@@ -157,6 +174,7 @@ export function buildLunch(emails: LunchEmail[], now: { date: string; minutes: n
   reminders.sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999'));
   return {
     today: now.date, entries, reminders,
+    lastReceipt: of('receipt').map((e) => e.receivedAt).sort().at(-1) || '',
     unreadable: orders.filter((o) => !o.lines.length).map(({ email }) => ({ key: email.key, subject: email.subject, receivedAt: email.receivedAt })),
     mismatched: orders.filter((o) => o.lines.length && o.total && cents(o.total) !== cents(o.sum)).map((o) => ({ key: o.email.key, subject: o.email.subject, sum: o.sum, total: o.total }))
   };

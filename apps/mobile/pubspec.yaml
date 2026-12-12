@@ -30,6 +30,8 @@ dependencies:
   # Sideloop (☰ → Sideloop): hourly background renewal check, and an alert when a renewal or update failed
   workmanager: ^0.10.10
   flutter_local_notifications: ^20.1.0
+  # Dates for scheduled alerts (hot lunch, 6 AM / 4 PM); already pulled in by flutter_local_notifications
+  timezone: ^0.10.1
 
 dev_dependencies:
   flutter_test:

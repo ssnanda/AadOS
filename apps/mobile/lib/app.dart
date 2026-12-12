@@ -17,6 +17,7 @@ import 'email/inbox_controller.dart';
 import 'email/inbox_screen.dart';
 import 'email/mail_api.dart';
 import 'email/models.dart';
+import 'lunch/lunch_alerts.dart';
 import 'more/more_screen.dart' show MoreEntry, MoreScreen, homeScaffoldKey, moreByUse, noteMoreUse;
 import 'shared/shared_screen.dart' show SharedApi, SharedListScreen, SharedListScreenState, sharedBoxesOf, sharedGroups;
 
@@ -42,7 +43,10 @@ class _AadOSAppState extends State<AadOSApp> {
   // Signed out (or the token expired): close everything above the root so the sign-in screen shows.
   void _sessionChanged() {
     final now = widget.session.signedIn;
-    if (_wasSignedIn && !now) navigatorKey.currentState?.popUntil((r) => r.isFirst);
+    if (_wasSignedIn && !now) {
+      navigatorKey.currentState?.popUntil((r) => r.isFirst);
+      LunchAlerts.clear().ignore();
+    }
     _wasSignedIn = now;
   }
 
@@ -232,6 +236,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _shake.start();
       _loadShared();
+      _dashboard.currentState?.loadLunch(); // also reschedules the lunch alerts
       _sharedTabs[_tab]?.currentState?.reload();
       _asanaTab.currentState?.reload(); // keeps the Asana badge and list current
     } else {

@@ -119,7 +119,7 @@
 <svelte:head><title>Dashboard · AadOS</title></svelte:head>
 <AppShell title="Dashboard">
 <div class="dash">
-  {#if lunch}<LunchToday {lunch} monthHref={data.lunchHref} />{:else if lunchFailed}<p class="err">Hot lunch emails couldn't be read yet. Refresh in a minute.</p>{/if}
+  {#if lunch}<LunchToday {lunch} hour={hourIn(now)} monthHref={data.lunchHref} />{:else if lunchFailed}<p class="err">Hot lunch emails couldn't be read yet. Refresh in a minute.</p>{/if}
   <!-- Hero: who/when, the one-line pulse, what's next, money pulse -->
   <section class="hero">
     <div class="hi">

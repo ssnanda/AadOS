@@ -1,14 +1,17 @@
 <script lang="ts">
-  // Dashboard: red "time to order" reminders, then today's hot lunch and the next one.
-  import type { LunchData } from '$lib/lunch';
-  let { lunch, monthHref }: { lunch: LunchData; monthHref: string } = $props();
+  // Dashboard: red "time to order" reminders, then the hot lunch for today (from 4 PM: the next day).
+  import { lunchDay, type LunchData } from '$lib/lunch';
+  let { lunch, hour, monthHref }: { lunch: LunchData; /** Hour of day in the owner's time zone. */ hour: number; monthHref: string } = $props();
   const day = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
   const left = (d: string) => Math.round((Date.parse(d) - Date.parse(lunch.today)) / 86_400_000);
   const mail = (subject: string) => `/emails?view=all&q=${encodeURIComponent(subject)}`;
-  const today = $derived(lunch.entries.filter((e) => e.date === lunch.today));
-  const nextDate = $derived(lunch.entries.find((e) => e.date > lunch.today)?.date || '');
+  // Today's lunch until 4 PM, then the next day's (Monday's over a weekend).
+  const date = $derived(lunchDay(lunch.today, hour));
+  const label = $derived(left(date) === 0 ? 'today' : left(date) === 1 ? 'tomorrow' : day(date));
+  const now = $derived(lunch.entries.filter((e) => e.date === date));
+  const nextDate = $derived(now.length ? '' : lunch.entries.find((e) => e.date > date)?.date || '');
   const next = $derived(lunch.entries.filter((e) => nextDate && e.date === nextDate));
-  const names = (list: typeof today) => list.map((e) => `${e.item} · $${e.price.toFixed(2)}`).join(', ');
+  const names = (list: LunchData['entries']) => list.map((e) => `${e.item} · $${e.price.toFixed(2)}`).join(', ');
 </script>
 
 {#each lunch.reminders as r (r.key)}{@const n = r.deadline ? left(r.deadline) : -1}
@@ -16,10 +19,10 @@
     <i>{r.deadline ? `Closes ${day(r.deadline)}${r.deadlineTime ? `, ${r.deadlineTime}` : ''}` : 'Deadline in the email'}{r.held ? ' · order is only on hold' : ''}</i>
     {#if r.deadline}<em>{n === 0 ? 'Last day' : n === 1 ? '1 day left' : `${n} days left`}</em>{/if}</a>
 {/each}
-{#if today.length || next.length || lunch.unreadable.length}
-  <a class="lunch" class:hold={[...today, ...next].some((e) => !e.paid)} href={monthHref} title="Month schedule">
+{#if now.length || next.length || lunch.unreadable.length}
+  <a class="lunch" class:hold={[...now, ...next].some((e) => !e.paid)} href={monthHref} title="Month schedule">
     <span>🍕</span>
-    <div><small>Hot lunch today</small><b>{today.length ? names(today) : 'None ordered'}</b>{#if today.some((e) => !e.paid)}<em>No receipt</em>{/if}</div>
+    <div><small>Hot lunch {label}</small><b>{now.length ? names(now) : 'None ordered'}</b>{#if now.some((e) => !e.paid)}<em>No receipt</em>{/if}</div>
     {#if next.length}<div><small>Next · {day(nextDate)}</small><b>{names(next)}</b>{#if next.some((e) => !e.paid)}<em>No receipt</em>{/if}</div>{/if}
     {#if lunch.unreadable.length}<div><small>Check</small><b class="bad">{lunch.unreadable.length} order email{lunch.unreadable.length === 1 ? '' : 's'} couldn't be read</b></div>{/if}
   </a>

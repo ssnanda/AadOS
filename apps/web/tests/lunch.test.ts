@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLunch, lunchKind, parseOpen, parseOrder, type LunchEmail } from '../src/lib/lunch.ts';
+import { buildLunch, lunchDay, lunchKind, parseOpen, parseOrder, type LunchEmail } from '../src/lib/lunch.ts';
 
 // Layouts below are assumed, not copied from a real orgsonline.org email.
 const FP = 'Lunch <fp@orgsonline.org>';
@@ -10,6 +10,13 @@ const receipt = (over: Partial<LunchEmail> = {}): LunchEmail => ({ key: 'a:2', s
 const open: LunchEmail = { key: 'a:3', subject: 'January Hot Lunch Ordering is Now Open!', sender: 'School <news@example.org>', receivedAt: '2026-12-10T15:00:00Z',
   text: 'January Hot Lunch ordering is now open, and will remain open through Thursday, December 17, at 11:59 p.m.' };
 const at = (date: string, minutes = 600) => ({ date, minutes });
+
+test('today until 4 PM, then the next day; weekends show Monday', () => {
+  assert.equal(lunchDay('2026-12-10', 15.99), '2026-12-10');
+  assert.equal(lunchDay('2026-12-10', 16), '2026-12-11');
+  assert.equal(lunchDay('2026-12-11', 16), '2026-12-14'); // Friday evening
+  assert.equal(lunchDay('2026-12-12', 9), '2026-12-14');
+});
 
 test('kinds', () => {
   assert.deepEqual([order(), receipt(), open].map(lunchKind), ['order', 'receipt', 'open']);
@@ -31,7 +38,19 @@ test('price before date is refused instead of shifted to the wrong day', () => {
 test('a hold becomes paid only with its receipt', () => {
   assert.ok(buildLunch([order()], at('2026-12-01')).entries.every((e) => !e.paid));
   assert.ok(buildLunch([order(), receipt()], at('2026-12-01')).entries.every((e) => e.paid));
-  assert.ok(buildLunch([order(), receipt({ text: 'Amount Paid: $99.00' })], at('2026-12-01')).entries.every((e) => !e.paid));
+  // A receipt from before the order pays nothing.
+  assert.ok(buildLunch([order(), receipt({ receivedAt: '2026-11-17T15:00:00Z' })], at('2026-12-01')).entries.every((e) => !e.paid));
+});
+
+test('a receipt pays the order before it even when total, order number or sender differ', () => {
+  for (const over of [{ text: 'Amount Paid: $11.25' }, { text: 'Order #: 99871 Total: $10.75' }, { text: '' }, { sender: 'Payments <no-reply@example.com>' }])
+    assert.ok(buildLunch([order(), receipt(over)], at('2026-12-01')).entries.every((e) => e.paid), JSON.stringify(over));
+});
+
+test('a loose receipt does not take an order another receipt matches exactly', () => {
+  const b = order({ key: 'b:1', receivedAt: '2026-11-18T15:02:00Z', text: 'Order #: 5513 12/03/2026 Taco $5.00 Total: $5.00' });
+  const d = buildLunch([order(), b, receipt({ key: 'r:1', receivedAt: '2026-11-18T15:04:00Z', text: 'Thanks' }), receipt({ key: 'r:2', text: 'Order #: 5513 Total: $5.00' })], at('2026-12-01'));
+  assert.ok(d.entries.every((e) => e.paid));
 });
 
 test('an abandoned hold does not duplicate the paid order', () => {
@@ -46,6 +65,7 @@ test('ordering-open reminder: deadline, then cleared by a paid order or the dead
   assert.equal(buildLunch([open, order(), receipt()], at('2026-12-11')).reminders.length, 1);
   assert.equal(buildLunch([open, jan], at('2026-12-11')).reminders[0].held, true);
   assert.equal(buildLunch([open, jan, paid], at('2026-12-11')).reminders.length, 0);
+  assert.equal(buildLunch([open, jan, { ...paid, text: 'Paid $4.75 incl. fee' }], at('2026-12-11')).reminders.length, 0);
   assert.equal(buildLunch([open], at('2026-12-17', 1439)).reminders.length, 1);
   assert.equal(buildLunch([open], at('2026-12-18')).reminders.length, 0);
 });

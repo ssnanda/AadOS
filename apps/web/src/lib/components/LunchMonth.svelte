@@ -15,7 +15,7 @@
   const mail = (subject: string) => `/emails?view=all&q=${encodeURIComponent(subject)}`;
 </script>
 
-<p class="meta"><b>{title}</b> · {entries.length} lunch{entries.length === 1 ? '' : 'es'} · ${sum.toFixed(2)}{#if holds}<em>{holds} without a receipt</em>{/if}</p>
+<p class="meta"><b>{title}</b> · {entries.length} lunch{entries.length === 1 ? '' : 'es'} · ${sum.toFixed(2)}{#if holds}<em>{holds} without a receipt</em>{/if} · Last receipt: {lunch.lastReceipt ? new Date(lunch.lastReceipt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'none found'}</p>
 {#each lunch.unreadable as e (e.key)}<p class="warn"><a href={mail(e.subject)}>{e.subject}</a> ({e.receivedAt.slice(0, 10)}) couldn't be read.</p>{/each}
 {#each lunch.mismatched as e (e.key)}<p class="warn"><a href={mail(e.subject)}>{e.subject}</a>: items read add up to ${e.sum.toFixed(2)}, the email's total is ${e.total.toFixed(2)}.</p>{/each}
 <div class="scroll"><div class="month" style="--cols:{cols}">
