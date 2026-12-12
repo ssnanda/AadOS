@@ -397,14 +397,21 @@
   // Attachments, listed per opened message and streamed through /emails/shared/attachment (PDF/PNG/JPEG open inline).
   type Att = { id: string; name: string; size: number; mime: string };
   let atts = $state<Att[]>([]), attNote = $state('');
+  const bodyText = (b: Body | null) => (b?.text || b?.html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<script\b[^>]*>[\s\S]*?<\/script>|<[^>]+>/gi, ' ') || '').replace(/&nbsp;|&#160;/gi, ' ').replace(/\s+/g, ' ').trim();
+  const compactBody = $derived(Boolean(body && atts.length && bodyText(body).length <= 300));
+  const emptyBody = $derived(Boolean(body && atts.length && !bodyText(body)));
   // PDFs and PNG/JPEG preview inline, in place of the email body; everything else downloads.
   let preview = $state<Att | null>(null);
   const kindOf = (a: Att): 'pdf' | 'image' | '' => /pdf/i.test(a.mime) || /\.pdf$/i.test(a.name) ? 'pdf' : /^image\/(png|jpe?g)/i.test(a.mime) || /\.(png|jpe?g)$/i.test(a.name) ? 'image' : '';
+  const senderAddress = (m: Msg) => (m.from.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] || '').toLowerCase();
   async function loadAtts(m: Msg) {
     atts = []; attNote = ''; preview = null;
     try {
       const r = await fetch(`/emails/shared/attachment?${new URLSearchParams(call(m))}`).then((x) => x.json());
-      if (open?.id === m.id) { atts = r.attachments || []; attNote = r.note || ''; }
+      if (open?.id === m.id) {
+        atts = r.attachments || []; attNote = r.note || '';
+        if (senderAddress(m) === 'sandip.smtp@itspector.com') preview = atts.find((a) => kindOf(a)) || null;
+      }
     } catch { if (open?.id === m.id) attNote = 'Attachments could not be loaded.'; }
   }
   const attUrl = (a: Att, dl = false) => open ? `/emails/shared/attachment?${new URLSearchParams({ ...call(open), att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
@@ -558,10 +565,10 @@
           {#if isPaymentBox(o.box)}<div class="grp status">{#each PAYMENT_STATUSES as { key, name: label } (key)}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
-      <div class="paneBody"><div class="messageBody">{#if body?.note}<p class="note">{body.note}</p>{/if}
+      <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>{#if body?.note}<p class="note">{body.note}</p>{/if}
         {#if preview}{@const pv = preview}<div class="pvbar"><button onclick={() => (preview = null)} title="Back to email (Esc)">← Email</button><strong>{pv.name}</strong><a href={attUrl(pv)} target="_blank" rel="noopener noreferrer">Open in new tab</a><a href={attUrl(pv, true)} download={pv.name}>Download</a></div>
           {#if kindOf(pv) === 'image'}<div class="pvimg"><img src={attUrl(pv)} alt={pv.name}></div>{:else}<iframe title={pv.name} src={attUrl(pv)}></iframe>{/if}
-        {:else if !body}<p class="muted pad">Loading…</p>{:else}<iframe title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}
+        {:else if !body}<p class="muted pad">Loading…</p>{:else if !emptyBody}<iframe class="emailBody" title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}
         {#if atts.length || attNote}<div class="atts">{#if atts.length}<b>{atts.length} attachment{atts.length === 1 ? '' : 's'}</b>{/if}{#each atts as a, i (a.id || `n${i}`)}<span class="att">{#if a.id}{#if kindOf(a)}<button class="nm" class:on={preview?.id === a.id} onclick={() => (preview = preview?.id === a.id ? null : a)} title="Preview">{kindOf(a) === 'pdf' ? '📄' : '🖼'} {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</button><a class="dl" href={attUrl(a)} target="_blank" rel="noopener noreferrer" title="Open in new tab" aria-label={`Open ${a.name} in new tab`}>↗</a>{:else}<a href={attUrl(a, true)} title="Download">📎 {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</a>{/if}<a class="dl" href={attUrl(a, true)} download={a.name} title="Download" aria-label={`Download ${a.name}`}>⬇</a>{:else}<span title="Download unavailable">{a.name.toLowerCase().endsWith(".pdf") ? '📄' : '📎'} {a.name}</span>{/if}</span>{/each}{#if attNote}<small class="muted">{attNote}</small>{/if}</div>{/if}</div>
         {#if moreOpen}<SharedRelatedPanel item={o} activeId={o.mid} initial={msgs.filter((m) => bk(m) === bk(o)).map((m) => ({ ...m, id: m.mid }))} accountId={o.accountId} address={o.address} onopen={(r) => show(adopt([{ threadCount: 0, ...r, accountId: o.accountId, address: o.address, box: o.box }])[0])} onchanged={(op, ids, read) => relatedChanged(o, op, ids, read)} onclose={() => (moreOpen = false)} />{/if}
       </div>
@@ -594,7 +601,7 @@
   .pane header{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}.pane header>div:not(.acts){min-width:0}.pane h3{margin:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pane header>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8a95a8}.acts{grid-column:1/-1;display:flex;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;align-items:center;gap:6px 10px;padding-top:7px;scrollbar-width:thin}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .grp{display:flex;gap:4px;align-items:center;flex:none}.grp+.grp{padding-left:10px;border-left:1px solid #e4e9f2}.grp.status{justify-content:flex-start}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px 0 0 7px}.pair .alt{border-radius:0 7px 7px 0;border-left-width:0;font-size:12px;opacity:.85}.pair .alt:hover{opacity:1}
-  .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
+  .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.messageBody.compact>iframe.emailBody{flex:0 0 140px;min-height:80px}.messageBody.empty>.atts{border-top:0}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;color:var(--c);border:1px dashed color-mix(in srgb,var(--c) 55%,#fff);background:color-mix(in srgb,var(--c) 7%,#fff);white-space:nowrap;cursor:pointer}.guess:hover{background:color-mix(in srgb,var(--c) 18%,#fff)}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av,.tile .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
