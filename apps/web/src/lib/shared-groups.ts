@@ -52,6 +52,7 @@ export const PAYMENT_STATUSES = [
   { key: 'paid', name: 'PAID', color: '#2a9d5c' },
   { key: 'autopay', name: 'AUTOPAY', color: '#2f7cf6' },
   { key: 'contract', name: 'CONTRACT', color: '#6a4fe0' },
+  { key: 'quote', name: 'QUOTE', color: '#e8862a' },
   { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
 ];
 export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);

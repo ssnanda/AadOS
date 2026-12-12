@@ -1,239 +1,407 @@
 #!/usr/bin/env bash
-# AadOS release: works out what changed since the last OpenShift deploy and the last published IPA, asks a few
-# Enter-to-accept questions up front (version bump, deploy OpenShift?, publish IPA?), then runs unattended:
+# release-all.sh — one command to release AadOS (same look and menu as ~/Projects/ajwp/release-all.sh).
 #
-#   OpenShift (web/API)  ./bin/oc-deploy.sh   ┐ in parallel (cluster build vs. local Xcode build), one log each
-#   Mobile publish       ./bin/build-ipa.sh   ┘ (altstore.json + rolling GitHub release "ios-latest")
+#   1. Works out what changed since the last OpenShift deploy and the last published IPA, and shows it in one table.
+#   2. Asks one numbered question (bump + release / no bump / choose / stop). Nothing changes before you answer.
+#   3. Checks the logins it needs, bumps once (bin/bump.sh), then runs unattended, both at the same time:
+#        OpenShift (web/API)  ./bin/oc-deploy.sh
+#        Mobile app           ./bin/build-ipa.sh   (altstore.json + rolling GitHub release "ios-latest")
+#   4. Ends with a summary box. Full output is only in the logs; a failure shows its error and its log.
 #
-# --local-first keeps the careful flow instead: deploy, then a local test IPA, a pause to install it, then publish.
+# Usage:
+#   ./release-all.sh                 table, then ask
+#   ./release-all.sh --status        the table and the changed files; releases nothing (--dry-run works too)
+#   ./release-all.sh --yes           bump patch and release, no question
+#   ./release-all.sh --bump minor    patch|minor|major, no question
+#   ./release-all.sh -nb             no version bump, no question (--no-bump works too)
+#   ./release-all.sh --web           release OpenShift even if unchanged   (--no-web skips it)
+#   ./release-all.sh --mobile        release the IPA even if unchanged     (--no-mobile skips it)
+#   ./release-all.sh --local-first   deploy, build a local test IPA, wait while you install it, then publish
+#   ./release-all.sh --mark-live     only move the openshift-live tag to HEAD (you deployed outside this script)
+#   ./release-all.sh --help
 #
+# Logs: build/release/<timestamp>/
+
 # What counts as changed: commits since the marker tag plus uncommitted files.
-#   OpenShift marker: tag "openshift-live", moved to HEAD by this script after a successful deploy.
-#   Mobile marker:    tag "ios-latest", moved by build-ipa.sh when it publishes.
-# Surfaces (AGENTS.md): apps/web, apps/api, openshift, charts → OpenShift; apps/mobile → IPA;
-# docs, *.md, bin, VERSION, altstore.json, apps/zillow-helper, CI and local-only files → neither.
-set -Eeuo pipefail
+#   OpenShift: tag "openshift-live", moved by this script after a successful deploy.
+#   Mobile:    tag "ios-latest", moved by build-ipa.sh when it publishes.
+# Surfaces (AGENTS.md): see surface_of below. No marker yet counts as changed.
+set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 LIVE_TAG='openshift-live'
 IPA_TAG='ios-latest'
+SITE='https://os.aadnanda.com'
+LOGS="$ROOT/build/release/$(date +%Y%m%d-%H%M%S)"
 
-usage() {
-  cat <<'USAGE'
-Usage: ./release-all.sh [options]
-
-Detects what needs rebuilding, asks up front (Enter accepts), then runs oc-deploy.sh and build-ipa.sh in parallel.
-
-  --dry-run      Show what changed and what would run; change nothing
-  --web          Force the OpenShift deployment
-  --mobile       Force the IPA build
-  --no-web       Skip OpenShift even if it changed
-  --no-mobile    Skip the IPA even if it changed
-  --local-first  Careful flow: deploy, local test IPA, pause to install it, then publish (sequential)
-  --mark-live    Only move the openshift-live tag to HEAD (when you deployed outside this script)
-  -h, --help     Show this help
-USAGE
-}
+# ── look ────────────────────────────────────────────────────────────────────────
 
 # Colours only on a terminal.
-if [[ -t 1 ]]; then B=$'\033[1m' D=$'\033[2m' R=$'\033[31m' G=$'\033[32m' Y=$'\033[33m' C=$'\033[36m' N=$'\033[0m'; else B='' D='' R='' G='' Y='' C='' N=''; fi
-STARTED=$SECONDS
-HEAD_BEFORE="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+if [[ -t 1 ]]; then
+  B=$'\033[1m' D=$'\033[90m' R=$'\033[1;31m' G=$'\033[1;32m' Y=$'\033[1;33m' C=$'\033[36m' H=$'\033[1;34m' N=$'\033[0m'
+else B='' D='' R='' G='' Y='' C='' H='' N=''; fi
+COLS="${COLUMNS:-$(tput cols 2>/dev/null || echo 100)}"
+[[ "$COLS" =~ ^[0-9]+$ ]] || COLS=100
 
-# box COLOUR TITLE LINE… → a rounded rectangle, sized to the longest line.
+# Pad and clip by characters, not bytes (✓, → and … are multi-byte), before colouring.
+pad()   { local n=$(( $2 - ${#1} )); printf '%s%*s' "$1" $(( n > 0 ? n : 0 )) ''; }
+clip()  { if (( ${#1} > $2 )); then printf '%s…' "${1:0:$(( $2 - 1 ))}"; else printf '%s' "$1"; fi; }
+rule()  { printf '%*s' "$1" '' | sed 's/ /─/g'; }
+secs()  { if (( $1 >= 60 )); then echo "$(( $1 / 60 ))m $(( $1 % 60 ))s"; else echo "$1s"; fi; }
+plural(){ if [[ "$1" == 1 ]]; then echo "1 $2"; else echo "$1 $2s"; fi; }
+note()  { printf '  %s⚠%s %s\n' "$Y" "$N" "$*"; }
+
+# box COLOUR TITLE "g|text" "r|text" "y|text" "d|text" "n|text" … → rounded box sized to its longest line.
 box() {
-  local colour="$1" title="$2" width=0 line; shift 2
-  for line in "$title" "$@"; do (( ${#line} > width )) && width=${#line}; done
-  local bar; bar="$(printf '%*s' $((width + 2)) '' | sed 's/ /─/g')"
-  printf '\n%s╭%s╮%s\n' "$colour" "$bar" "$N"
-  # Pad by characters, not bytes (printf %-*s miscounts ✓, —, → and other multi-byte characters).
-  local pad; pad() { printf '%*s' $((width - ${#1})) ''; }
-  printf '%s│%s %s%s%s%s %s│%s\n' "$colour" "$N" "$B$colour" "$title" "$N" "$(pad "$title")" "$colour" "$N"
-  printf '%s├%s┤%s\n' "$colour" "$bar" "$N"
-  for line in "$@"; do printf '%s│%s %s%s %s│%s\n' "$colour" "$N" "$line" "$(pad "$line")" "$colour" "$N"; done
-  printf '%s╰%s╯%s\n\n' "$colour" "$bar" "$N"
+  local col="$1" title="$2" l t c w max=$(( COLS > 40 ? COLS - 6 : 74 )); shift 2
+  w=${#title}
+  for l in "$@"; do t="${l#?|}"; (( ${#t} > w )) && w=${#t}; done
+  (( w > max )) && w=$max
+  printf '\n%s╭%s╮%s\n' "$col" "$(rule $((w + 2)))" "$N"
+  printf '%s│%s %s%s %s│%s\n' "$col" "$N" "$col$(pad "$title" "$w")" "$N" "$col" "$N"
+  printf '%s├%s┤%s\n' "$col" "$(rule $((w + 2)))" "$N"
+  for l in "$@"; do
+    t="$(clip "${l#?|}" "$w")"
+    case "$l" in g\|*) c="$G" ;; r\|*) c="$R" ;; y\|*) c="$Y" ;; d\|*) c="$D" ;; *) c='' ;; esac
+    printf '%s│%s %s%s%s %s│%s\n' "$col" "$N" "$c" "$(pad "$t" "$w")" "$N" "$col" "$N"
+  done
+  printf '%s╰%s╯%s\n\n' "$col" "$(rule $((w + 2)))" "$N"
 }
-elapsed() { local s=$((SECONDS - STARTED)); printf '%dm %02ds' $((s / 60)) $((s % 60)); }
+stop() { box "$R" "✗ STOPPED — NOTHING RELEASED" "$@"; exit 1; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
-# failed STEP HINT… → red box: what failed, what already happened (a bump/push is not undone), where to look.
-failed() {
-  local step="$1"; shift
-  local now; now="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
-  local lines=("Step:     $step" "Version:  $(tr -d '[:space:]' < VERSION 2>/dev/null)")
-  [[ -n "$now" && "$now" != "$HEAD_BEFORE" ]] && lines+=("Pushed:   $HEAD_BEFORE → $now (bump/commit already on GitHub)")
-  lines+=("$@" "Time:     $(elapsed)")
-  box "$R" "✗ RELEASE FAILED" "${lines[@]}"
-  exit 1
-}
-fail() { box "$R" "✗ STOPPED" "$*"; exit 1; }
-say() { printf '\n%s▶ %s%s\n' "$B$C" "$*" "$N"; }
-# Running ./release-all.sh is the decision to release: prompts only pause between steps, and Enter means yes.
-ask() { local reply; printf '%s [Y/n] ' "$1"; read -r reply; [[ ! "$reply" =~ ^[Nn]([Oo])?$ ]]; }
+# ── options ─────────────────────────────────────────────────────────────────────
 
-DRY=false FORCE_WEB=false FORCE_MOBILE=false NO_WEB=false NO_MOBILE=false LOCAL_FIRST=false MARK_ONLY=false
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY=true ;;
-    --web) FORCE_WEB=true ;;
-    --mobile) FORCE_MOBILE=true ;;
-    --no-web) NO_WEB=true ;;
-    --no-mobile) NO_MOBILE=true ;;
+STATUS=false YES=false LOCAL_FIRST=false MARK_ONLY=false BUMP='' # BUMP: patch|minor|major|none, '' = ask
+FORCE=(false false) SKIP=(false false)                          # 0 = OpenShift, 1 = mobile
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --status|--dry-run) STATUS=true ;;
+    --yes|-y) YES=true ;;
+    --bump) BUMP="${2:-}"; [[ "$BUMP" =~ ^(patch|minor|major)$ ]] || stop 'r|--bump must be patch, minor or major.'; shift ;;
+    -nb|--no-bump) BUMP=none ;;
+    --web) FORCE[0]=true ;;
+    --mobile) FORCE[1]=true ;;
+    --no-web) SKIP[0]=true ;;
+    --no-mobile) SKIP[1]=true ;;
     --local-first) LOCAL_FIRST=true ;;
     --mark-live) MARK_ONLY=true ;;
     -h|--help) usage; exit 0 ;;
-    *) usage; fail "Unknown option: $arg" ;;
+    *) stop "r|Unknown option: $1" 'd|See ./release-all.sh --help' ;;
   esac
+  shift
 done
 
-command -v git >/dev/null || fail 'git is required.'
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail 'Run this from the AadOS git repository.'
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || stop 'r|This is not a git repository.'
 
-mark_live() {
-  git tag -f "$LIVE_TAG" HEAD >/dev/null
-  git push -f origin "refs/tags/$LIVE_TAG" >/dev/null 2>&1 || echo "WARNING: could not push tag $LIVE_TAG (it is set locally)."
-  echo "Marked $(git rev-parse --short HEAD) as live on OpenShift ($LIVE_TAG)."
-}
-if [[ "$MARK_ONLY" == true ]]; then mark_live; exit 0; fi
+# mark_live COMMIT → move the marker here and on GitHub; non-zero when GitHub did not get it.
+mark_live() { git tag -f "$LIVE_TAG" "$1" >/dev/null && git push -f origin "refs/tags/$LIVE_TAG" >/dev/null 2>&1; }
+if [[ "$MARK_ONLY" == true ]]; then
+  if mark_live HEAD; then printf '  %s✓%s %s is marked as live on OpenShift.\n' "$G" "$N" "$(git rev-parse --short HEAD)"; exit 0; fi
+  note "Could not push the $LIVE_TAG tag to GitHub."; exit 1
+fi
 
-# Latest markers from GitHub (quiet; works offline with the local tags).
-git fetch --quiet --force origin "refs/tags/$LIVE_TAG:refs/tags/$LIVE_TAG" 2>/dev/null || true
-git fetch --quiet --force origin "refs/tags/$IPA_TAG:refs/tags/$IPA_TAG" 2>/dev/null || true
+# ── what changed ────────────────────────────────────────────────────────────────
 
-# surface_of PATH → web | mobile | none | other
-surface_of() {
+# Latest markers from GitHub; offline or slow, the local tags are used.
+for t in "$LIVE_TAG" "$IPA_TAG"; do
+  GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 20 \
+    git fetch --quiet --force origin "refs/tags/$t:refs/tags/$t" </dev/null >/dev/null 2>&1 || true
+done
+
+surface_of() { # PATH → web | mobile | zillow | none | other
   case "$1" in
     apps/mobile/*) echo mobile ;;
     apps/web/*|apps/api/*|openshift/*|charts/*) echo web ;;
-    docs/*|*.md|bin/*|VERSION|altstore.json|apps/zillow-helper/*|.github/*|compose.yaml|.env.example|.editorconfig|.gitignore|.DS_Store|*/.DS_Store|build/*|release-all.sh) echo none ;;
+    apps/zillow-helper/*) echo zillow ;;
+    docs/*|*.md|bin/*|VERSION|altstore.json|.github/*|compose.yaml|.env.example|.editorconfig|.gitignore|.DS_Store|*/.DS_Store|build/*|release-all.sh) echo none ;;
     *) echo other ;;
   esac
 }
-
-# changed_since TAG → paths changed in commits since TAG plus uncommitted/untracked paths (one per line, unique).
-changed_since() {
+changed_since() { # TAG → paths changed in commits since TAG plus uncommitted ones
   { git diff --name-only "$1" HEAD 2>/dev/null
     git status --porcelain --untracked-files=all | sed -E 's/^.{3}//; s/^.* -> //'
   } | sed '/^$/d' | sort -u
 }
+only() { local f; while IFS= read -r f; do [[ "$(surface_of "$f")" == "$1" ]] && echo "$f"; done; return 0; }
+version_at() { git show "$1:VERSION" 2>/dev/null | tr -d '[:space:]'; }
+next_version() { # PART → VERSION after that bump
+  local a b c; IFS=. read -r a b c <<< "$VERSION"
+  case "$1" in major) echo "$((a + 1)).0.0" ;; minor) echo "$a.$((b + 1)).0" ;; patch) echo "$a.$b.$((c + 1))" ;; *) echo "$VERSION" ;; esac
+}
 
-# summarize LABEL TAG SURFACE → sets NEED (true/false/unknown) and prints the relevant files.
-summarize() {
-  local label="$1" tag="$2" want="$3" files count
-  if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    NEED=unknown
-    echo "$label: no '$tag' marker yet; releasing (the marker is set after this run)."
-    return
-  fi
-  files="$(changed_since "$tag" | while read -r f; do [[ "$(surface_of "$f")" == "$want" ]] && echo "$f"; done || true)"
-  count="$(printf '%s' "$files" | grep -c . || true)"
-  if [[ "$count" -gt 0 ]]; then
-    NEED=true
-    echo "$label: $count changed file(s) since $tag ($(git rev-parse --short "$tag"))"
-    printf '%s\n' "$files" | head -15 | sed 's/^/    /'
-    if [[ "$count" -gt 15 ]]; then echo "    … and $((count - 15)) more"; fi
+VERSION="$(tr -d '[:space:]' < VERSION)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "r|VERSION is not valid: '$VERSION'"
+DIRTY=false; [[ -n "$(git status --porcelain --untracked-files=normal)" ]] && DIRTY=true
+# bump.sh only has something to do when there are uncommitted changes; committed work is released at its own version.
+target_version() { if [[ "$DIRTY" == true ]]; then next_version "${BUMP:-patch}"; else echo "$VERSION"; fi; }
+
+NAME=('OpenShift' 'Mobile app') TAGS=("$LIVE_TAG" "$IPA_TAG") WANT=(web mobile) JOB=(oc-deploy build-ipa)
+OLD=('' '') FILES=('' '') COUNT=(0 0) DO=(false false)
+for i in 0 1; do
+  if git rev-parse -q --verify "refs/tags/${TAGS[$i]}" >/dev/null; then
+    OLD[$i]="$(version_at "${TAGS[$i]}")"
+    FILES[$i]="$(changed_since "${TAGS[$i]}" | only "${WANT[$i]}")"
+    COUNT[$i]="$(printf '%s' "${FILES[$i]}" | grep -c .)"
+    (( COUNT[i] > 0 )) && DO[$i]=true
   else
-    NEED=false
-    echo "$label: no changes since $tag ($(git rev-parse --short "$tag"))"
+    DO[$i]=true   # never released from here: release it, which sets the marker
   fi
+  [[ "${FORCE[$i]}" == true ]] && DO[$i]=true
+  [[ "${SKIP[$i]}" == true ]] && DO[$i]=false
+done
+
+# Another release of this project (this script or one of the two it runs)? Suspended ones (Ctrl+Z) do not count.
+running_release() {
+  local pid cmd
+  for pid in $(pgrep -f 'release-all\.sh|bin/oc-deploy\.sh|bin/build-ipa\.sh' 2>/dev/null); do
+    [[ "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
+    [[ "$(ps -o stat= -p "$pid" 2>/dev/null)" == T* ]] && continue
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null)"
+    [[ "$cmd" =~ ^([^ ]*/)?bash\  ]] || continue
+    [[ "$cmd" =~ --(status|dry-run|help) ]] && continue
+    [[ "$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)" == "$ROOT" ]] && { echo "$pid"; return; }
+  done
 }
+RUNNING="$(running_release)"
 
-say 'What changed'
-summarize 'OpenShift (web/API)' "$LIVE_TAG" web; WEB="$NEED"
-summarize 'Mobile app (IPA)   ' "$IPA_TAG" mobile; MOBILE="$NEED"
+# ── table ───────────────────────────────────────────────────────────────────────
 
-# Changes that ship nowhere automatically, so they are not forgotten.
-ALL_CHANGED="$( { changed_since "${LIVE_TAG}" 2>/dev/null || true; changed_since "${IPA_TAG}" 2>/dev/null || true; } | sort -u )"
-if printf '%s\n' "$ALL_CHANGED" | grep -q '^apps/zillow-helper/'; then
-  echo 'Zillow helper extension changed: reload it in the browser yourself (not part of this release).'
+W=(14 20 12)
+line() { printf '  %s%s%s%s%s%s%s%s\n' "$D" "$1" "$(rule $((W[0] + 2)))" "$2" "$(rule $((W[1] + 2)))" "$2" "$(rule $((W[2] + 2)))" "$3$N"; }
+cell() { printf ' %s%s%s %s│%s' "$1" "$(pad "$2" "$3")" "$N" "$D" "$N"; }
+row()  { printf '  %s│%s' "$D" "$N"; cell "$1" "$2" "${W[0]}"; cell "$3" "$4" "${W[1]}"; cell "$5" "$6" "${W[2]}"; echo; }
+
+printf '\n%s━━%s %sAADOS RELEASE CHECK%s %s━━%s\n\n' "$H" "$N" "$B" "$N" "$H" "$N"
+line '┌' '┬' '┐'
+row "$H" PRODUCT "$H" VERSION "$H" STATUS
+for i in 0 1; do
+  line '├' '┼' '┤'
+  old="${OLD[$i]:-new}" new="$(target_version)" arrow=''
+  [[ "$old" != "$new" ]] && arrow="→$new"
+  if [[ "${DO[$i]}" == true ]]; then row "$B" "▲ ${NAME[$i]}" "$C" "$old$arrow" "$Y" PENDING
+  elif [[ "${SKIP[$i]}" == true && ${COUNT[$i]} -gt 0 ]]; then row "$B" "– ${NAME[$i]}" "$D" "$old" "$D" SKIPPED
+  else row "$B" "✓ ${NAME[$i]}" "$D" "$old" "$G" 'UP TO DATE'; fi
+done
+line '└' '┴' '┘'
+
+# Changes that ship nowhere by themselves, so they are not forgotten.
+ALL="$( { changed_since "$LIVE_TAG"; changed_since "$IPA_TAG"; } | sort -u)"
+OTHER="$(printf '%s\n' "$ALL" | sed '/^$/d' | only other)"
+[[ -n "$(printf '%s\n' "$ALL" | only zillow)" ]] && note 'Zillow helper changed: reload the extension in the browser yourself.'
+[[ -n "$OTHER" ]] && note "Not released by this script: $(clip "$(printf '%s' "$OTHER" | tr '\n' ' ')" $(( COLS > 60 ? COLS - 34 : 40 )))"
+[[ -n "$RUNNING" ]] && note "A release is already running (pid $RUNNING)."
+echo
+
+if [[ "$STATUS" == true ]]; then
+  for i in 0 1; do
+    (( COUNT[i] == 0 )) && continue
+    printf '  %s%s%s  %s%s changed%s\n' "$B" "${NAME[$i]}" "$N" "$D" "$(plural "${COUNT[$i]}" file)" "$N"
+    printf '%s\n' "${FILES[$i]}" | head -15 | sed 's/^/    /'
+    (( COUNT[i] > 15 )) && printf '    %s… and %s more%s\n' "$D" $(( COUNT[i] - 15 )) "$N"
+    echo
+  done
+  exit 0
 fi
-OTHER="$(printf '%s\n' "$ALL_CHANGED" | while read -r f; do [[ -n "$f" && "$(surface_of "$f")" == other ]] && echo "$f"; done || true)"
-if [[ -n "$OTHER" ]]; then echo 'Changed files outside every surface (not deployed by this script):'; printf '%s\n' "$OTHER" | head -10 | sed 's/^/    /'; fi
+if [[ -n "$RUNNING" ]]; then echo "  ${Y}Nothing new was started.${N} Wait for it to finish, then run this again."; echo; exit 3; fi
+if [[ "${DO[0]}" != true && "${DO[1]}" != true ]]; then
+  echo "  ${G}✓ Nothing to release.${N}  ${D}Release anyway: --web or --mobile${N}"; echo; exit 0
+fi
 
-# Decide. --no-* wins, then --web/--mobile, then what changed (no marker = release).
-decide() {
-  local need="$1" force="$2" skip="$3" label="$4"
-  if [[ "$skip" == true ]]; then echo false; return; fi
-  if [[ "$force" == true ]]; then echo true; return; fi
-  # No marker yet (first run): release it; the marker is set afterwards, so later runs compare against it.
-  if [[ "$need" == unknown ]]; then echo true; return; fi
-  echo "$need"
+# ── one question ────────────────────────────────────────────────────────────────
+
+cancel() { echo "  Stopped. Nothing was changed."; exit 0; }
+# pick MAX → the number typed (Enter = 1); end of input stops.
+pick() {
+  while :; do
+    printf '  Choose [1-%s, Enter = 1]: ' "$1" >&2; read -r REPLY || { echo >&2; cancel; }
+    REPLY="${REPLY:-1}"
+    [[ "$REPLY" =~ ^[1-9]$ ]] && (( REPLY <= $1 )) && return
+    echo "  Type a number from 1 to $1."
+  done
 }
-DO_WEB="$(decide "$WEB" "$FORCE_WEB" "$NO_WEB" 'OpenShift')"
-DO_MOBILE="$(decide "$MOBILE" "$FORCE_MOBILE" "$NO_MOBILE" 'Mobile app')"
-
-yn() { case "$1" in true) echo YES ;; false) echo NO ;; *) echo UNKNOWN ;; esac; }
-if [[ "$DRY" == true ]]; then box "$Y" "DRY RUN — nothing changed" "OpenShift: $(yn "$DO_WEB")" "Mobile:    $(yn "$DO_MOBILE")"; exit 0; fi
-
-# Up-front questions (Enter accepts the detected answer); nothing runs until they are answered.
-say 'Release'
-choose() { # LABEL DETECTED → true/false
-  local reply hint; [[ "$2" == true ]] && hint='Y/n' || hint='y/N'
-  printf '  %s? [%s] ' "$1" "$hint" >&2; read -r reply
-  if [[ -z "$reply" ]]; then echo "$2"; elif [[ "$reply" =~ ^[Yy] ]]; then echo true; else echo false; fi
+ask() { # QUESTION DEFAULT(true|false) → status 0 for yes
+  local hint='y/N' reply; [[ "$2" == true ]] && hint='Y/n'
+  printf '  %s [%s] ' "$1" "$hint"; read -r reply || { echo; cancel; }
+  if [[ -z "$reply" ]]; then [[ "$2" == true ]]; else [[ "$reply" =~ ^[Yy] ]]; fi
 }
-DO_WEB="$(choose 'Deploy OpenShift (web/API)' "$DO_WEB")"
-DO_MOBILE="$(choose "Publish mobile IPA$( [[ "$LOCAL_FIRST" == true ]] && echo ' (local test build first)')" "$DO_MOBILE")"
-if [[ "$DO_WEB" != true && "$DO_MOBILE" != true ]]; then box "$G" "✓ NOTHING TO RELEASE" "OpenShift and the mobile app are up to date."; exit 0; fi
+choose_each() {
+  local i
+  for i in 0 1; do if ask "Release ${NAME[$i]}?" "${DO[$i]}"; then DO[$i]=true; else DO[$i]=false; fi; done
+  [[ "${DO[0]}" == true || "${DO[1]}" == true ]] || cancel
+  [[ "$DIRTY" == true ]] || return 0
+  echo "  1) Patch  $(next_version patch)  [Enter]"; echo "  2) Minor  $(next_version minor)"; echo "  3) Major  $(next_version major)"; echo "  4) No bump"
+  pick 4; case "$REPLY" in 1) BUMP=patch ;; 2) BUMP=minor ;; 3) BUMP=major ;; 4) BUMP=none ;; esac
+}
 
-# Version bump once, here (its own Enter = patch prompt), so both scripts see a clean tree and share one version.
-if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
-  say 'Version bump (bin/bump.sh)'
-  ./bin/bump.sh --if-dirty || failed 'Version bump (bin/bump.sh)' 'Result:   nothing deployed or published'
+if [[ -z "$BUMP" && "$YES" != true ]]; then
+  echo "${B}What do you want to do?${N}"
+  if [[ "$DIRTY" == true ]]; then
+    echo "  1) Bump to ${B}$(next_version patch)${N} and release  [Enter]"
+    echo "  2) Release, no bump"
+    echo "  3) Choose one by one"
+    echo "  4) Stop"
+    pick 4
+    case "$REPLY" in 1) BUMP=patch ;; 2) BUMP=none ;; 3) choose_each ;; 4) cancel ;; esac
+  else
+    echo "  1) Release ${B}$VERSION${N}  [Enter]"
+    echo "  2) Choose one by one"
+    echo "  3) Stop"
+    pick 3
+    case "$REPLY" in 2) choose_each ;; 3) cancel ;; esac
+  fi
+fi
+BUMP="${BUMP:-patch}"
+
+# ── logins and tools, before anything is committed ──────────────────────────────
+
+PROBLEMS=()
+if [[ "${DO[0]}" == true ]]; then
+  if ! command -v oc >/dev/null; then PROBLEMS+=('r|The oc command is missing.')
+  elif ! oc whoami >/dev/null 2>&1; then PROBLEMS+=('r|Not logged in to OpenShift.' 'n|  Run: oc login'); fi
+fi
+if [[ "${DO[1]}" == true ]]; then
+  command -v flutter >/dev/null || PROBLEMS+=('r|The flutter command is missing.')
+  if ! command -v gh >/dev/null; then PROBLEMS+=('r|The gh command (GitHub CLI) is missing.')
+  elif ! gh auth status >/dev/null 2>&1; then PROBLEMS+=('r|Not logged in to GitHub.' 'n|  Run: gh auth login'); fi
+fi
+(( ${#PROBLEMS[@]} )) && stop "${PROBLEMS[@]}"
+
+# ── run ─────────────────────────────────────────────────────────────────────────
+
+mkdir -p "$LOGS"
+STARTED=$SECONDS
+echo
+# The line that explains a failure: the script's own ERROR line, else the first thing that looks like one.
+error_in() {
+  local e; e="$(grep -E '^ERROR' "$1" 2>/dev/null | tail -1)"
+  [[ -n "$e" ]] || e="$(grep -m1 -E 'rror:|Failed|failed|fatal:' "$1" 2>/dev/null)"
+  [[ -n "$e" ]] || e="$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1)"
+  printf '%s' "$e" | tr -d '\r' | sed $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/^[[:space:]]*//; s/^ERROR: //'
+}
+
+# Bump once here, so both scripts see a clean tree and share one version.
+if [[ "$DIRTY" == true ]]; then
+  before="$(git rev-parse HEAD)"
+  if ! ./bin/bump.sh --if-dirty "$BUMP" </dev/null >"$LOGS/bump.log" 2>&1; then
+    lines=("r|$(error_in "$LOGS/bump.log")")
+    [[ "$(git rev-parse HEAD)" != "$before" ]] && lines+=('y|It was committed on this Mac but may not be on GitHub.')
+    stop "${lines[@]}" "d|log: ${LOGS#"$ROOT"/}/bump.log"
+  fi
+  VERSION="$(tr -d '[:space:]' < VERSION)"
+  printf '  %s✓%s %s  %s\n' "$G" "$N" "$(pad 'Version' 10)" "$VERSION pushed to GitHub"
 fi
 DEPLOY_SHA="$(git rev-parse HEAD)"
-LOGS="$ROOT/build/release"; mkdir -p "$LOGS"
-WEB_LOG="$LOGS/oc-deploy.log" IPA_LOG="$LOGS/build-ipa.log"
 
-mark_live_at() { git tag -f "$LIVE_TAG" "$1" >/dev/null; git push -f origin "refs/tags/$LIVE_TAG" >/dev/null 2>&1 || echo "WARNING: could not push tag $LIVE_TAG (set locally)."; }
+PID=('' '') RC=('' '') TOOK=(0 0)
+# Current step of a job, from the scripts' own progress lines (not the thousands of build lines around them).
+step_of() {
+  local s; s="$(grep -E '^(Building|Verifying|Cleaning up|Creating|AltStore manifest|GitHub)' "$1" 2>/dev/null | tail -1)"
+  case "$s" in
+    'Building native'*) s='building the app' ;;
+    Building*-api*) s='building api' ;;
+    Building*-web*) s='building web' ;;
+    Verifying*) s='starting the new version' ;;
+    'AltStore manifest'*|GitHub*) s='publishing' ;;
+    *) s='preparing' ;;
+  esac
+  echo "$s"
+}
+show() { # INDEX → its status line
+  local i="$1" n; n="$(pad "${NAME[$i]}" 10)"
+  if [[ -z "${RC[$i]}" ]]; then printf '  %s⟳%s %s  %s%s%s' "$C" "$N" "$n" "$D" "$(step_of "$LOGS/${JOB[$i]}.log")" "$N"
+  elif [[ "${RC[$i]}" == 0 ]]; then printf '  %s✓%s %s  %sdone%s %sin %s%s' "$G" "$N" "$n" "$G" "$N" "$D" "$(secs "${TOOK[$i]}")" "$N"
+  else printf '  %s✗ %s  failed%s %safter %s%s' "$R" "$n" "$N" "$D" "$(secs "${TOOK[$i]}")" "$N"; fi
+}
+# run_jobs INDEX… [-- build-ipa arguments] → runs them at the same time, one live line each; sets RC and TOOK.
+run_jobs() {
+  local list=() i alive drawn=false t0=$SECONDS
+  while [[ $# -gt 0 && "$1" != -- ]]; do list+=("$1"); shift; done
+  [[ "${1:-}" == -- ]] && shift
+  for i in "${list[@]}"; do
+    RC[$i]=''
+    if [[ $i == 0 ]]; then ./bin/oc-deploy.sh </dev/null >"$LOGS/${JOB[$i]}.log" 2>&1 &
+    else ./bin/build-ipa.sh ${1+"$@"} </dev/null >"$LOGS/${JOB[$i]}.log" 2>&1 & fi
+    PID[$i]=$!
+  done
+  while :; do
+    alive=0
+    for i in "${list[@]}"; do
+      [[ -n "${RC[$i]}" ]] && continue
+      if kill -0 "${PID[$i]}" 2>/dev/null; then alive=$((alive + 1)); continue; fi
+      wait "${PID[$i]}"; RC[$i]=$?; TOOK[$i]=$((SECONDS - t0))
+      [[ -t 1 ]] || { show "$i"; echo; }
+    done
+    if [[ -t 1 ]]; then
+      [[ "$drawn" == true ]] && printf '\033[%dA' $(( ${#list[@]} + 1 ))
+      for i in "${list[@]}"; do printf '\r\033[K%s\n' "$(show "$i")"; done
+      printf '\r\033[K  %s%s elapsed%s\n' "$D" "$(secs $((SECONDS - STARTED)))" "$N"
+      drawn=true
+    fi
+    (( alive == 0 )) && break
+    sleep 2
+  done
+}
+# Ctrl+C does not reach the two background scripts: say so instead of looking stopped.
+trap 'printf "\n"; note "Stopped watching. What was already started keeps running; logs: $LOGS"; exit 130' INT
 
-if [[ "$LOCAL_FIRST" == true ]]; then
-  # Careful, sequential flow.
-  if [[ "$DO_WEB" == true ]]; then
-    say 'OpenShift deployment (./bin/oc-deploy.sh)'
-    ./bin/oc-deploy.sh || failed 'OpenShift deployment (./bin/oc-deploy.sh)' 'Result:   not deployed; the mobile app was not built'
-    mark_live_at "$DEPLOY_SHA"
-  fi
-  if [[ "$DO_MOBILE" == true ]]; then
-    say 'Local test IPA (./bin/build-ipa.sh --local)'
-    ./bin/build-ipa.sh --local || failed 'Local test IPA (./bin/build-ipa.sh --local)' 'Result:   nothing published (ios-latest and AltStore unchanged)' "Log:      $ROOT/build/ios/ipa/flutter-build.log"
-    echo; echo 'Install build/ios/ipa/aados.ipa on the phone and test it.'
-    ask 'Installed IPA works, publish it?' || { box "$Y" "STOPPED BEFORE PUBLISHING" "Run ./release-all.sh --mobile when ready."; exit 0; }
-    say 'Publish IPA (./bin/build-ipa.sh)'
-    ./bin/build-ipa.sh || failed 'Publish IPA (./bin/build-ipa.sh)' "Log:      $ROOT/build/ios/ipa/flutter-build.log"
+HELD=''
+if [[ "$LOCAL_FIRST" == true && "${DO[1]}" == true ]]; then
+  [[ "${DO[0]}" == true ]] && run_jobs 0
+  if [[ "${DO[0]}" == true && "${RC[0]}" != 0 ]]; then
+    HELD='not built, because OpenShift failed'
+  else
+    run_jobs 1 -- --local
+    # The local build rewrites altstore.json; put it back so publishing starts clean and keeps the tested version.
+    git checkout --quiet -- altstore.json
+    if [[ "${RC[1]}" == 0 ]]; then
+      printf '\n  %sInstall and test:%s build/ios/ipa/aados.ipa\n' "$B" "$N"
+      HELD='not published (you stopped it)'
+      printf '  It works, publish it? [Y/n] '
+      if read -r reply && [[ ! "$reply" =~ ^[Nn] ]]; then
+        if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then HELD='not published: files changed while you were testing'
+        else HELD=''; echo; run_jobs 1; fi
+      fi
+    fi
   fi
 else
-  # Fast flow: both at once, output to logs, one status line.
-  WEB_PID='' IPA_PID='' WEB_RC=0 IPA_RC=0
-  say "Running$( [[ "$DO_WEB" == true ]] && echo ' OpenShift')$( [[ "$DO_WEB" == true && "$DO_MOBILE" == true ]] && echo ' +')$( [[ "$DO_MOBILE" == true ]] && echo ' IPA') (logs in build/release/)"
-  if [[ "$DO_WEB" == true ]]; then ./bin/oc-deploy.sh </dev/null >"$WEB_LOG" 2>&1 & WEB_PID=$!; fi
-  if [[ "$DO_MOBILE" == true ]]; then ./bin/build-ipa.sh </dev/null >"$IPA_LOG" 2>&1 & IPA_PID=$!; fi
-  WEB_DONE=false IPA_DONE=false
-  [[ -z "$WEB_PID" ]] && WEB_DONE=true; [[ -z "$IPA_PID" ]] && IPA_DONE=true
-  while [[ "$WEB_DONE" != true || "$IPA_DONE" != true ]]; do
-    if [[ "$WEB_DONE" != true ]] && ! kill -0 "$WEB_PID" 2>/dev/null; then wait "$WEB_PID" && WEB_RC=0 || WEB_RC=$?; WEB_DONE=true; fi
-    if [[ "$IPA_DONE" != true ]] && ! kill -0 "$IPA_PID" 2>/dev/null; then wait "$IPA_PID" && IPA_RC=0 || IPA_RC=$?; IPA_DONE=true; fi
-    w=$( [[ -z "$WEB_PID" ]] && echo '–' || { [[ "$WEB_DONE" == true ]] && { [[ $WEB_RC -eq 0 ]] && echo "${G}✓ done${N}" || echo "${R}✗ failed${N}"; } || echo "${Y}running${N} ($(tail -n 1 "$WEB_LOG" 2>/dev/null | tr -d '\r' | cut -c1-40))"; } )
-    i=$( [[ -z "$IPA_PID" ]] && echo '–' || { [[ "$IPA_DONE" == true ]] && { [[ $IPA_RC -eq 0 ]] && echo "${G}✓ done${N}" || echo "${R}✗ failed${N}"; } || echo "${Y}running${N} ($(tail -n 1 "$IPA_LOG" 2>/dev/null | tr -d '\r' | cut -c1-40))"; } )
-    printf '\r\033[K  %s  OpenShift: %s   IPA: %s' "$(elapsed)" "$w" "$i"
-    [[ "$WEB_DONE" == true && "$IPA_DONE" == true ]] || sleep 2
-  done
-  echo
-  [[ -n "$WEB_PID" && $WEB_RC -eq 0 ]] && mark_live_at "$DEPLOY_SHA"
-  if [[ -n "$WEB_PID" && $WEB_RC -ne 0 || -n "$IPA_PID" && $IPA_RC -ne 0 ]]; then
-    lines=()
-    if [[ -n "$WEB_PID" ]]; then [[ $WEB_RC -eq 0 ]] && lines+=("OpenShift:  ✓ deployed (tag $LIVE_TAG moved)") || lines+=("OpenShift:  ✗ failed (exit $WEB_RC) — not deployed" "            log: $WEB_LOG"); fi
-    if [[ -n "$IPA_PID" ]]; then [[ $IPA_RC -eq 0 ]] && lines+=("Mobile:     ✓ IPA published") || lines+=("Mobile:     ✗ failed (exit $IPA_RC) — not published" "            log: $IPA_LOG" "            Xcode: $ROOT/build/ios/ipa/flutter-build.log"); fi
-    for log in "$WEB_LOG" "$IPA_LOG"; do [[ -s "$log" ]] && grep -m1 -E 'ERROR|error:|Failed' "$log" >/dev/null 2>&1 && lines+=("First error ($(basename "$log")): $(grep -m1 -E 'ERROR|error:|Failed' "$log" | cut -c1-90)"); done
-    failed 'Parallel release' "${lines[@]}"
-  fi
+  jobs=(); for i in 0 1; do [[ "${DO[$i]}" == true ]] && jobs+=("$i"); done
+  run_jobs "${jobs[@]}"
 fi
+trap - INT
 
-SUMMARY=("Version:    v$(tr -d '[:space:]' < VERSION)" "Commit:     $(git rev-parse --short "$DEPLOY_SHA")  ($(git log -1 --format=%s "$DEPLOY_SHA" | cut -c1-48))")
-if [[ "$DO_WEB" == true ]]; then SUMMARY+=("OpenShift:  ✓ live at https://os.aadnanda.com"); else SUMMARY+=("OpenShift:  – skipped"); fi
-if [[ "$DO_MOBILE" == true ]]; then SUMMARY+=("Mobile:     ✓ IPA published — refresh AadOS in AltStore"); else SUMMARY+=("Mobile:     – skipped"); fi
-[[ "$LOCAL_FIRST" != true ]] && SUMMARY+=("Logs:       build/release/")
-SUMMARY+=("Time:       $(elapsed)")
-box "$G" "✓ RELEASE COMPLETE" "${SUMMARY[@]}"
-exit 0
+# ── summary ─────────────────────────────────────────────────────────────────────
+
+OUT=() FAILED=0 RETRY=''
+for i in 0 1; do
+  log="$LOGS/${JOB[$i]}.log" n="$(pad "${NAME[$i]}" 10)"
+  if [[ "${DO[$i]}" != true ]]; then OUT+=("d|– $n  not released this time"); continue; fi
+  if [[ $i == 1 && -n "$HELD" ]]; then OUT+=("y|⚠ $n  $HELD"); RETRY="$RETRY --mobile"; continue; fi
+  if [[ "${RC[$i]}" != 0 ]]; then
+    FAILED=$((FAILED + 1))
+    OUT+=("r|✗ $n  failed, still on ${OLD[$i]:-the previous version}" "r|    $(error_in "$log")" "d|    log: ${log#"$ROOT"/}")
+    if [[ $i == 0 ]]; then RETRY="$RETRY --web"; else RETRY="$RETRY --mobile"; fi
+    continue
+  fi
+  from=''; [[ -n "${OLD[$i]}" && "${OLD[$i]}" != "$VERSION" ]] && from="  (${OLD[$i]} → $VERSION)"
+  OUT+=("g|✓ $n  is on $VERSION$from")
+  if [[ $i == 0 ]]; then
+    OUT+=("n|    $SITE")
+    mark_live "$DEPLOY_SHA" || OUT+=("y|    Tag $LIVE_TAG did not reach GitHub. Run: ./release-all.sh --mark-live")
+    # oc-deploy.sh prints a newly made password once, and here that is only in the log.
+    grep -q 'shown once' "$log" 2>/dev/null && OUT+=('y|    A new login password was created. It is only in this log:' "y|    ${log#"$ROOT"/}")
+  else
+    OUT+=('n|    Refresh AadOS in AltStore on the phone')
+  fi
+done
+[[ -n "$RETRY" && "$RETRY" != *--web* ]] && RETRY="$RETRY --no-web"
+[[ -n "$RETRY" && "$RETRY" != *--mobile* ]] && RETRY="$RETRY --no-mobile"
+[[ -n "$RETRY" ]] && OUT+=('n|' "y|When ready, run: ./release-all.sh$RETRY")
+OUT+=('n|' "d|Total $(secs $((SECONDS - STARTED)))  ·  logs: ${LOGS#"$ROOT"/}")
+
+if (( FAILED > 0 )); then box "$R" "✗ RELEASE FAILED" "${OUT[@]}"
+elif [[ -n "$HELD" ]]; then box "$Y" "RELEASE NOT FINISHED" "${OUT[@]}"
+else box "$G" "✓ RELEASE COMPLETE" "${OUT[@]}"; fi
+exit "$FAILED"

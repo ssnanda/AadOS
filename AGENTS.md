@@ -88,7 +88,7 @@ cd /Users/sandip/Projects/aados
 ./release-all.sh
 ```
 
-It works out what changed since the last OpenShift deploy (tag `openshift-live`) and the last published IPA (tag `ios-latest`). It asks a few questions up front, where Enter accepts: deploy OpenShift, publish the IPA, and the `bin/bump.sh` version choice (2 = patch, the default; 5 = no bump). It then runs `bin/oc-deploy.sh` and `bin/build-ipa.sh` in parallel and ends with a green or red summary box. `./release-all.sh --dry-run` shows the plan and changes nothing.
+It shows one table (OpenShift and mobile app: version now → next, status) of what changed since the last OpenShift deploy (tag `openshift-live`) and the last published IPA (tag `ios-latest`). It then asks one numbered question, where Enter bumps patch and releases everything pending; the others are no bump, choose one by one, and stop. It checks the OpenShift and GitHub logins before committing anything, runs `bin/oc-deploy.sh` and `bin/build-ipa.sh` in parallel, and ends with a green or red summary box. Full output is in `build/release/<timestamp>/`. `./release-all.sh --status` (or `--dry-run`) shows the table and changed files and releases nothing; `--help` lists the other switches.
 
 The release step is the script from the first-line table: `./bin/oc-deploy.sh` for web only, `./bin/build-ipa.sh` for mobile only, `./release-all.sh` for both. `./release-all.sh` can always be used instead, because it detects what changed. The surface-specific sections below describe what those scripts do.
 

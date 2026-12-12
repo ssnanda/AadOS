@@ -46,6 +46,7 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'paid': (label: 'PAID', hex: '#2a9d5c'),
   'autopay': (label: 'AUTOPAY', hex: '#2f7cf6'),
   'contract': (label: 'CONTRACT', hex: '#6a4fe0'),
+  'quote': (label: 'QUOTE', hex: '#e8862a'),
   'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
 };
 
