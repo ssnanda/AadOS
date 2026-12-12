@@ -147,7 +147,6 @@
   const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
   const shop = $derived(sel && norm(sel.name) === 'shop');
   const statusesFor = (box: string) => norm(box) === 'shop' ? SHOP_STATUSES : isPaymentBox(box) ? PAYMENT_STATUSES : [];
-  const bulkKeys = $derived(target.length && target.every(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS);
   const visibleStatusTags = $derived(shop ? SHOP_STATUSES : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
   const visibleOtherTags = $derived(tagTiles.filter((t) => !(shop ? SHOP_TAGS : PAYMENT_TAGS).includes(t.key)));
   const secondaryTagLabel = $derived(sel && norm(sel.name) === 'z-invoice' ? 'Communities' : sel && norm(sel.name) === 'invoice' ? 'Properties' : 'Tags');
@@ -182,6 +181,7 @@
 
   // One open menu at a time; `target` = the emails it acts on (the open email, one row, or the ticked ones).
   let menu = $state(''), target = $state<Msg[]>([]), assignEmail = $state(''), newTag = $state('');
+  const bulkKeys = $derived(target.length && target.every(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS);
   function toggleMenu(kind: string, list: Msg[]) {
     if (menu === kind) { menu = ''; return; }
     menu = kind; target = list;
