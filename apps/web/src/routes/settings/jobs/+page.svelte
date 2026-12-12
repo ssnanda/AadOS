@@ -1,18 +1,30 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   type Job = {
-    log?: string[]; id: string; group: string; name: string; state: string; cadence: string; unit: string;
+    position: number; trigger: string; log?: string[]; id: string; group: string; name: string; state: string; cadence: string; unit: string;
     done: number; total: number; junk: number; started: number; ended: number; next: number;
     skip: string; detail: string; error: string; manual: boolean; blocked: boolean;
   };
   let rows = $state<Job[]>([]), notice = $state(''), problem = $state(''), pending = $state(''), now = $state(Date.now());
   let sequence = 0;
   let filter = $state('All jobs'), opened = $state(''), copyNote = $state('');
-  const tiles = ['All jobs','Running','Errors','Finished','Waiting','Skipped','Off'];
+  const tiles = ['All jobs','Running','Errors','Finished','Scheduled','Idle','Queued','Skipped','Off'];
   const matches = (j: Job, key: string) => key === 'All jobs' || (key === 'Errors' ? !!j.error : j.state === key);
   const visible = $derived(rows.filter(j => matches(j, filter)));
   const selected = $derived(rows.find(j => j.id === opened));
   const logText = $derived(selected?.log?.length ? [selected.name, ...selected.log.slice().reverse()].join('\n') : '');
+  let checked = $state<string[]>([]);
+  const chosen = $derived(rows.filter(j => checked.includes(j.id)));
+  const selectable = $derived(visible.filter(j => j.manual && !j.blocked));
+  const allChecked = $derived(selectable.length > 0 && selectable.every(j => checked.includes(j.id)));
+  const upcoming = $derived(rows.filter(j => j.next).sort((a,b) => a.next - b.next));
+  const queue = $derived(rows.filter(j => j.position).sort((a,b) => a.position - b.position));
+  function toggleAll() {
+    const ids = selectable.map(j => j.id);
+    checked = allChecked ? checked.filter(id => !ids.includes(id)) : [...new Set([...checked, ...ids])];
+  }
+  // Not bind:group: that forgets selected rows hidden by the tile filter.
+  const toggle = (id: string) => { checked = checked.includes(id) ? checked.filter(x => x !== id) : [...checked, id]; };
   function toggleLog(id: string) {
     opened = opened === id ? '' : id;
     copyNote = '';
@@ -47,12 +59,23 @@
     document.addEventListener('visibilitychange', tick);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   });
-  async function start(j: Job) {
-    if (pending || !confirm('Run ' + j.name + ' now?\n' + j.cadence + (j.id === 'history' ? '\nReconciles stored history with Zoho, including removing stale local entries.' : j.group === 'shared' ? '\nShared sync can apply real Zoho tags.' : j.id === 'live' ? '\nNew mail may trigger automatic rules.' : ''))) return;
-    pending = j.id;
+  async function start(batch: Job[]) {
+    if (!batch.length || pending || batch.some(j => j.blocked)) return;
+    const names = batch.map(j => j.name + ' · ' + j.cadence).join('\n');
+    const shared = batch.some(j => j.group === 'shared');
+    const warnings = [
+      shared ? 'Shared sync may write Zoho tags. Overlapping steps run together.' : '',
+      batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
+      batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
+    ].filter(Boolean);
+    if (!confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
+    pending = batch[0].id;
     try {
-      const r = await fetch('/settings/jobs/api', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:j.id})});
-      notice = r.ok ? j.name + ' requested.' : r.status === 409 ? 'Worker busy or disabled.' : 'Could not start ' + j.name;
+      const r = await fetch('/settings/jobs/api', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:batch.map(j=>j.id)})});
+      if (r.ok) {
+        checked = checked.filter(id => !batch.some(j => j.id === id));
+        notice = '';
+      } else notice = r.status === 409 ? 'Worker busy or disabled.' : 'Could not queue jobs.';
       await refresh();
     } catch { notice = 'Could not reach AadOS.'; } finally { pending = ''; }
   }
@@ -62,13 +85,26 @@
   <header><h1>Background Jobs</h1><button onclick={refresh}>Refresh</button></header>
   <nav aria-label="Filter jobs">
     {#each tiles as key, i}
-      <button class="tile" style:--accent={['#3854bc','#1263be','#b12432','#147448','#6550ab','#945200','#54627a'][i]}
+      <button class="tile" style:--accent={['#3854bc','#1263be','#b12432','#147448','#6550ab','#945200','#54627a','#17608b','#54627a'][i]}
         aria-pressed={filter === key} onclick={() => filter = filter === key ? 'All jobs' : key}>
         <b>{rows.filter(j => matches(j,key)).length}</b>{key}
       </button>
     {/each}
   </nav>
-  <p>Since worker restart · Refreshes every 5 seconds</p>
+  <section class="schedule">
+    <strong>Upcoming checks</strong>
+    {#each upcoming as j (j.id)}
+      <div><time>{when(j.next)}</time> {j.id === 'shared' ? 'Mail · Mailboxes → Labels → Shop tags → Receipts → History' : j.id === 'calendar' ? 'Cycle · Calendar → Prices → Asana → Reviews' : j.name}</div>
+    {/each}
+    <small>Independent timers can overlap. Mail steps run per mailbox when eligible. Updated every 5s since restart.</small>
+  </section>
+  <header>
+    <div class="queue">{#each queue as j (j.id)}<span class:busy={j.state==='Running'}>#{j.position} {j.name}</span>{/each}</div>
+    <div class="actions">
+      {#if chosen.length}<button onclick={() => checked = []}>Clear</button>{/if}
+      <button title={chosen.some(j => j.blocked) ? 'A selected job is active or queued' : ''} disabled={!chosen.length || !!pending || !!problem || chosen.some(j => j.blocked)} onclick={() => start(chosen)}>Run selected ({chosen.length})</button>
+    </div>
+  </header>
   {#if selected}
     <section aria-label="Job log">
       <header><strong>{selected.name}</strong><div><button disabled={!logText} onclick={copyLog}>Copy log</button>
@@ -80,29 +116,34 @@
   <div role="status" class:bad={!!problem}>{problem || notice}</div>
   <div class="scroll">
     <table>
-      <thead><tr><th>Job</th><th>Status</th><th>Last start / duration</th><th>Next check</th><th>Progress / error</th><th>Action</th></tr></thead>
+      <thead><tr><th><input type="checkbox" aria-label="Select all available jobs shown" checked={allChecked} disabled={!selectable.length} onchange={toggleAll}/></th><th>Job</th><th>Status</th><th>Last start / duration</th><th>Next check / trigger</th><th>Progress / error</th><th>Action</th></tr></thead>
       <tbody>
         {#each visible as j (j.id)}
           <tr>
+            <td><input type="checkbox" aria-label={'Select ' + j.name} disabled={!j.manual || j.blocked} checked={checked.includes(j.id)} onchange={() => toggle(j.id)}/></td>
             <td><strong>{j.name}</strong><small>{j.cadence}</small></td>
-            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:ok={j.state==='Finished'}>{j.state}</span></td>
+            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:ok={j.state==='Finished'}>{j.state}{j.position ? " #" + j.position : ""}</span></td>
             <td>{when(j.started)}{#if j.started}<small>{Math.max(0,((j.ended || now)-j.started)/1000).toFixed(1)}s</small>{/if}</td>
-            <td>{when(j.next)}</td>
+            <td>{#if j.next}{when(j.next)}{/if}<small>{j.trigger}</small></td>
             <td>
               {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}
               {#if j.total && j.state==='Running'}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
               <small>{j.skip || j.detail}</small>
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
-            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start(j)}>Run now</button>{:else}<a href="/documents">Documents</a>{/if}</div></td>
+            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{:else}<a href="/documents">Documents</a>{/if}</div></td>
           </tr>
-        {:else}<tr><td colspan="6">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/each}
+        {:else}<tr><td colspan="7">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/each}
       </tbody>
     </table>
   </div>
 </main>
 <style>
-  nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-top:14px}
+  .schedule{margin:10px 0;font-size:13px;line-height:1.7}
+  time{display:inline-block;min-width:160px;font-variant-numeric:tabular-nums;color:#254cb7;font-weight:600}
+  input[type=checkbox]{width:17px;height:17px;accent-color:#254cb7;cursor:pointer}
+  .queue{display:flex;flex-wrap:wrap;gap:4px}
+  nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px;margin-top:14px}
   .tile{text-align:left;border-left:4px solid var(--accent);padding:10px 12px;color:#34415b;font-weight:600}
   .tile b{display:block;color:var(--accent);font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums}
   .tile[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,white)}
@@ -111,10 +152,10 @@
   textarea{display:block;box-sizing:border-box;width:100%;height:175px;resize:vertical;background:#142033;color:#eef5ff;padding:10px;font:13px/1.6 monospace;border:0;border-radius:6px;margin-top:6px}
   output{color:#136440;font-weight:600;margin-left:8px}
   main{padding:16px;min-width:0;color:#29344c}header{display:flex;align-items:center;justify-content:space-between}h1{font-size:21px;margin:0}
-  p,small{color:#617089;font-size:12px}small,progress{display:block;margin-top:3px;overflow-wrap:anywhere}progress{width:100%}
+  small{color:#617089;font-size:12px}small,progress{display:block;margin-top:3px;overflow-wrap:anywhere}progress{width:100%}
   .scroll{overflow:auto;margin-top:10px;border:1px solid #dce2ed;border-radius:9px}
   table{width:100%;border-collapse:collapse;background:white;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e7ebf2}
-  th{background:#f4f6fa;white-space:nowrap}td:first-child{min-width:165px}td:nth-child(5){min-width:135px;max-width:245px}
+  th{background:#f4f6fa;white-space:nowrap}td:nth-child(2){min-width:155px}td:nth-child(6){min-width:135px;max-width:245px}
   span{display:inline-block;border-radius:5px;padding:4px 7px;background:#eef1f5;font-weight:600;font-size:12px}
   .busy{color:#214bbe;background:#e5edff}.ok{color:#136440;background:#def6e9}.bad{color:#a12828;background:#fff1f0}
   button{background:white;border:1px solid #ccd6ea;color:#254cb7;padding:7px 10px;border-radius:6px;white-space:nowrap;cursor:pointer}

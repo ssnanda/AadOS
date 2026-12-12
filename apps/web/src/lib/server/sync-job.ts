@@ -15,12 +15,14 @@ export const syncJob = (): SyncJob => (globalThis.__aadosFullSync ??= idle());
 export const cancelFullSync = () => { syncJob().cancel = true; };
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+let currentPass: Promise<void> | undefined;
+export const fullSyncCompletion = () => currentPass;
 export function startFullSync(ids: string[]): boolean {
   const job = syncJob();
   if (job.running) return false;
   Object.assign(job, idle(), { running: true, startedAt: new Date().toISOString(), total: ids.length });
   recordJob('full', 'Started · ' + ids.length + ' views');
-  void run(job, ids);
+  currentPass = run(job, ids);
   return true;
 }
 

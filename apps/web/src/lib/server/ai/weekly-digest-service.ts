@@ -206,10 +206,13 @@ export async function runDigest(pipelineId: string): Promise<void> {
 export async function digestTick(force = false) {
   const state = await readState();
   if (!state.ai.enabled || !state.ai.emailBodies) { skip('digest', 'AI or email bodies disabled'); return; }
-  for (const p of state.pipelines.filter((x) => x.parser === 'digest' && x.enabled)) {
+  const views = state.pipelines.filter(x => x.parser === 'digest' && x.enabled);
+  let due = false;
+  for (const p of views) {
     const last = Date.parse(state.digests?.[p.id]?.lastRun || '') || 0;
-    if (force || Date.now() - last >= AUTO_EVERY_MS) await runDigest(p.id);
+    if (force || Date.now() - last >= AUTO_EVERY_MS) { due = true; await runDigest(p.id); }
   }
+  if (!due) skip('digest', views.length ? 'No review due yet' : 'No enabled review views');
 }
 
 /** Everything the view page shows. */

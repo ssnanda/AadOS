@@ -1,4 +1,4 @@
-import { track, failed, status } from '../job-monitor.ts';
+import { track, failed, status, skip } from '../job-monitor.ts';
 // Finance refresh cycle (AJAdvisor refreshCore.ts + snapshots.ts + marketAlerts.ts, reimplemented on AadOS):
 // quotes for holdings, watchlist and benchmarks → daily snapshots (holdings, accounts, portfolio incl. real-estate
 // equity) → alerts logged in fin_alerts (shown on Finance → Overview and the Dashboard). Idempotent: snapshots upsert per
@@ -124,9 +124,11 @@ export async function connectionAlert(q: Q, provider: string, message: string) {
 /** Scheduler hook: refresh during market hours (every call) and once a day otherwise. */
 export async function financeTick() {
   const q = await db().catch(() => null);
-  if (!q) return;
+  if (!q) { skip('finance', 'Database unavailable'); return; }
   const last = await getSetting<{ refreshedAt?: string }>(q, 'lastRefresh', {});
   const age = last.refreshedAt ? Date.now() - Date.parse(last.refreshedAt) : Infinity;
-  if (marketOpen() ? age > 10 * 60_000 : age > 12 * 3_600_000) { if (!status('finance').active) await refreshPrices(q); }
+  if (marketOpen() ? age > 10 * 60_000 : age > 12 * 3_600_000) {
+    if (!status('finance').active) await refreshPrices(q);
+  } else skip('finance', 'Prices still current');
 }
 export { bucketOf, propertyMetrics };

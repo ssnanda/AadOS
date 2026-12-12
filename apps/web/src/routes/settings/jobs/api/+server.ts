@@ -4,7 +4,7 @@ import { status, failed, since, recordJob, jobLog } from '$lib/server/job-monito
 import { hasDatabase, hasAccount, readState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass, calendarTimer } from '$lib/server/pipeline-scheduler';
 import { runHistory, sharedTimer, syncShared } from '$lib/server/shared-sync';
-import { startFullSync, syncJob } from '$lib/server/sync-job';
+import { fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { runRules } from '$lib/server/mail-rules';
 import { contactList } from '$lib/server/contacts';
@@ -14,7 +14,17 @@ import { digestTick } from '$lib/server/ai/weekly-digest-service';
 import { triagePass } from '$lib/server/ai/email-service';
 import { extractionPass, storageStatus } from '$lib/server/documents/service';
 
-const queued = new Set<string>();
+const queue: string[] = [];
+let current = '';
+const triggers: Record<string,string> = {
+  labels: 'Mail 2 · New mail or 30 min elapsed', shop: 'Mail 3 · After Shop labels refresh',
+  purchases: 'Mail 4 · Per eligible mailbox', history: 'Mail 5 · After sync, if due',
+  finance: 'Cycle 2 · After calendar, if due', asana: 'Cycle 3 · After price check',
+  digest: 'Cycle 4 · After Asana, if due', live: 'Folder opens or refreshes',
+  full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
+  contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
+};
+const order = ['shared','labels','shop','purchases','history','calendar','finance','asana','digest','docs','triage','live','rules','full','upload','contacts','mirror'];
 function jobs() {
   const calendar = calendarTimer(), shared = sharedTimer();
   const timer = (minutes: number) => ({ from: status(minutes === 3 ? 'triage' : 'docs').timer || since, every: minutes * 60000 });
@@ -32,13 +42,14 @@ function jobs() {
   add('live','Check inboxes for new mail','Open folder · Run now checks inboxes','', async () => {
     let added = 0;
     await updateStateDetached(async s => { added = (await syncLive(s, { force: true })).added; });
-    if (added) runRules();
+    if (added && !queue.includes('rules')) await runRules();
   }, undefined,'mail');
   add('full','Sync all connected mail views','On demand · all connected views','views', async () => {
     const state = await readState();
     const ids = state.pipelines.filter(p => hasAccount(state,p)).map(p => p.id);
     if (!ids.length) throw new Error('No connected views');
     if (!startFullSync(ids)) throw new Error('Already running');
+    await fullSyncCompletion();
   }, undefined,'mail');
   add('rules','Apply automatic email rules','On new mail · may move mail to Trash','rules', runRules);
   add('calendar','Sync calendar events','Scheduled & open calendar','accounts', calendarPass, calendar);
@@ -53,7 +64,7 @@ function jobs() {
   add('upload','Extract text from new uploads','On upload · retry via Documents','files', null);
   add('contacts','Refresh Google Contacts','On access after 1 h','contacts', () => contactList(true));
   add('mirror','Rebuild search and summary data','On storage startup','', refreshMirror);
-  return list;
+  return list.sort((a,b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
 function snapshot(logId = "") {
@@ -64,10 +75,14 @@ function snapshot(logId = "") {
       active: Number(full.running), done: full.done, total: full.total, detail: full.current + ' · ' + full.scanned + ' scanned · ' + full.added + ' added',
       error: full.error || r.error, skip: full.stopped ? 'Stopped' : '' });
     if (job.id === 'full' && !r.started) r.detail = '';
-    const blocked = list.some(j => j.group === job.group && (queued.has(j.id) || status(j.id).active)) || (job.group === 'mail' && full.running);
+    const blocked = list.some(j => j.group === job.group && (queue.includes(j.id) || status(j.id).active)) || (job.group === 'mail' && full.running);
     const off = !hasDatabase() && (job.group === 'shared' || ['finance','docs','triage','mirror'].includes(job.id));
-    const state = r.active || queued.has(job.id) ? 'Running' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : 'Waiting';
-    return { ...job, ...r, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
+    const position = queue.indexOf(job.id) + 1;
+    // Steps inside a parent pass have no clock of their own; only the timer that starts them shows a time.
+    const next = off || triggers[job.id] ? 0 : job.next;
+    const state = r.active || current === job.id ? 'Running' : position ? 'Queued' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : next ? 'Scheduled' : 'Idle';
+    const trigger = triggers[job.id] || (job.id === 'shared' ? 'Mail 1' : job.id === 'calendar' ? 'Cycle 1' : '');
+    return { ...job, ...r, position, trigger, next, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
       error: r.error.replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi,'[redacted]').slice(0,240) };
   });
 }
@@ -77,13 +92,46 @@ export const GET: RequestHandler = ({locals, url}) => {
 };
 export const POST: RequestHandler = async ({locals, request, url}) => {
   if (!locals.user?.owner || request.headers.get('origin') !== url.origin) error(403);
-  const id = (await request.json().catch(() => null))?.id;
-  const job = jobs().find(j => j.id === id);
-  if (!job?.run) error(400, 'Unknown job');
-  if (snapshot().find(j => j.id === id)?.blocked) error(409, 'Worker busy or disabled');
-  recordJob(id, 'Run now requested');
-  queued.add(id);
-  status(id).error = ''; status(id).skip = '';
-  void Promise.resolve().then(job.run).catch(e => failed(id,e)).finally(() => queued.delete(id));
-  return json({ accepted: true }, {status: 202});
+  const body = await request.json().catch(() => null);
+  const ids = new Set<string>(Array.isArray(body?.ids) ? body.ids : [body?.id]);
+  const selected = jobs().filter(j => ids.has(j.id) && j.run);
+  if (!ids.size || ids.size !== selected.length) error(400, 'Unknown job');
+  if (snapshot().some(j => ids.has(j.id) && j.blocked)) error(409, 'Worker busy or disabled');
+
+  // An all-mailbox label refresh already performs Shop tagging and receipt parsing.
+  if (ids.has('shared') || ids.has('labels')) {
+    ids.delete('shop'); ids.delete('purchases');
+    if (ids.has('shared')) ids.delete('labels');
+  }
+  for (const job of selected) {
+    if (!ids.has(job.id)) { recordJob(job.id, 'Included in shared mailbox sync'); continue; }
+    queue.push(job.id);
+    recordJob(job.id, 'Queued #' + queue.length);
+  }
+  const count = queue.length;
+  if (!current) void drain(); // a running queue picks up the additions itself
+  return json({ accepted: true, count }, {status: 202});
 };
+
+async function drain() {
+  const list = jobs();
+  while (queue.length) {
+    const id = queue[0];
+    const job = list.find(j => j.id === id)!;
+    current = id;
+    try {
+      if (list.some(j => j.group === job.group && status(j.id).active) || (job.group === 'mail' && syncJob().running)) {
+        recordJob(id, 'Skipped · worker already active');
+        if (!status(id).active) status(id).skip = 'Worker already active';
+        continue;
+      }
+      status(id).error = ''; status(id).skip = '';
+      recordJob(id, 'Manual run started');
+      if (id === 'shared' || id === 'labels') {
+        await syncShared(true, false);
+        if (!queue.includes('history')) await runHistory();
+      } else await job.run!();
+    } catch (e) { failed(id, e); }
+    finally { queue.shift(); current = ''; }
+  }
+}

@@ -33,11 +33,11 @@ export const sharedSyncState = () => ({ doneAt: run().doneAt, errors: run().erro
 export const sharedTimer = () => ({ from: hasDatabase() ? run().timerAt ?? 0 : 0, every: EVERY });
 
 /** Check Zoho for changes now. One run at a time; a run that just finished counts. */
-export function syncShared(force: boolean | "shop" | "purchases" = false): Promise<void> {
+export function syncShared(force: boolean | "shop" | "purchases" = false, followHistory = true): Promise<void> {
   const r = run();
   if (r.current) return r.current;
   if (!force && Date.now() - r.doneAt < MIN_GAP) return Promise.resolve();
-  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (typeof force !== "string") void runHistory(); });
+  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (followHistory && typeof force !== "string") void runHistory(); });
   return r.current;
 }
 
@@ -115,6 +115,7 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
       if (account.canSend && b.name.trim().toLowerCase() === 'shop') shopTags = l.tags;
     } catch (e) { failed('shared', e); if (b.name.trim().toLowerCase() === 'shop') failed('shop', e); console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   } else {
+    if (b.name.trim().toLowerCase() === 'shop') skip('shop', 'No new mail · awaiting label refresh');
     // The tag list alone is one call, so a tag created in Zoho can be picked here within minutes.
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
     catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
@@ -237,7 +238,7 @@ export async function noteShared(accountId: string, address: string, id: string,
 export function startSharedSync() {
   const r = run();
   if (r.timer) return;
-  const tick = () => { const reason = hasDatabase() ? busyReason() : 'Database off'; if (reason) skip('shared', reason); else void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
+  const tick = () => { const reason = !hasDatabase() ? 'Database off' : busyReason() || (Date.now() - run().doneAt < MIN_GAP ? 'Recently synced' : ''); if (reason) skip('shared', reason); else void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
   r.timer = setInterval(tick, EVERY); r.timer.unref?.(); r.timerAt = Date.now();
   setTimeout(tick, 20_000).unref?.();
 }

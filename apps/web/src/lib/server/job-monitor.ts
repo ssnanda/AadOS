@@ -44,5 +44,9 @@ export async function track<T>(id: string, work: (run: Run) => Promise<T>): Prom
   }
 }
 export function skip(id: string, reason: string) {
-  if (!status(id).active) { status(id).skip = reason; recordJob(id, 'Skipped · ' + reason); }
+  const run = status(id);
+  if (run.active) return;
+  // A repeated reason is logged once, so idle checks don't push real runs out of the log.
+  if (run.skip !== reason) recordJob(id, 'Skipped · ' + reason);
+  run.skip = reason;
 }

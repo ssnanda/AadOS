@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Background Jobs timeline and queue
+1. [x] Show each timer once, with its steps in order.
+2. [x] Show why a check was skipped; steps without a timer show their trigger.
+3. [x] Left-side checkboxes and Run selected, run one at a time in table order.
+4. [ ] Confirm timeline, selection and queue in the browser.
+
 ## Background Jobs and Shop filters
 1. [x] Add dashboard tiles that filter jobs.
 2. [x] Rename jobs and show copyable event logs.

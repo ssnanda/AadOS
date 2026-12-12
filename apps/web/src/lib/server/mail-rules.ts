@@ -124,7 +124,7 @@ declare global { var __aadosRulesRunning: boolean | undefined; }
 export function runRules() {
   if (globalThis.__aadosRulesRunning) return;
   globalThis.__aadosRulesRunning = true;
-  void track('rules', async (job) => {
+  return track('rules', async (job) => {
     const state = await readState();
     const auto = (state.mailRules || []).filter((r) => r.enabled && r.mode === 'auto');
     job.total = auto.length;
