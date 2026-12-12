@@ -90,13 +90,16 @@ objects:
                 allowPrivilegeEscalation: false
                 capabilities:
                   drop: [ALL]
+              # Memory grows with use up to the limit; only the request is reserved. Each state read makes
+              # PostgreSQL expand the whole app_state document, and the web app can do that on 8 connections
+              # at once: 512Mi was OOM-killed on 2026-12-12.
               resources:
                 requests:
                   cpu: 50m
-                  memory: 128Mi
+                  memory: 512Mi
                 limits:
                   cpu: 500m
-                  memory: 512Mi
+                  memory: 2Gi
               readinessProbe:
                 exec:
                   command: [/usr/libexec/check-container]

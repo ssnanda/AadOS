@@ -280,7 +280,14 @@ const usePostgres = () => env.AADOS_STORAGE === 'postgres';
 let pgPromise: Promise<PgStorage> | undefined;
 let sharedPool: pg.Pool | undefined;
 /** The one PostgreSQL pool of this process (state, AI and documents share it). */
-function poolFor(url: string): pg.Pool { return (sharedPool ??= new pg.Pool({ connectionString: url, max: 8 })); }
+function poolFor(url: string): pg.Pool {
+  if (!sharedPool) {
+    sharedPool = new pg.Pool({ connectionString: url, max: 8 });
+    // Without a listener, a database restart kills the web server too. The pool drops the dead connection and reconnects.
+    sharedPool.on('error', (error) => console.warn('[aados] database connection lost:', error.message));
+  }
+  return sharedPool;
+}
 /** For relational features (AI assistant, documents). Requires AADOS_STORAGE=postgres; waits for migrations. */
 export async function database(): Promise<pg.Pool> {
   if (!usePostgres() || !env.AADOS_DATABASE_URL) throw new Error('This feature needs PostgreSQL storage (AADOS_STORAGE=postgres).');
