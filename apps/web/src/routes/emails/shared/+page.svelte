@@ -397,7 +397,7 @@
   // Attachments, listed per opened message and streamed through /emails/shared/attachment (PDF/PNG/JPEG open inline).
   type Att = { id: string; name: string; size: number; mime: string };
   let atts = $state<Att[]>([]), attNote = $state('');
-  const bodyText = (b: Body | null) => (b?.text || b?.html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<script\b[^>]*>[\s\S]*?<\/script>|<[^>]+>/gi, ' ') || '').replace(/&nbsp;|&#160;/gi, ' ').replace(/\s+/g, ' ').trim();
+  const bodyText = (b: Body | null) => (b?.text || b?.html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<script\b[^>]*>[\s\S]*?<\/script>|<[^>]+>/gi, ' ') || '').replace(/&nbsp;|&#(?:32|160);|&#x(?:20|a0);/gi, ' ').replace(/\s+/g, ' ').trim();
   const compactBody = $derived(Boolean(body && atts.length && bodyText(body).length <= 300));
   const emptyBody = $derived(Boolean(body && atts.length && !bodyText(body)));
   // PDFs and PNG/JPEG preview inline, in place of the email body; everything else downloads.
@@ -565,7 +565,7 @@
           {#if isPaymentBox(o.box)}<div class="grp status">{#each PAYMENT_STATUSES as { key, name: label } (key)}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
-      <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>{#if body?.note}<p class="note">{body.note}</p>{/if}
+      <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>{#if body?.note && !preview && !(o.attachments && senderAddress(o) === 'sandip.smtp@itspector.com')}<p class="note">{body.note}</p>{/if}
         {#if preview}{@const pv = preview}<div class="pvbar"><button onclick={() => (preview = null)} title="Back to email (Esc)">← Email</button><strong>{pv.name}</strong><a href={attUrl(pv)} target="_blank" rel="noopener noreferrer">Open in new tab</a><a href={attUrl(pv, true)} download={pv.name}>Download</a></div>
           {#if kindOf(pv) === 'image'}<div class="pvimg"><img src={attUrl(pv)} alt={pv.name}></div>{:else}<iframe title={pv.name} src={attUrl(pv)}></iframe>{/if}
         {:else if !body}<p class="muted pad">Loading…</p>{:else if !emptyBody}<iframe class="emailBody" title="Email body" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body)}></iframe>{/if}
