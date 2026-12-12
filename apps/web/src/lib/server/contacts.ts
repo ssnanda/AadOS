@@ -1,3 +1,4 @@
+import { track, failed } from './job-monitor.ts';
 // Contact names for phone numbers and email addresses, from Google Contacts on Gmail accounts where the owner ticked
 // Contacts. Read live and cached in memory for an hour; nothing is stored. Used by Messages (and anywhere a name helps).
 import { readState, updateStateDetached } from './aados-store';
@@ -55,12 +56,12 @@ export async function contactLabels(): Promise<ContactLabel[]> {
 
 /** Full contact list from Google Contacts (Gmail accounts with Contacts ticked), merged across accounts by name + shared
  *  number/email. Read live, cached an hour; nothing is stored. */
-export async function contactList(): Promise<Person[]> {
+export async function contactList(force = false): Promise<Person[]> {
   const state = await readState();
   const accounts = state.accounts.filter((a) => a.provider === 'gmail' && a.contacts && !a.contactsOff);
   const key = accounts.map((a) => a.id).join(',');
   const cached = globalThis.__aadosContactList;
-  if (cached && cached.key === key) {
+  if (!force && cached && cached.key === key) {
     // Stale after an hour: keep serving it while one background fetch replaces it (thousands of contacts take a while).
     if (Date.now() - cached.at >= 3_600_000) void fetchContactList(accounts, key).catch(() => undefined);
     return cached.people;
@@ -73,7 +74,7 @@ declare global { var __aadosContactListFetch: { key: string; promise: Promise<Pe
 function fetchContactList(accounts: MailAccount[], key: string): Promise<Person[]> {
   const running = globalThis.__aadosContactListFetch;
   if (running && running.key === key) return running.promise;
-  const promise = readContactList(accounts, key).finally(() => { if (globalThis.__aadosContactListFetch?.promise === promise) globalThis.__aadosContactListFetch = undefined; });
+  const promise = track('contacts', async job => { const people = await readContactList(accounts, key); job.done = people.length; return people; }).finally(() => { if (globalThis.__aadosContactListFetch?.promise === promise) globalThis.__aadosContactListFetch = undefined; });
   globalThis.__aadosContactListFetch = { key, promise };
   return promise;
 }
@@ -82,7 +83,7 @@ async function readContactList(accounts: MailAccount[], key: string): Promise<Pe
   const all: Person[] = [];
   if (accounts.length) await updateStateDetached(async (s) => {
     for (const a of s.accounts.filter((x) => accounts.some((y) => y.id === x.id))) {
-      try { for (const c of await googleContacts(s, a)) all.push({ name: c.name, phones: c.phones, emails: c.emails, sources: [`Google · ${a.email}`], records: [{ ...c, accountId: a.id, accountEmail: a.email }] }); } catch { /* shown via account error */ }
+      try { for (const c of await googleContacts(s, a)) all.push({ name: c.name, phones: c.phones, emails: c.emails, sources: [`Google · ${a.email}`], records: [{ ...c, accountId: a.id, accountEmail: a.email }] }); } catch (e) { failed('contacts', e); }
     }
   }).catch(() => undefined);
   // Merge: same name and at least one shared phone/email (or same name with no contact details) is one person.

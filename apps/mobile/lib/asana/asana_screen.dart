@@ -148,20 +148,71 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
   Future<void> _reschedule(AsanaTask task, String today) async {
     final now = DateTime.parse(today);
     final nextMonth = DateTime(now.year, now.month + 1, now.day.clamp(1, DateTime(now.year, now.month + 2, 0).day).toInt());
-    final day = await showModalBottomSheet<String>(context: context, useSafeArea: true, builder: (sheet) {
-      Widget choice(String label, DateTime date) => ListTile(title: Text(label), trailing: Text(DateFormat.MMMd().format(date)),
-        onTap: () => Navigator.pop(sheet, DateFormat('yyyy-MM-dd').format(date)));
-      return ListView(shrinkWrap: true, children: [
+    final counts = <String, int>{};
+    for (final other in _data?.tasks ?? const <AsanaTask>[]) {
+      final key = other.dueDay;
+      if (other.completed || other.gid == task.gid || key == null) continue;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    final day = await showModalBottomSheet<String>(
+      context: context, useSafeArea: true, isScrollControlled: true,
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
+      builder: (sheet) {
+      final colors = Theme.of(sheet).colorScheme;
+      Widget choice(String label, DateTime date) {
+        final key = DateFormat('yyyy-MM-dd', 'en_US').format(date);
+        final count = counts[key] ?? 0;
+        final selected = task.dueDay == key;
+        final ink = selected ? colors.onPrimaryContainer : colors.onSurface;
+        return Semantics(
+          button: true, selected: selected,
+          child: Material(
+            color: selected ? colors.primaryContainer : colors.surfaceContainer,
+            child: InkWell(
+              onTap: () => Navigator.pop(sheet, key),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.outlineVariant))),
+                child: Row(children: [
+                  Expanded(child: Wrap(spacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Text(label, style: TextStyle(color: ink, fontSize: 18, fontWeight: FontWeight.w700)),
+                    Text(DateFormat.MMMd().format(date), style: TextStyle(color: ink, fontSize: 16)),
+                    if (selected) Icon(Icons.check, color: ink, size: 20),
+                  ])),
+                  const SizedBox(width: 6),
+                  DecoratedBox(
+                    decoration: BoxDecoration(color: count == 0 ? colors.surfaceContainerHighest : colors.secondaryContainer,
+                      borderRadius: BorderRadius.circular(8)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      child: Text('$count', semanticsLabel: '$count other tasks',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold,
+                          color: count == 0 ? colors.onSurface : colors.onSecondaryContainer)),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        );
+      }
+      return SafeArea(top: false, child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+          child: Wrap(alignment: WrapAlignment.spaceBetween, spacing: 12, children: [
+            Text('Due date', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: colors.onSurface)),
+            Text('Other tasks', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: colors.onSurface)),
+          ])),
         choice('Today', now),
         for (int i = 1; i <= 7; i++)
           choice(i == 1 ? 'Tomorrow' : i == 7 ? 'Next week' : DateFormat.EEEE().format(DateTime(now.year, now.month, now.day+i)), DateTime(now.year, now.month, now.day+i)),
         choice('Next month', nextMonth),
-        ListTile(title: const Text('Choose date…'), onTap: () async {
+        ListTile(leading: const Icon(Icons.calendar_month_outlined), title: const Text('Choose date…', style: TextStyle(fontSize: 17)), onTap: () async {
           final date = await showDatePicker(context: sheet, initialDate: now, firstDate: DateTime(1900), lastDate: DateTime(2200));
           if (date != null && sheet.mounted) Navigator.pop(sheet, DateFormat('yyyy-MM-dd').format(date));
         }),
-        ListTile(title: const Text('Clear date'), onTap: () => Navigator.pop(sheet, '')),
-      ]);
+        ListTile(leading: const Icon(Icons.event_busy), title: const Text('Clear date', style: TextStyle(fontSize: 17)), onTap: () => Navigator.pop(sheet, '')),
+      ]));
     });
     if (mounted && day != null) await _act(task, 'due', {'day': day, 'preserveTime': true});
   }

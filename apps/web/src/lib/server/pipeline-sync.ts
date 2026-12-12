@@ -1,3 +1,4 @@
+import { track } from './job-monitor.ts';
 import { pipelineFolders, type AadOSState, type Pipeline } from './aados-store';
 import { liveZohoFolder, liveZohoUnread, searchZoho, syncPipeline } from './zoho';
 import { liveGmailLabel, liveGmailUnread, searchGmail, syncGmailPipeline } from './gmail';
@@ -54,44 +55,47 @@ export function liveTargets(state: AadOSState, scope: LiveScope, allowed?: Set<s
 
 /** Live sync of the folders on screen (newest page + changes since last time). Records per-account health. */
 export async function syncLive(state: AadOSState, scope: LiveScope, allowed?: Set<string>) {
-  let added = 0, removed = 0, failed = 0;
-  for (const target of liveTargets(state, scope, allowed)) {
-    const account = state.accounts.find((item) => item.id === target.accountId);
-    if (!account) continue;
-    try {
-      const result = account.provider === 'gmail' ? await liveGmailLabel(state, account, target.pipeline, target.folderId)
-        : account.provider === 'outlook' ? await liveOutlookFolder(state, account, target.pipeline, target.folderId)
-        : await liveZohoFolder(state, account, target.pipeline, target.folderId);
-      added += result.added; removed += result.removed;
-      account.lastSync = target.pipeline.lastSync = new Date().toISOString();
-      account.lastError = target.pipeline.lastError = '';
-    } catch (cause) {
-      failed++;
-      account.lastError = cause instanceof Error ? cause.message : 'Sync failed';
-    }
-  }
-  // Searching: ask the mailboxes too (old mail AadOS never stored), and store the matches so the list shows them.
-  const q = (scope.q || '').trim();
-  if (q.length >= 2) {
-    for (const account of state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id))) {
-      const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
-      if (!inbox) continue;
-      // "a OR b" runs one provider search per term (each search keys on a single sender address), e.g. the P2P tab's
-      // Cash App + Zelle senders.
-      for (const term of q.split(/\s+OR\s+/).map((t) => t.trim()).filter((t) => t.length >= 2)) {
-        try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, term) : account.provider === 'outlook' ? await searchOutlook(state, account, inbox, term) : await searchZoho(state, account, inbox, term)).added; } catch { failed++; }
+  return track('live', async (job) => {
+    let added = 0, removed = 0, failed = 0;
+    for (const target of liveTargets(state, scope, allowed)) {
+      const account = state.accounts.find((item) => item.id === target.accountId);
+      if (!account) continue;
+      try {
+        const result = account.provider === 'gmail' ? await liveGmailLabel(state, account, target.pipeline, target.folderId)
+          : account.provider === 'outlook' ? await liveOutlookFolder(state, account, target.pipeline, target.folderId)
+          : await liveZohoFolder(state, account, target.pipeline, target.folderId);
+        added += result.added; removed += result.removed;
+        account.lastSync = target.pipeline.lastSync = new Date().toISOString();
+        account.lastError = target.pipeline.lastError = '';
+      } catch (cause) {
+        failed++;
+        account.lastError = cause instanceof Error ? cause.message : 'Sync failed';
       }
     }
-  }
-  // Unread views (all inboxes, or one account) also pick up unread mail in every folder/label, not only Inbox.
-  // Accounts run side by side so opening Emails checks everything quickly.
-  if (!scope.folder && !scope.pipeline && !q) {
-    await Promise.all(state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id)).map(async (account) => {
-      const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
-      if (!inbox) return;
-      try { added += (account.provider === 'gmail' ? await liveGmailUnread(state, account, inbox, scope.force) : account.provider === 'outlook' ? await liveOutlookUnread(state, account, inbox) : await liveZohoUnread(state, account, inbox, scope.force)).added; }
-      catch (cause) { failed++; account.lastError = cause instanceof Error ? cause.message : 'Unread sync failed'; }
-    }));
-  }
-  return { added, removed, failed };
+    // Searching: ask the mailboxes too (old mail AadOS never stored), and store the matches so the list shows them.
+    const q = (scope.q || '').trim();
+    if (q.length >= 2) {
+      for (const account of state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id))) {
+        const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
+        if (!inbox) continue;
+        // "a OR b" runs one provider search per term (each search keys on a single sender address), e.g. the P2P tab's
+        // Cash App + Zelle senders.
+        for (const term of q.split(/\s+OR\s+/).map((t) => t.trim()).filter((t) => t.length >= 2)) {
+          try { added += (account.provider === 'gmail' ? await searchGmail(state, account, inbox, term) : account.provider === 'outlook' ? await searchOutlook(state, account, inbox, term) : await searchZoho(state, account, inbox, term)).added; } catch { failed++; }
+        }
+      }
+    }
+    // Unread views (all inboxes, or one account) also pick up unread mail in every folder/label, not only Inbox.
+    // Accounts run side by side so opening Emails checks everything quickly.
+    if (!scope.folder && !scope.pipeline && !q) {
+      await Promise.all(state.accounts.filter((a) => !a.paused && (!allowed || allowed.has(a.id)) && (!scope.account || scope.account === a.id)).map(async (account) => {
+        const inbox = state.pipelines.find((p) => p.system && p.accountId === account.id);
+        if (!inbox) return;
+        try { added += (account.provider === 'gmail' ? await liveGmailUnread(state, account, inbox, scope.force) : account.provider === 'outlook' ? await liveOutlookUnread(state, account, inbox) : await liveZohoUnread(state, account, inbox, scope.force)).added; }
+        catch (cause) { failed++; account.lastError = cause instanceof Error ? cause.message : 'Unread sync failed'; }
+      }));
+    }
+    job.detail = added + ' added · ' + removed + ' removed'; if (failed) job.error = failed + ' failures';
+    return { added, removed, failed };
+  });
 }

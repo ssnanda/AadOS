@@ -1,3 +1,4 @@
+import { track, failed, status, skip } from '../job-monitor.ts';
 // Documents: file content in the owner's RustFS bucket, metadata + extracted text in PostgreSQL.
 import { database, readState } from '../aados-store';
 import { s3Env } from '../integrations';
@@ -40,17 +41,23 @@ export async function saveDocument(bytes: Uint8Array, filename: string, meta: { 
 }
 
 async function extractOne(id: string, bytes: Uint8Array, mime: Mime) {
-  try { const db = await database(); const r = await extractText(bytes, mime); await setExtraction(db, id, r.status, r.text || null, r.error); }
-  catch (e) { console.warn('[aados] extraction failed:', e instanceof Error ? e.message : e); }
+  return track('upload', async (job) => {
+    try { const db = await database(); const r = await extractText(bytes, mime); await setExtraction(db, id, r.status, r.text || null, r.error); job.done++; if (r.error) job.error = r.error; }
+    catch (e) { failed('upload', e); console.warn('[aados] extraction failed:', e instanceof Error ? e.message : e); }
+  });
 }
 
 /** Background sweep for documents still pending (e.g. after a restart, or a retry). */
 export async function extractionPass(limit = 3) {
-  const db = await database();
-  for (const doc of await pendingExtractions(db, limit)) {
-    try { const { body } = await (await storage()).get(doc.objectKey); const r = await extractText(body, doc.mime as Mime); await setExtraction(db, doc.id, r.status, r.text || null, r.error); }
-    catch (e) { await setExtraction(db, doc.id, 'failed', null, storageError(e)); }
-  }
+  return track('docs', async (job) => {
+    const db = await database();
+    const docs = await pendingExtractions(db, limit);
+    job.total += docs.length;
+    for (const doc of docs) {
+      try { const { body } = await (await storage()).get(doc.objectKey); const r = await extractText(body, doc.mime as Mime); await setExtraction(db, doc.id, r.status, r.text || null, r.error); job.done++; if (r.error) job.error = r.error; }
+      catch (e) { failed('docs', e); await setExtraction(db, doc.id, 'failed', null, storageError(e)); }
+    }
+  });
 }
 
 export async function readDocument(id: string): Promise<{ doc: Doc; body: Uint8Array } | null> {
@@ -73,6 +80,7 @@ declare global { var __aadosExtractTimer: ReturnType<typeof setInterval> | undef
 export function startExtractionWorker() {
   if (globalThis.__aadosExtractTimer) return;
   // Cheap when nothing is pending or storage is not configured (the pass simply finds nothing to do / fails per doc).
-  globalThis.__aadosExtractTimer = setInterval(async () => { if ((await storageStatus()).configured) extractionPass().catch(() => undefined); }, 120_000);
+  status('docs').timer = Date.now();
+  globalThis.__aadosExtractTimer = setInterval(async () => { try { if (!(await storageStatus()).configured) skip('docs', 'Storage off'); else if (!status('docs').active) await extractionPass(); } catch(e) { failed('docs', e); } }, 120_000);
   globalThis.__aadosExtractTimer.unref?.();
 }

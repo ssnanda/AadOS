@@ -1,3 +1,4 @@
+import { track } from './job-monitor.ts';
 // Read-only calendar sync for Google and Zoho accounts that granted calendar access. Never writes to a provider.
 import type { AadOSState, MailAccount } from './aados-store';
 import { fetchRetry } from './retry.ts';
@@ -47,26 +48,29 @@ const PERMISSION = /insufficient|forbidden|unauthori[sz]ed|invalid_grant|invalid
 
 /** Sync every calendar-enabled account (or one). Per-account errors are recorded, not thrown. */
 export async function syncCalendars(state: AadOSState, only?: string, now = Date.now(), deps: { http?: Http; tokens?: Tokens } = {}): Promise<{ accounts: number; failed: number }> {
-  const http = deps.http ?? ((url: string, init?: RequestInit) => fetchRetry(url, init));
-  let tokens = deps.tokens;
-  let accounts = 0, failed = 0;
-  // Accounts whose Calendar checkbox is off are skipped (their mail setting does not matter).
-  for (const account of state.accounts.filter((a) => a.calendar && !a.calendarOff && (only ? a.id === only : true))) {
-    accounts++;
-    try {
-      tokens ??= await realTokens();
-      const calendars = account.provider === 'gmail' ? await syncGoogle(http, tokens, state, account, now) : await syncZoho(http, tokens, state, account, now);
-      const pruned = pruneAccount([...state.calendars.filter((c) => c.accountId !== account.id), ...calendars], state.events, state.calendarSync, account.id, new Set(calendars.map((c) => c.id)));
-      state.calendars = pruned.calendars; state.events = pruned.events; state.calendarSync = pruned.tokens;
-      account.calendarLastSync = new Date(now).toISOString(); account.calendarError = '';
-    } catch (cause) {
-      failed++;
-      const message = cause instanceof Error ? cause.message : 'Calendar sync failed';
-      // Existing events are kept; the owner re-grants access with "Enable calendar".
-      account.calendarError = PERMISSION.test(message) ? `Calendar permission is missing or expired (${message}). Use “Enable calendar” to grant it again.` : message;
+  return track('calendar', async (job) => {
+    const http = deps.http ?? ((url: string, init?: RequestInit) => fetchRetry(url, init));
+    let tokens = deps.tokens;
+    let accounts = 0, failed = 0;
+    // Accounts whose Calendar checkbox is off are skipped (their mail setting does not matter).
+    for (const account of state.accounts.filter((a) => a.calendar && !a.calendarOff && (only ? a.id === only : true))) {
+      accounts++;
+      try {
+        tokens ??= await realTokens();
+        const calendars = account.provider === 'gmail' ? await syncGoogle(http, tokens, state, account, now) : await syncZoho(http, tokens, state, account, now);
+        const pruned = pruneAccount([...state.calendars.filter((c) => c.accountId !== account.id), ...calendars], state.events, state.calendarSync, account.id, new Set(calendars.map((c) => c.id)));
+        state.calendars = pruned.calendars; state.events = pruned.events; state.calendarSync = pruned.tokens;
+        account.calendarLastSync = new Date(now).toISOString(); account.calendarError = '';
+      } catch (cause) {
+        failed++;
+        const message = cause instanceof Error ? cause.message : 'Calendar sync failed';
+        // Existing events are kept; the owner re-grants access with "Enable calendar".
+        account.calendarError = PERMISSION.test(message) ? `Calendar permission is missing or expired (${message}). Use “Enable calendar” to grant it again.` : message;
+      }
     }
-  }
-  return { accounts, failed };
+    job.done += accounts; if (failed) job.error = failed + ' accounts failed';
+    return { accounts, failed };
+  });
 }
 
 /** Local privacy control: forget an account's calendar data (the provider grant itself is revoked in the provider's settings). */

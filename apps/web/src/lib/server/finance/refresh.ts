@@ -1,3 +1,4 @@
+import { track, failed, status } from '../job-monitor.ts';
 // Finance refresh cycle (AJAdvisor refreshCore.ts + snapshots.ts + marketAlerts.ts, reimplemented on AadOS):
 // quotes for holdings, watchlist and benchmarks → daily snapshots (holdings, accounts, portfolio incl. real-estate
 // equity) → alerts logged in fin_alerts (shown on Finance → Overview and the Dashboard). Idempotent: snapshots upsert per
@@ -10,37 +11,41 @@ export const BENCHMARKS = ['SPY', 'QQQ', 'DIA', 'IWM'];
 export type RefreshResult = { updated: number; failedTickers: string[]; totalTickers: number; durationMs: number; refreshedAt: string; error: string | null; alerts: number };
 
 export async function refreshPrices(q?: Q): Promise<RefreshResult> {
-  q ??= await db();
-  const started = Date.now();
-  const data = await loadAll(q);
-  const tickers = [...new Set(data.holdings.map((h) => h.ticker.toUpperCase()).filter((t) => t !== 'CASH'))];
-  let error: string | null = null, quotes = new Map<string, Quote>(), bench = new Map<string, Quote>();
-  try { [quotes, bench] = await Promise.all([fetchQuotes([...tickers, ...data.watchlist.map((w) => w.ticker)]), fetchQuotes(BENCHMARKS)]); }
-  catch (e) { error = e instanceof Error ? e.message : 'Quote refresh failed'; }
-  let updated = 0;
-  for (const h of data.holdings) {
-    if (h.ticker === 'CASH') { await q.query("UPDATE fin_holdings SET current_price = 1, previous_close = 1, price_source = 'cash', price_at = now() WHERE id = $1", [h.id]); continue; }
-    const quote = quotes.get(h.ticker.toUpperCase());
-    if (quote) { updated++; await q.query("UPDATE fin_holdings SET current_price = $2, previous_close = $3, price_source = 'yahoo', price_at = $4 WHERE id = $1", [h.id, quote.price, quote.previousClose, quote.time]); }
-    // No quote feed (fund units, CUSIPs): a stale previous close would fake a permanent daily move — align it.
-    else if (!error && h.currentPrice != null && h.previousClose !== h.currentPrice) await q.query('UPDATE fin_holdings SET previous_close = current_price WHERE id = $1', [h.id]);
-  }
-  for (const w of data.watchlist) { const quote = quotes.get(w.ticker); if (quote) await q.query('UPDATE fin_watchlist SET current_price = $2, previous_close = $3, price_at = $4 WHERE id = $1', [w.id, quote.price, quote.previousClose, quote.time]); }
-  // Earnings dates, refreshed at most every 12 hours (≤ 12 lookups per run).
-  const earnings = await getSetting<{ at: number; dates: Record<string, string | null> }>(q, 'earnings', { at: 0, dates: {} });
-  if (Date.now() - earnings.at > 12 * 3_600_000 && tickers.length) {
-    const stale = tickers.filter((t) => !(t in earnings.dates)).concat(tickers.filter((t) => t in earnings.dates));
-    const fresh = await fetchEarnings(stale).catch(() => ({}));
-    await setSetting(q, 'earnings', { at: Date.now(), dates: { ...earnings.dates, ...fresh } });
-  }
-  const benchmarks: Record<string, number> = {};
-  for (const t of BENCHMARKS) { const b = bench.get(t); if (b) benchmarks[t] = b.price; }
-  try { await captureSnapshot(q, benchmarks); } catch { /* a snapshot failure never fails the refresh */ }
-  let alerts = 0;
-  try { alerts = await evaluateAlerts(q); } catch { /* alerts are best-effort */ }
-  const result: RefreshResult = { updated, failedTickers: tickers.filter((t) => !quotes.has(t)).sort(), totalTickers: tickers.length, durationMs: Date.now() - started, refreshedAt: new Date().toISOString(), error, alerts };
-  await setSetting(q, 'lastRefresh', result);
-  return result;
+  return track('finance', async (job) => {
+    q ??= await db();
+    const started = Date.now();
+    const data = await loadAll(q);
+    const tickers = [...new Set(data.holdings.map((h) => h.ticker.toUpperCase()).filter((t) => t !== 'CASH'))];
+    let error: string | null = null, quotes = new Map<string, Quote>(), bench = new Map<string, Quote>();
+    try { [quotes, bench] = await Promise.all([fetchQuotes([...tickers, ...data.watchlist.map((w) => w.ticker)]), fetchQuotes(BENCHMARKS)]); }
+    catch (e) { error = e instanceof Error ? e.message : 'Quote refresh failed'; }
+    let updated = 0;
+    for (const h of data.holdings) {
+      if (h.ticker === 'CASH') { await q.query("UPDATE fin_holdings SET current_price = 1, previous_close = 1, price_source = 'cash', price_at = now() WHERE id = $1", [h.id]); continue; }
+      const quote = quotes.get(h.ticker.toUpperCase());
+      if (quote) { updated++; await q.query("UPDATE fin_holdings SET current_price = $2, previous_close = $3, price_source = 'yahoo', price_at = $4 WHERE id = $1", [h.id, quote.price, quote.previousClose, quote.time]); }
+      // No quote feed (fund units, CUSIPs): a stale previous close would fake a permanent daily move — align it.
+      else if (!error && h.currentPrice != null && h.previousClose !== h.currentPrice) await q.query('UPDATE fin_holdings SET previous_close = current_price WHERE id = $1', [h.id]);
+    }
+    for (const w of data.watchlist) { const quote = quotes.get(w.ticker); if (quote) await q.query('UPDATE fin_watchlist SET current_price = $2, previous_close = $3, price_at = $4 WHERE id = $1', [w.id, quote.price, quote.previousClose, quote.time]); }
+    // Earnings dates, refreshed at most every 12 hours (≤ 12 lookups per run).
+    const earnings = await getSetting<{ at: number; dates: Record<string, string | null> }>(q, 'earnings', { at: 0, dates: {} });
+    if (Date.now() - earnings.at > 12 * 3_600_000 && tickers.length) {
+      const stale = tickers.filter((t) => !(t in earnings.dates)).concat(tickers.filter((t) => t in earnings.dates));
+      const fresh = await fetchEarnings(stale).catch(() => ({}));
+      await setSetting(q, 'earnings', { at: Date.now(), dates: { ...earnings.dates, ...fresh } });
+    }
+    const benchmarks: Record<string, number> = {};
+    for (const t of BENCHMARKS) { const b = bench.get(t); if (b) benchmarks[t] = b.price; }
+    try { await captureSnapshot(q, benchmarks); } catch { job.error = 'Snapshot failed'; }
+    let alerts = 0;
+    try { alerts = await evaluateAlerts(q); } catch { job.error = 'Alert evaluation failed'; }
+    const result: RefreshResult = { updated, failedTickers: tickers.filter((t) => !quotes.has(t)).sort(), totalTickers: tickers.length, durationMs: Date.now() - started, refreshedAt: new Date().toISOString(), error, alerts };
+    await setSetting(q, 'lastRefresh', result);
+    job.done = result.updated; job.total = result.totalTickers; job.detail = alerts + ' alerts';
+    if (result.error || result.failedTickers.length) failed('finance', result.error || result.failedTickers.length + ' failed tickers');
+    return result;
+  });
 }
 
 /** Today's (trading day's) snapshot for every holding, account and the whole portfolio. Upserts — safe to repeat. */
@@ -122,6 +127,6 @@ export async function financeTick() {
   if (!q) return;
   const last = await getSetting<{ refreshedAt?: string }>(q, 'lastRefresh', {});
   const age = last.refreshedAt ? Date.now() - Date.parse(last.refreshedAt) : Infinity;
-  if (marketOpen() ? age > 10 * 60_000 : age > 12 * 3_600_000) await refreshPrices(q);
+  if (marketOpen() ? age > 10 * 60_000 : age > 12 * 3_600_000) { if (!status('finance').active) await refreshPrices(q); }
 }
 export { bucketOf, propertyMetrics };

@@ -1,3 +1,4 @@
+import { track } from './job-monitor.ts';
 import { readState, updateState, type AadOSState, type MailRule, type MailRuleCondition } from './aados-store';
 import type { SessionUser } from './auth';
 import { markEmails } from './email-list';
@@ -123,12 +124,13 @@ declare global { var __aadosRulesRunning: boolean | undefined; }
 export function runRules() {
   if (globalThis.__aadosRulesRunning) return;
   globalThis.__aadosRulesRunning = true;
-  (async () => {
+  void track('rules', async (job) => {
     const state = await readState();
     const auto = (state.mailRules || []).filter((r) => r.enabled && r.mode === 'auto');
-    if (!auto.length) return;
+    job.total = auto.length;
+    if (!auto.length) { job.skip = 'No automatic rules'; return; }
     const rows = rowsOf(state), taken = new Set<string>();
-    for (const rule of auto) {
+    for (const rule of auto) { job.done++;
       // Earlier rules win: an email is changed by at most one rule per run.
       // New mail is not in the search index yet: body conditions read it from the mailbox (read-only).
       const created = Date.parse(rule.createdAt) || 0;
@@ -145,7 +147,7 @@ export function runRules() {
         await applyRule(rule, trimKeys(rule, all, allBodies), 'auto', 'delete');
       }
     }
-  })().catch((cause) => console.warn('[aados] rules run failed:', cause instanceof Error ? cause.message : cause)).finally(() => { globalThis.__aadosRulesRunning = false; });
+  }).catch((cause) => console.warn('[aados] rules run failed:', cause instanceof Error ? cause.message : cause)).finally(() => { globalThis.__aadosRulesRunning = false; });
 }
 
 export type Suggestion = { address: string; name: string; count: number; unread: number; accounts: string[]; action: MailRule['action']; reason: string };

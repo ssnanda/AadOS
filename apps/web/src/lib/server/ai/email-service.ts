@@ -1,3 +1,4 @@
+import { track, status } from '../job-monitor.ts';
 // On-demand email AI (summaries, explanations, follow-ups, drafts), the background triage worker, and saving
 // selected attachments as documents. Provider mailboxes are only READ; nothing is ever sent or modified.
 import { readState, updateState, updateStateDetached, database, hasDatabase, type AadOSState } from '../aados-store';
@@ -126,24 +127,27 @@ declare global { var __aadosTriageTimer: ReturnType<typeof setInterval> | undefi
 export const triageStatus = () => globalThis.__aadosTriage || { last: '', processed: 0, failed: 0, note: '' };
 
 export async function triagePass(): Promise<{ processed: number; failed: number; note: string }> {
-  const state = await readState();
-  if (!state.ai.enabled || !state.ai.background || !state.ai.share.email) return { processed: 0, failed: 0, note: 'Background AI triage is off.' };
-  if (!aiConfigured(state)) return { processed: 0, failed: 0, note: 'AJMCP gateway not configured.' };
-  // Insights live in PostgreSQL (ai_insights); file-storage deployments can't run triage.
-  if (!hasDatabase()) return { processed: 0, failed: 0, note: 'Triage needs PostgreSQL storage (AADOS_STORAGE=postgres + AADOS_DATABASE_URL); this server uses file storage.' };
-  const queue = await triageQueue(state);
-  let processed = 0, failed = 0, stop = '';
-  const worker = async () => {
-    while (queue.length && !stop) {
-      const next = queue.shift()!;
-      try { await classifyRow(next, state); processed++; }
-      catch (e) { failed++; if (e instanceof AiError && ['auth', 'forbidden', 'rate_limit', 'not_configured', 'disabled'].includes(e.kind)) stop = describeError(e); }
-    }
-  };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  const note = stop || (queue.length ? 'More messages queued for the next pass.' : 'Up to date.');
-  globalThis.__aadosTriage = { last: new Date().toISOString(), processed, failed, note };
-  return { processed, failed, note };
+  return track('triage', async (job) => {
+    const state = await readState();
+    if (!state.ai.enabled || !state.ai.background || !state.ai.share.email) return { processed: 0, failed: 0, note: job.skip = 'Background AI triage is off.' };
+    if (!aiConfigured(state)) return { processed: 0, failed: 0, note: job.skip = 'AJMCP gateway not configured.' };
+    // Insights live in PostgreSQL (ai_insights); file-storage deployments can't run triage.
+    if (!hasDatabase()) return { processed: 0, failed: 0, note: job.skip = 'Triage needs PostgreSQL storage (AADOS_STORAGE=postgres + AADOS_DATABASE_URL); this server uses file storage.' };
+    const queue = await triageQueue(state);
+    job.total = queue.length;
+    let processed = 0, failed = 0, stop = '';
+    const worker = async () => {
+      while (queue.length && !stop) {
+        const next = queue.shift()!;
+        try { await classifyRow(next, state); processed++; job.done++; }
+        catch (e) { failed++; job.error = String(e).slice(0,160); if (e instanceof AiError && ['auth', 'forbidden', 'rate_limit', 'not_configured', 'disabled'].includes(e.kind)) stop = describeError(e); }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    const note = stop || (queue.length ? 'More messages queued for the next pass.' : 'Up to date.');
+    globalThis.__aadosTriage = { last: new Date().toISOString(), processed, failed, note };
+    job.detail = note; return { processed, failed, note };
+  });
 }
 
 /** Rows to classify this pass. Builds the inbox once and returns only the picked rows, so the full row list is
@@ -158,10 +162,11 @@ async function triageQueue(state: AadOSState): Promise<InboxRow[]> {
 
 export function startTriageWorker() {
   if (globalThis.__aadosTriageTimer) return;
+  status('triage').timer = Date.now();
   globalThis.__aadosTriageTimer = setInterval(async () => {
-    if (globalThis.__aadosTriageBusy) return;
+    if (status('triage').active || globalThis.__aadosTriageBusy) return;
     globalThis.__aadosTriageBusy = true;
-    try { await triagePass(); } catch (e) { console.warn('[aados] AI triage pass failed:', e instanceof Error ? e.message : e); }
+    try { status('triage').detail = (await triagePass()).note; } catch (e) { console.warn('[aados] AI triage pass failed:', e instanceof Error ? e.message : e); }
     finally { globalThis.__aadosTriageBusy = false; }
   }, 180_000);
   globalThis.__aadosTriageTimer.unref?.();

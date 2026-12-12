@@ -1,3 +1,4 @@
+import { track, failed } from './job-monitor.ts';
 import type { DigestState } from './ai/weekly-digest';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -314,11 +315,15 @@ async function importLegacyFile(storage: PgStorage) {
 
 /** Best-effort: ask the API to rebuild its relational mirror (search/summary) from the primary state. */
 export async function refreshMirror(): Promise<void> {
-  if (!env.AADOS_API_URL || !env.AADOS_INTERNAL_API_TOKEN) return;
-  try {
-    const res = await fetch(`${env.AADOS_API_URL.replace(/\/$/, '')}/internal/v1/mirror/refresh`, { method: 'POST', headers: { Authorization: `Bearer ${env.AADOS_INTERNAL_API_TOKEN}` }, signal: AbortSignal.timeout(60_000) });
-    console.log(`[aados] mirror refresh: HTTP ${res.status}`);
-  } catch (error) { console.warn('[aados] mirror refresh failed:', error instanceof Error ? error.message : error); }
+  return track('mirror', async (job) => {
+    if (!env.AADOS_API_URL || !env.AADOS_INTERNAL_API_TOKEN) { job.skip = 'API not configured'; return; }
+    try {
+      const res = await fetch(`${env.AADOS_API_URL.replace(/\/$/, '')}/internal/v1/mirror/refresh`, { method: 'POST', headers: { Authorization: `Bearer ${env.AADOS_INTERNAL_API_TOKEN}` }, signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) job.error = 'HTTP ' + res.status;
+      job.detail = 'HTTP ' + res.status;
+      console.log(`[aados] mirror refresh: HTTP ${res.status}`);
+    } catch (error) { failed('mirror', error); console.warn('[aados] mirror refresh failed:', error instanceof Error ? error.message : error); }
+  });
 }
 
 /** Call once at server start: connects, waits for migrations and imports state.enc, so problems surface in the logs immediately. */

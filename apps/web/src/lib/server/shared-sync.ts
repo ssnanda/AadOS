@@ -1,3 +1,4 @@
+import { track, failed, status, skip } from './job-monitor.ts';
 // Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), including Shop status tagging.
 // Every 5 minutes, and whenever someone has the page open: new emails, read/unread and the list of tags, two or three calls per
 // mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
@@ -32,11 +33,11 @@ export const sharedSyncState = () => ({ doneAt: run().doneAt, errors: run().erro
 export const sharedTimer = () => ({ from: hasDatabase() ? run().timerAt ?? 0 : 0, every: EVERY });
 
 /** Check Zoho for changes now. One run at a time; a run that just finished counts. */
-export function syncShared(): Promise<void> {
+export function syncShared(force: boolean | "shop" | "purchases" = false): Promise<void> {
   const r = run();
   if (r.current) return r.current;
-  if (Date.now() - r.doneAt < MIN_GAP) return Promise.resolve();
-  r.current = latest().finally(() => { r.current = null; r.doneAt = Date.now(); void history(); });
+  if (!force && Date.now() - r.doneAt < MIN_GAP) return Promise.resolve();
+  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (typeof force !== "string") void runHistory(); });
   return r.current;
 }
 
@@ -55,7 +56,7 @@ async function inParallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) 
   await Promise.all(Array.from({ length: n }, async () => { for (let x = queue.shift(); x !== undefined; x = queue.shift()) await fn(x); }));
 }
 
-async function latest() {
+async function latest(force: boolean | "shop" | "purchases") {
   const db = await sharedDb();
   await withAccounts(async (state, accounts) => {
     await store.keepAccounts(db, state.accounts.map((a) => a.id));
@@ -64,17 +65,22 @@ async function latest() {
         const found = await sharedBoxes(state, account, true); // also refreshes an expired token once, before the parallel calls
         if (found.length) await store.listBoxes(db, account.id, found, Date.now());
         const known = new Map((await store.boxes(db, [account.id])).map((b) => [b.address, b]));
-        await inParallel(found, 3, async (b) => {
-          try { await syncBox(state, account, b, known.get(b.address)!); }
-          catch (e) { console.warn('[aados] shared mailbox sync failed:', b.address, text(e)); await store.saveBox(db, account.id, b.address, { error: text(e).slice(0, 300) }); }
+        const selected = found.filter(b => force === 'shop' ? b.name.trim().toLowerCase() === 'shop' : force === 'purchases' ? isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop' : true);
+        status('shared').total += selected.length;
+        await inParallel(selected, 3, async (b) => {
+          try { await syncBox(state, account, b, known.get(b.address)!, force === true || force === 'shop'); status('shared').done++; }
+          catch (e) { failed('shared', e); console.warn('[aados] shared mailbox sync failed:', b.address, text(e)); await store.saveBox(db, account.id, b.address, { error: text(e).slice(0, 300) }); }
         });
         delete run().errors[account.id];
-      } catch (e) { run().errors[account.id] = text(e); console.warn('[aados] shared mailboxes unavailable:', account.email, text(e)); }
+      } catch (e) { run().errors[account.id] = text(e); failed('shared', e); console.warn('[aados] shared mailboxes unavailable:', account.email, text(e)); }
     }
   });
+  if (typeof force === 'string' && !status('shared').total) {
+    skip(force, status('shared').error || 'No matching Zoho mailbox');
+  }
 }
 
-async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, known: store.StoredBox) {
+async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, known: store.StoredBox, force: boolean) {
   const db = await sharedDb(), start = Date.now();
   // Newest emails, until a page holds one we already have (the first time, the history walk loads the rest).
   let added = 0;
@@ -96,58 +102,71 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     if (from === null) await store.markOthersRead(db, account.id, b.address, ids, start);
   }
   let shopTags: Awaited<ReturnType<typeof sharedTags>> | undefined;
-  if (added || start - known.tagsAt > LABELS_EVERY) {
+  if (force || added || start - known.tagsAt > LABELS_EVERY) {
     try {
-      const l = await sharedLabels(state, account, b.address);
+      const l = await track('labels', async job => {
+        const result = await sharedLabels(state, account, b.address);
+        job.done += result.labels.length;
+        return result;
+      });
       await store.saveMessages(db, account.id, b.address, l.messages, start);
       await store.applyLabels(db, account.id, b.address, l.labels, l.who, start);
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
       if (account.canSend && b.name.trim().toLowerCase() === 'shop') shopTags = l.tags;
-    } catch (e) { console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
+    } catch (e) { failed('shared', e); if (b.name.trim().toLowerCase() === 'shop') failed('shop', e); console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   } else {
     // The tag list alone is one call, so a tag created in Zoho can be picked here within minutes.
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
-    catch (e) { console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
+    catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
   }
   // Only classify after a successful label refresh, including when Zoho omits labels on individual messages.
   if (shopTags) {
-    try {
-      const tags = [...shopTags];
-      const statusIds = tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
-      const candidates = await store.shopCandidates(db, account.id, b.address, statusIds);
-      for (const row of candidates) {
-        const live = await sharedMeta(state, account, b.address, row.id).catch(() => null);
-        if (!live) continue;
-        if (live.tags?.some(id => statusIds.includes(id))) {
-          await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
-          continue;
+    const source = shopTags;
+    await track('shop', async (job) => {
+      try {
+        const tags = [...source];
+        const statusIds = tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
+        const candidates = await store.shopCandidates(db, account.id, b.address, statusIds);
+        job.total += candidates.length;
+        for (const row of candidates) {
+          const live = await sharedMeta(state, account, b.address, row.id).catch(e => { failed('shop', e); return null; });
+          if (!live) continue;
+          if (live.tags?.some(id => statusIds.includes(id))) {
+            await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
+            continue;
+          }
+          const spec = SHOP_STATUSES.find(t => t.key === (row.junk ? 'junk' : 'unverified'))!;
+          let tag = tags.find(t => tagKey(t.name) === spec.key);
+          if (!tag) {
+            tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
+            if (!tag.id) throw new Error('Missing Zoho status tag ID');
+            tags.push(tag);
+            statusIds.push(tag.id);
+            await store.saveBox(db, account.id, b.address, { tags });
+          }
+          try {
+            await tagShared(state, account, b.address, row.id, [tag.id], true);
+          } catch (e) {
+            failed('shop', e); console.warn('[aados] Shop tag failed:', row.id, text(e));
+            continue;
+          }
+          await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
+          job.done++;
+          if (row.junk) job.junk++;
         }
-        const spec = SHOP_STATUSES.find(t => t.key === (row.junk ? 'junk' : 'unverified'))!;
-        let tag = tags.find(t => tagKey(t.name) === spec.key);
-        if (!tag) {
-          tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
-          if (!tag.id) throw new Error('Missing Zoho status tag ID');
-          tags.push(tag);
-          statusIds.push(tag.id);
-          await store.saveBox(db, account.id, b.address, { tags });
-        }
-        try {
-          await tagShared(state, account, b.address, row.id, [tag.id], true);
-        } catch (e) {
-          console.warn('[aados] Shop tag failed:', row.id, text(e));
-          continue;
-        }
-        await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
-      }
-    } catch (e) { console.warn('[aados] Shop status sync failed:', text(e)); }
+      } catch (e) { failed('shop', e); }
+    });
+  } else if (b.name.trim().toLowerCase() === 'shop' && !account.canSend) {
+    skip('shop', 'Zoho changes disabled');
   }
-  if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await enrichPurchases(state, account, b.address);
+  if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await track('purchases', () => enrichPurchases(state, account, b.address));
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
 
 /** Parse a small backlog on each sync. Lowe's facts live in the body; Home Depot (and some Floor & Decor receipts) put them in attached PDFs. */
 async function enrichPurchases(state: AadOSState, account: MailAccount, address: string) {
   const db = await sharedDb(), candidates = await store.purchaseCandidates(db, account.id, address);
+  status('purchases').total += candidates.length;
   for (const message of candidates) {
     const vendor = purchaseVendor(message.from, message.subject);
     if (!vendor) continue;
@@ -164,7 +183,9 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
         }
       }
       await store.savePurchase(db, account.id, address, message.id, mergePurchase(...parts));
+      status('purchases').done++;
     } catch (e) {
+      failed('purchases', e);
       // Record the attempt so one malformed vendor email cannot block every later invoice forever.
       await store.savePurchase(db, account.id, address, message.id, { vendor: VENDOR_NAMES[vendor], total: '', po: '', propertyAddress: '' });
       console.warn('[aados] shared purchase parse failed:', address, message.id, text(e));
@@ -173,34 +194,37 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
 }
 
 /** Full history, 200 emails a call, resuming where the last pass stopped. */
-async function history() {
+export async function runHistory(force = false) {
   const r = run();
   if (r.walking) return;
   r.walking = true;
-  const deadline = Date.now() + WALK_BUDGET;
-  try {
-    const db = await sharedDb();
-    await withAccounts(async (state, accounts) => {
-      for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
-        if (Date.now() > deadline) return;
-        if (!b.syncedAt || (b.walkStart === null && Date.now() - b.walkedAt < WALK_EVERY)) continue;
-        try {
-          const began = b.walkStart === null ? Date.now() : b.walkBegan;
-          let from: number | null = b.walkStart ?? 0;
-          if (b.walkStart === null) await store.saveBox(db, account.id, b.address, { walkStart: 0, walkBegan: began });
-          while (from !== null && Date.now() < deadline) {
-            const at = Date.now(), page: Awaited<ReturnType<typeof sharedMessages>> = await sharedMessages(state, account, b.address, false, from, 200);
-            await store.saveMessages(db, account.id, b.address, page.messages, at);
-            // Pages overlap a little, so emails deleted meanwhile don't make the walk step over others.
-            from = page.next === null ? null : page.next - 20;
-            await store.saveBox(db, account.id, b.address, { walkStart: from });
-          }
-          if (from === null) { await store.dropUnseen(db, account.id, b.address, began); await store.saveBox(db, account.id, b.address, { walkedAt: Date.now(), tagsAt: b.walkedAt ? b.tagsAt : 0 }); }
-        } catch (e) { console.warn('[aados] shared mailbox history paused:', b.address, text(e)); }
-      }
-    });
-  } catch (e) { console.warn('[aados] shared mailbox history:', text(e)); }
-  finally { r.walking = false; }
+  await track('history', async (job) => {
+    const deadline = Date.now() + WALK_BUDGET;
+    try {
+      const db = await sharedDb();
+      await withAccounts(async (state, accounts) => {
+        for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
+          if (Date.now() > deadline) return;
+          if (!b.syncedAt || (!force && b.walkStart === null && Date.now() - b.walkedAt < WALK_EVERY)) continue;
+          try {
+            const began = b.walkStart === null ? Date.now() : b.walkBegan;
+            let from: number | null = b.walkStart ?? 0;
+            if (b.walkStart === null) await store.saveBox(db, account.id, b.address, { walkStart: 0, walkBegan: began });
+            while (from !== null && Date.now() < deadline) {
+              const at = Date.now(), page: Awaited<ReturnType<typeof sharedMessages>> = await sharedMessages(state, account, b.address, false, from, 200);
+              await store.saveMessages(db, account.id, b.address, page.messages, at);
+              job.done += page.messages.length; job.detail = b.name;
+              // Pages overlap a little, so emails deleted meanwhile don't make the walk step over others.
+              from = page.next === null ? null : page.next - 20;
+              await store.saveBox(db, account.id, b.address, { walkStart: from });
+            }
+            if (from === null) { await store.dropUnseen(db, account.id, b.address, began); await store.saveBox(db, account.id, b.address, { walkedAt: Date.now(), tagsAt: b.walkedAt ? b.tagsAt : 0 }); }
+          } catch (e) { failed('history', e); console.warn('[aados] shared mailbox history paused:', b.address, text(e)); }
+        }
+      });
+    } catch (e) { failed('history', e); console.warn('[aados] shared mailbox history:', text(e)); }
+    finally { r.walking = false; }
+  });
 }
 
 /** Save a change made in AadOS to the stored copy. Zoho already has it, so a failure here only waits for the next sync. */
@@ -213,7 +237,7 @@ export async function noteShared(accountId: string, address: string, id: string,
 export function startSharedSync() {
   const r = run();
   if (r.timer) return;
-  const tick = () => { if (hasDatabase() && !busyReason()) void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
+  const tick = () => { const reason = hasDatabase() ? busyReason() : 'Database off'; if (reason) skip('shared', reason); else void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
   r.timer = setInterval(tick, EVERY); r.timer.unref?.(); r.timerAt = Date.now();
   setTimeout(tick, 20_000).unref?.();
 }

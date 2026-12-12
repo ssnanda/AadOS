@@ -1,3 +1,4 @@
+import { track } from './job-monitor.ts';
 // Asana REST client (personal access token; Asana → My settings → Apps → Developer apps → Personal access tokens).
 // Tasks are read live from Asana every time, like the Toolbox; AadOS stores only the token (encrypted, with the
 // other integration secrets), the chosen workspace and running timers.
@@ -105,10 +106,12 @@ export async function autoAcknowledge(c: Conn, tasks: Task[], sections?: { gid: 
 }
 /** Background pass (scheduler, after completing a task): acknowledge whatever arrived since. */
 export async function autoAcknowledgeNow(): Promise<number> {
-  const state = await readState();
-  if (!connectedState(state) || !autoAckOn(state)) return 0;
-  const c = await connection();
-  return (await autoAcknowledge(c, await myTasks(c))).moved;
+  return track('asana', async (job) => {
+    const state = await readState();
+    if (!connectedState(state) || !autoAckOn(state)) { job.skip = 'Disconnected or disabled'; return 0; }
+    const c = await connection();
+    return job.done = (await autoAcknowledge(c, await myTasks(c))).moved;
+  });
 }
 export async function subtasks(c: Conn, gid: string) {
   return (await all(c.token, `/tasks/${gid}/subtasks`, { opt_fields: 'name,completed,due_on,due_at,assignee.name' }))

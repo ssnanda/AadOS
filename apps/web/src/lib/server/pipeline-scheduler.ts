@@ -1,3 +1,4 @@
+import { failed, status, skip } from './job-monitor.ts';
 import os from 'node:os';
 import { ensureInboxPipelines, updateState, updateStateDetached } from './aados-store';
 import { syncCalendars } from './calendar-sync';
@@ -31,15 +32,20 @@ export function busyReason(): string {
 
 // Mail is no longer synced here: open folders sync themselves (see /sync/live), so a background walk of
 // every view only competes with the page. This pass keeps calendars current.
+export async function calendarPass() {
+  await updateState((state) => { ensureInboxPipelines(state); });
+  await updateStateDetached(async (state) => { await syncCalendars(state); });
+}
 async function pass() {
-  if (globalThis.__aadosSyncRunning || syncJob().running) return;
+  if (globalThis.__aadosSyncRunning || syncJob().running) {
+    for (const id of ['calendar','finance','asana','digest']) skip(id, 'Sync busy');
+    return;
+  }
   const busy = busyReason();
-  if (busy) { console.log(`[aados] scheduled sync skipped: ${busy}`); return; }
+  if (busy) { for (const id of ['calendar','finance','asana','digest']) skip(id, busy); console.log(`[aados] scheduled sync skipped: ${busy}`); return; }
   globalThis.__aadosSyncRunning = true;
   try {
-    await updateState((state) => { ensureInboxPipelines(state); });
-    // Runs on a snapshot, so provider network calls never block other writes.
-    await updateStateDetached(async (state) => { await syncCalendars(state); }); // read-only; per-account errors are recorded on the account
+    if (!status('calendar').active) await calendarPass();
     // Finance: prices every pass during market hours, otherwise twice a day; snapshots + alerts follow each refresh.
     if (hasDatabase()) await financeTick().catch((e) => console.warn('[aados] finance refresh failed:', e instanceof Error ? e.message : e));
     // Asana: acknowledge new Incoming tasks even when the Asana page isn't open.
@@ -52,7 +58,7 @@ async function pass() {
 
 export function startPipelineScheduler() {
   if (globalThis.__aadosPipelineScheduler) return;
-  globalThis.__aadosPipelineScheduler = setInterval(() => { void pass(); }, INTERVAL_MS);
+  globalThis.__aadosPipelineScheduler = setInterval(() => { void pass().catch(e => failed('calendar', e)); }, INTERVAL_MS);
   globalThis.__aadosPipelineScheduler.unref();
   globalThis.__aadosPipelineTimerAt = Date.now();
 }

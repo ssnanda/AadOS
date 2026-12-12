@@ -5,6 +5,7 @@ export const SETTINGS_PAGES = [
   { href: '/settings/emails', label: 'Mail & People', icon: '✉' },
   { href: '/settings/views', label: 'Views', icon: '▦' },
   { href: '/settings', label: 'General', icon: '⚙' },
+  { href: '/settings/jobs', label: 'Background Jobs', icon: '↻' },
   { href: '/settings/family', label: 'Family', icon: '👪' },
   { href: '/settings/messages', label: 'Messages', icon: '💬' },
   { href: '/settings/ajops', label: 'AJOps', icon: '🏠' },

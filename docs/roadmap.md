@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Background Jobs
+1. [x] Inventory timers, workers and event triggers.
+2. [x] Track current and latest run, progress, errors and next checks.
+3. [x] Owner-only Settings dashboard and manual controls.
+4. [ ] Confirm progress, permissions and manual runs in the browser.
+
 ## Asana task changes
 1. [x] Right-side mobile due date and shortcuts.
 2. [x] Remove repeated mobile section labels.
