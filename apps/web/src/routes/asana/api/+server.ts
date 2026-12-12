@@ -1,3 +1,4 @@
+import { tracker } from '$lib/server/task-history';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { readState, updateState, updateStateDetached } from '$lib/server/aados-store';
@@ -78,31 +79,41 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (op === 'disconnect') { await asana.disconnect(); return json({ ok: true }); }
     if (op === 'prefs') { await updateState((s) => { if (typeof b.dashboardDueOnly === 'boolean') s.prefs.asanaDashboardDueOnly = b.dashboardDueOnly; if (typeof b.autoAck === 'boolean') s.prefs.asanaAutoAck = b.autoAck; }); if (b.autoAck === true) await asana.autoAcknowledgeNow().catch(() => 0); return json({ ok: true }); }
     const c = await asana.connection();
+    const history = tracker(c, String(locals.user?.id ?? 'owner'));
+    if (op === 'history') return json({ changes: await history.list() });
+    if (op === 'undo') { await history.undo(str(b.id)); return json({ ok: true }); }
     switch (op) {
-      case 'complete': await each(gidsOf(b), async (g) => { await logTimer(c, g); await asana.updateTask(c, g, { completed: b.completed !== false }); }); ackSoon(); return json({ ok: true });
+      case 'complete': await each(gidsOf(b), async (g) => { await logTimer(c, g); await history.update(g, { completed: b.completed !== false }); }); ackSoon(); return json({ ok: true });
       case 'stage': {
         const stage = str(b.stage, 10) as Stage;
-        if (stage === 'done') { await each(gidsOf(b), async (g) => { await logTimer(c, g); await asana.updateTask(c, g, { completed: true }); }); return json({ ok: true }); }
+        if (stage === 'done') { await each(gidsOf(b), async (g) => { await logTimer(c, g); await history.update(g, { completed: true }); }); return json({ ok: true }); }
         const section = await sectionFor(c, stage);
-        await each(gidsOf(b), (g) => asana.moveToSection(c, section, g));
+        await each(gidsOf(b), (g) => history.move(section, g));
         return json({ ok: true, section });
       }
-      case 'section': { const section = str(b.section, 40); await each(gidsOf(b), (g) => asana.moveToSection(c, section, g)); return json({ ok: true }); }
+      case 'section': { const section = str(b.section, 40); await each(gidsOf(b), (g) => history.move(section, g)); return json({ ok: true }); }
       case 'due': {
         const time = /^\d{2}:\d{2}$/.test(str(b.time, 5)) ? str(b.time, 5) : '';
         const day = /^\d{4}-\d{2}-\d{2}$/.test(str(b.day, 10)) ? str(b.day, 10) : null;
         const tasks: Task[] = [];
-        await each(gidsOf(b), async (g) => { tasks.push(await asana.updateTask(c, g, duePayload(day, time, c.timeZone))); });
+        await each(gidsOf(b), async (g) => {
+          tasks.push(await history.update(g, old => {
+            const clock = b.preserveTime && old.dueAt
+              ? new Intl.DateTimeFormat('en-GB', { timeZone: c.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(old.dueAt))
+              : time;
+            return duePayload(day, clock, c.timeZone);
+          }));
+        });
         return json({ ok: true, tasks });
       }
-      case 'recurrence': return json({ task: await asana.updateTask(c, gidsOf(b)[0], { recurrence: b.recurrence }) });
+      case 'recurrence': return json({ task: await history.update(gidsOf(b)[0], { recurrence: b.recurrence }) });
       case 'update': {
         const data: Record<string, unknown> = {};
         if (typeof b.name === 'string') data.name = str(b.name, 1000);
         if (typeof b.htmlNotes === 'string') data.html_notes = asana.richTextForAsana(str(b.htmlNotes, 100_000));
         else if (typeof b.notes === 'string') data.notes = str(b.notes, 60_000);
         if (typeof b.assignee === 'string') data.assignee = b.assignee || null;
-        try { return json({ task: await asana.updateTask(c, gidsOf(b)[0], data) }); }
+        try { return json({ task: await history.update(gidsOf(b)[0], data) }); }
         catch (e) {
           // Diagnostic: show exactly which html_notes Asana refused, in the web container log.
           if (data.html_notes && e instanceof Error && /xml/i.test(e.message)) console.error('[asana] html_notes rejected:', e.message, '\nEDITOR:', str(b.htmlNotes, 100_000), '\nSENT:', data.html_notes);
@@ -125,11 +136,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       case 'timerStart': {
         const g = gidsOf(b)[0];
         await updateState((s) => { (s.asanaTimers ||= {})[g] = { name: str(b.name, 500), startedAt: new Date().toISOString(), note: '' }; });
-        if (b.toDoing) await asana.moveToSection(c, await sectionFor(c, 'doing'), g).catch(() => undefined);
+        if (b.toDoing) await history.move(await sectionFor(c, 'doing'), g).catch(() => undefined);
         return json({ ok: true });
       }
       case 'timerNote': { const g = gidsOf(b)[0]; await updateState((s) => { if (s.asanaTimers?.[g]) s.asanaTimers[g].note = str(b.note, 5000); }); return json({ ok: true }); }
-      case 'timerStop': { const g = gidsOf(b)[0]; const seconds = await logTimer(c, g, str(b.note, 5000)); if (b.complete) await asana.updateTask(c, g, { completed: true }); return json({ seconds }); }
+      case 'timerStop': { const g = gidsOf(b)[0]; const seconds = await logTimer(c, g, str(b.note, 5000)); if (b.complete) await history.update(g, { completed: true }); return json({ seconds }); }
       case 'people': return json(await asana.people(c));
       case 'ai': {
         const state = await readState(), tz = c.timeZone, today = dayIn(new Date(), tz);

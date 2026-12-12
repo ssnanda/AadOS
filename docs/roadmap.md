@@ -1,5 +1,17 @@
 # AadOS — email-first delivery roadmap
 
+## Asana task changes
+1. [x] Right-side mobile due date and shortcuts.
+2. [x] Remove repeated mobile section labels.
+3. [x] Outlined checkmarks.
+4. [x] Recent, tab-specific shake undo.
+5. [x] Shared 24-hour task edit history and undo. Browser and device verification pending.
+
+## Shop email statuses
+1. [x] Add Shop defaults and status filters.
+2. [x] Save Zoho status tags and counts. Auto-tag JUNK or UNVERIFIED during sync.
+3. [ ] Verify status changes and automatic tagging in the browser and Zoho.
+
 ## M0 — Initial GitHub bootstrap (v0.1.0)
 - [x] Separate AadOS monorepo, API, and web app skeleton
 - [x] Email overview endpoint that does not fabricate messages

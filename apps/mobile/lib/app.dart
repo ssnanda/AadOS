@@ -203,7 +203,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (_undoOpen || ctx == null) return;
     _undoOpen = true;
     try {
+      if (_tab == 'asana') {
+        await _asanaTab.currentState?.history(shake: true);
+        return;
+      }
+      if (_tab != 'mail') return;
       final info = await _mail.latestUndo();
+      if (!mounted || _tab != 'mail') return;
       final c = navigatorKey.currentContext;
       if (c == null || !c.mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(c);

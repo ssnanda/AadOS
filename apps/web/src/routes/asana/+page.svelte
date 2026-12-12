@@ -148,6 +148,17 @@
     try { const r = await asanaApi<{ text: string }>('ai', { kind, gids: kind === 'help' ? [selected[0] || detailGid] : kind === 'summarize' ? visible.map((t) => t.gid) : [] }); ai = { title, text: r.text }; }
     catch (e) { fail(e); } finally { aiBusy = ''; }
   }
+  let changes = $state<{id: string; at: number; label: string}[] | null>(null);
+  let undoing = $state(false);
+  async function taskHistory() {
+    try { changes = (await asanaApi('history')).changes; } catch (e) { fail(e); }
+  }
+  async function undoChange(id: string, label: string) {
+    if (undoing || !confirm('Undo ' + label + '?')) return;
+    undoing = true;
+    try { await asanaApi('undo', { id }); await refresh(); await taskHistory(); }
+    catch (e) { fail(e); } finally { undoing = false; }
+  }
   async function refresh() { refreshing = true; await invalidateAll(); refreshing = false; }
   async function connect() { connecting = true; notice = ''; try { await asanaApi('connect', { token }); token = ''; await invalidateAll(); } catch (e) { fail(e); } finally { connecting = false; } }
   async function disconnect() { if (!confirm('Disconnect Asana from AadOS? Your Asana data is not changed.')) return; await asanaApi('disconnect').catch(fail); await invalidateAll(); }
@@ -193,7 +204,16 @@
   <div class="listpage" hidden={Boolean(detail)}>
   <header class="head">
     <nav class="tabs">{#each VIEWS as [v, label, icon] (v)}<button class="tab t-{v}" class:on={view === v} onclick={() => setView(v)}><span>{icon}</span> {label}</button>{/each}<button class="newtask" onclick={() => (creating = true)}>⊕ New Task</button></nav>
-    <div class="topline"><label class="chk"><input type="checkbox" bind:checked={dueOnly} onchange={() => asanaApi('prefs', { dashboardDueOnly: dueOnly }).catch(fail)}> Dashboard due tasks only</label><label class="chk" title="New and recurring tasks move from Incoming to To do automatically"><input type="checkbox" bind:checked={autoAck} onchange={() => asanaApi('prefs', { autoAck }).then(() => { if (autoAck) void invalidateAll(); }).catch(fail)}> Auto-acknowledge</label><span class="sp"></span><small class="muted">{data.workspace}{data.user ? ` · ${data.user}` : ''}</small><button class="ghost" onclick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button><button class="ghost" onclick={disconnect}>Disconnect</button></div>
+    <div class="topline"><button onclick={() => { if (changes) changes = null; else void taskHistory(); }}>Task history</button><label class="chk"><input type="checkbox" bind:checked={dueOnly} onchange={() => asanaApi('prefs', { dashboardDueOnly: dueOnly }).catch(fail)}> Dashboard due tasks only</label><label class="chk" title="New and recurring tasks move from Incoming to To do automatically"><input type="checkbox" bind:checked={autoAck} onchange={() => asanaApi('prefs', { autoAck }).then(() => { if (autoAck) void invalidateAll(); }).catch(fail)}> Auto-acknowledge</label><span class="sp"></span><small class="muted">{data.workspace}{data.user ? ` · ${data.user}` : ''}</small><button class="ghost" onclick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button><button class="ghost" onclick={disconnect}>Disconnect</button></div>
+    {#if changes}
+      <section style="max-height:32vh;overflow:auto" aria-label="Task history">
+        <strong>Last 24 hours</strong>
+        {#each changes as change (change.id)}
+          <div class="topline"><button disabled={undoing} onclick={() => undoChange(change.id, change.label)}>Undo</button>
+            <small>{new Date(change.at).toLocaleString()}</small> {change.label}</div>
+        {:else}<p>No changes to undo.</p>{/each}
+      </section>
+    {/if}
   </header>
   <div class="actions">
     <button class="act help" disabled={!data.aiAvailable || (!selected[0] && !detailGid) || Boolean(aiBusy)} onclick={() => runAi('help', 'Help me do this')} title={data.aiAvailable ? 'Select one task' : 'Turn on AI in Settings → AI'}>✦ {aiBusy === 'help' ? 'Thinking…' : 'Help me do this'}</button>

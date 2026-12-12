@@ -6,7 +6,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -98,7 +98,7 @@
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
   const tabs = $derived(TABS.filter(([t]) => t === 'nolabel' ? Boolean(sel && isPaymentBox(sel.name)) : t === tab || (t === 'unread' && (unreadCount > 0 || !(sel && isPaymentBox(sel.name)))) || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there).
-  function setTab(t: Tab) { const unfilter = Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
+  function setTab(t: Tab) { const unfilter = shop ? SHOP_TAGS.includes(fTag) : Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
 
   // Tags and members per mailbox. Tags with the same name in different mailboxes count and filter as one.
   type Tag = { id: string; name: string; color: string };
@@ -145,9 +145,11 @@
   const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
   const tagTiles = $derived(sel || allTags ? scopeTags : scopeTags.filter((t) => tally.tag[t.key] || t.key === fTag));
-  // Shop receipts are not invoices: no PAID/UNPAID status filter there.
-  const visibleStatusTags = $derived(sel && norm(sel.name) === 'shop' ? [] : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
-  const visibleOtherTags = $derived(tagTiles.filter((t) => !PAYMENT_TAGS.includes(t.key)));
+  const shop = $derived(sel && norm(sel.name) === 'shop');
+  const statusesFor = (box: string) => norm(box) === 'shop' ? SHOP_STATUSES : isPaymentBox(box) ? PAYMENT_STATUSES : [];
+  const bulkKeys = $derived(target.length && target.every(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS);
+  const visibleStatusTags = $derived(shop ? SHOP_STATUSES : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  const visibleOtherTags = $derived(tagTiles.filter((t) => !(shop ? SHOP_TAGS : PAYMENT_TAGS).includes(t.key)));
   const secondaryTagLabel = $derived(sel && norm(sel.name) === 'z-invoice' ? 'Communities' : sel && norm(sel.name) === 'invoice' ? 'Properties' : 'Tags');
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
@@ -227,15 +229,16 @@
   const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
   // Ticks a normal tag. Invoice-status tags are radio-like: adding one removes every other status.
   async function applyTag(list: Msg[], key: string, force = false) {
-    const can = list.filter((m) => tagIn(m, key)), add = PAYMENT_TAGS.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
+    const keys = SHOP_TAGS.includes(key) && list.some(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS;
+    const can = list.filter((m) => tagIn(m, key)), add = keys.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
     await each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
       const before = m.tags, id = tagIn(m, key);
       m.tags = add ? [...m.tags, id] : m.tags.filter((x) => x !== id);
       try { await api('tag', { ...call(m), tagIds: [id], add }); } catch (e) { m.tags = before; throw e; }
     }, skipped ? `${skipped} skipped: their mailbox doesn't have this tag (add it as a new tag to create it there).` : '');
-    if (add && PAYMENT_TAGS.includes(key)) {
-      for (const otherKey of PAYMENT_TAGS.filter((x) => x !== key)) {
-        const remove = list.filter((m) => { const id = tagIn(m, otherKey); return id && m.tags.includes(id); });
+    if (add && keys.includes(key)) {
+      for (const otherKey of keys.filter((x) => x !== key)) {
+        const remove = can.filter((m) => { if (!m.tags.includes(tagIn(m, key)) || (keys === SHOP_TAGS && norm(m.box) !== "shop")) return false; const id = tagIn(m, otherKey); return id && m.tags.includes(id); });
         if (remove.length) await each(remove, async (m) => { const id = tagIn(m, otherKey); await api('tag', { ...call(m), tagIds: [id], add: false }); m.tags = m.tags.filter((x) => x !== id); });
       }
     }
@@ -256,22 +259,22 @@
   // Bulk tagging: ticks only mark changes (draft: tag → add or remove); nothing reaches Zoho before Save.
   let draft = $state<Record<string, boolean>>({}), newTags = $state<Tag[]>([]);
   // Tags Save may have to create: typed ones, and in invoice mailboxes every status.
-  const unmade = $derived<Tag[]>([...(target.length && target.every((m) => isPaymentBox(m.box)) ? PAYMENT_STATUSES.map((t) => ({ id: '', name: t.name, color: t.color })) : []), ...newTags]);
+  const unmade = $derived<Tag[]>([...(target.length && target.every((m) => statusesFor(m.box) === statusesFor(target[0].box)) ? statusesFor(target[0].box).map((t) => ({ id: '', name: t.name, color: t.color })) : []), ...newTags]);
   $effect(() => { if (menu !== 'bulk-tag') return; if (pickedMsgs.length) target = pickedMsgs; else menu = ''; }); // follows the ticked emails
   /** What Save will do, per tag. `by`: an invoice status taken off because this other status is added. */
   const changes = $derived.by(() => {
     const out: { key: string; name: string; color: string; add: boolean; count: number; by?: string }[] = [], all = groupTags([...unmade, ...targetMeta.flatMap((x) => x.tags)]);
     const push = (key: string, add: boolean, count: number, by?: string) => { const t = all.find((x) => x.key === key); if (t && count) out.push({ ...t, add, count, by }); };
     for (const [key, add] of Object.entries(draft)) push(key, add, add ? target.length - tagged(target, key) : tagged(target, key));
-    const status = PAYMENT_TAGS.find((k) => draft[k]);
-    if (status) for (const k of PAYMENT_TAGS) if (draft[k] === undefined) push(k, false, tagged(target.filter((m) => tagIn(m, status) || unmade.some((t) => norm(t.name) === status)), k), status);
+    const status = bulkKeys.find((k) => draft[k]);
+    if (status) for (const k of bulkKeys) if (draft[k] === undefined) push(k, false, tagged(target.filter((m) => tagIn(m, status) || unmade.some((t) => norm(t.name) === status)), k), status);
     return out;
   });
   /** Click: add to all, then remove from all (if some have it), then back to no change. */
   function stage(key: string) {
     if (busy) return;
     const n = tagged(target, key), now = draft[key], next = now === undefined ? n < target.length : now && n > 0 && n < target.length ? false : undefined;
-    const rest = Object.entries(draft).filter(([k, add]) => k !== key && !(next && add && PAYMENT_TAGS.includes(key) && PAYMENT_TAGS.includes(k)));
+    const rest = Object.entries(draft).filter(([k, add]) => k !== key && !(next && add && bulkKeys.includes(key) && bulkKeys.includes(k)));
     draft = Object.fromEntries(next === undefined ? rest : [...rest, [key, next]]);
   }
   const pickTag = (key: string) => { if (menu === 'bulk-tag') stage(key); else void applyTag(target, key); };
@@ -310,14 +313,14 @@
       await applyTag(list, key, true);
     } catch (e) { notice = (e as Error).message; }
   }
-  async function setInvoiceStatus(m: Msg, key: string) {
-    if (busy || !isPaymentBox(m.box)) return;
+  async function setMailboxStatus(m: Msg, key: string) {
+    if (busy || !statusesFor(m.box).length) return;
     busy = true;
     try {
       const x = meta[bk(m)];
       if (!x) throw new Error('Tags could not be loaded.');
-      const spec = PAYMENT_STATUSES.find((t) => t.key === key);
-      if (!spec) throw new Error('Unknown invoice status.');
+      const spec = statusesFor(m.box).find((t) => t.key === key);
+      if (!spec) throw new Error('Unknown mailbox status.');
       if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: spec.name, color: spec.color })).tag];
       await applyTag([m], key, true);
     } catch (e) { notice = (e as Error).message; }
@@ -542,7 +545,7 @@
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { filter.sender = ''; filter.junk = false; setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={tab === 'all' && filter.junk} title="Points, rewards, promos and surveys" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { filter.sender = ''; filter.junk = false; setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === t.key} aria-pressed={fTag === t.key} style={`--c:${t.color}`} onclick={() => pickStatus(t.key)}><b>{history(tab) && !allTally ? '…' : tally.tag[t.key] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
       {#if loaded}<div class="filterbar">
         {#if visibleOtherTags.length}<label><span>{secondaryTagLabel}</span><select value={visibleOtherTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each visibleOtherTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}
@@ -573,7 +576,7 @@
           <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.some((t) => tagById.has(t))} ({o.tags.filter((t) => tagById.has(t)).length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span></div>
           <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
           <div class="grp"><button class:on={findOpen} onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button></div>
-          {#if isPaymentBox(o.box)}<div class="grp status">{#each PAYMENT_STATUSES as { key, name: label } (key)}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setInvoiceStatus(o, key)}>{label}</button>{/each}</div>{/if}
+          {#if statusesFor(o.box).length}<div class="grp status">{#each statusesFor(o.box) as { key, name: label } (key)}<button class:active={tagKeys(o).has(key)} disabled={busy} onclick={() => setMailboxStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div></header>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>{#if body?.note && !preview && !(o.attachments && senderAddress(o) === 'sandip.smtp@itspector.com')}<p class="note">{body.note}</p>{/if}

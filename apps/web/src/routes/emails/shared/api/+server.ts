@@ -76,7 +76,10 @@ export const POST = async ({ request, locals }) => {
       }
       case 'list': return json(await withAccount(accountId, (st, a) => sharedMessages(st, a, address, b.unreadOnly === true, Number(b.start) || 0, Math.min(200, Math.max(1, Number(b.limit) || 50)))));
       case 'search': { const q = s(b.q, 200).trim(); if (q.length < 2) throw new Error('Type at least 2 characters.'); return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, q, b.unreadOnly === true))); }
-      case 'body': return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id)));
+      case 'body': {
+        const stored = hasDatabase() ? await sharedDb().then((db) => store.message(db, accountId, address, id)).catch(() => null) : null;
+        return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id, stored)));
+      }
       case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); await noteShared(accountId, address, id, { unread: b.read === false }); return json({ ok: true });
       case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); await noteShared(accountId, address, id, { gone: true }); return json({ ok: true });
       // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).

@@ -495,11 +495,12 @@ async function bodyFromOwnCopy(state: AadOSState, account: MailAccount, m: Share
 }
 
 /** Full body for a shared-mailbox message: v2 detail first, then the member's own delivered copy, else the summary. */
-export async function sharedBody(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ html: string; text: string; note: string }> {
+export async function sharedBody(state: AadOSState, account: MailAccount, address: string, id: string, stored?: SharedMessage | null): Promise<{ html: string; text: string; note: string }> {
   // An empty address builds /v2/sharedmailbox//messages/{id}, which Zoho answers with a bare 404.
   if (!address) return { html: '', text: '', note: 'Shared mailbox address missing; reopen the mailbox.' };
-  const m = msgCache().get(`${account.id}|${id}`);
+  const m = msgCache().get(`${account.id}|${id}`) ?? stored ?? undefined;
   if (!m) return { html: '', text: '', note: 'Reload the list and open the message again.' };
+  msgCache().set(`${account.id}|${id}`, m);
   const reasons: string[] = [];
   try {
     const base = `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}`;

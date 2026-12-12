@@ -120,6 +120,52 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
     _load(quiet: true);
   }
 
+  Future<void> history({bool shake = false}) async {
+    final response = await guarded(context, () => widget.api.op('history'));
+    if (!mounted || response == null) return;
+    final rows = (response['changes'] as List).cast<Map<String, dynamic>>();
+    if (rows.isEmpty || (shake && rows.first['recent'] != true)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No recent task changes to undo.')));
+      return;
+    }
+    final change = shake ? rows.first : await showModalBottomSheet<Map<String, dynamic>>(
+      context: context, useSafeArea: true, builder: (sheet) => ListView(shrinkWrap: true, children: [
+        const ListTile(title: Text('Task changes · last 24 hours')),
+        for (final row in rows) ListTile(title: Text(row['label']), subtitle: Text(DateFormat.MMMd().add_jm().format(DateTime.fromMillisecondsSinceEpoch(row['at']))),
+          trailing: const Icon(Icons.undo), onTap: () => Navigator.pop(sheet, row)),
+      ]));
+    if (!mounted || change == null) return;
+    final ok = await showDialog<bool>(context: context, builder: (d) => AlertDialog(
+      title: const Text('Undo task change?'), content: Text(change['label']), actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Undo')),
+      ]));
+    if (ok != true || !mounted) return;
+    await guarded(context, () => widget.api.op('undo', {'id': change['id']}));
+    if (mounted) await reload();
+  }
+
+  Future<void> _reschedule(AsanaTask task, String today) async {
+    final now = DateTime.parse(today);
+    final nextMonth = DateTime(now.year, now.month + 1, now.day.clamp(1, DateTime(now.year, now.month + 2, 0).day).toInt());
+    final day = await showModalBottomSheet<String>(context: context, useSafeArea: true, builder: (sheet) {
+      Widget choice(String label, DateTime date) => ListTile(title: Text(label), trailing: Text(DateFormat.MMMd().format(date)),
+        onTap: () => Navigator.pop(sheet, DateFormat('yyyy-MM-dd').format(date)));
+      return ListView(shrinkWrap: true, children: [
+        choice('Today', now),
+        for (int i = 1; i <= 7; i++)
+          choice(i == 1 ? 'Tomorrow' : i == 7 ? 'Next week' : DateFormat.EEEE().format(DateTime(now.year, now.month, now.day+i)), DateTime(now.year, now.month, now.day+i)),
+        choice('Next month', nextMonth),
+        ListTile(title: const Text('Choose date…'), onTap: () async {
+          final date = await showDatePicker(context: sheet, initialDate: now, firstDate: DateTime(1900), lastDate: DateTime(2200));
+          if (date != null && sheet.mounted) Navigator.pop(sheet, DateFormat('yyyy-MM-dd').format(date));
+        }),
+        ListTile(title: const Text('Clear date'), onTap: () => Navigator.pop(sheet, '')),
+      ]);
+    });
+    if (mounted && day != null) await _act(task, 'due', {'day': day, 'preserveTime': true});
+  }
+
   void _complete(AsanaTask t) => _act(t, 'complete', {'completed': true}, remove: true, done: 'Completed “${t.name}”');
 
   void _advance(AsanaTask t) {
@@ -180,6 +226,7 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
             ? TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search tasks', border: InputBorder.none), onChanged: (v) => setState(() => _q = v))
             : const Text('Asana'),
         actions: [
+          IconButton(tooltip: 'Task history', icon: const Icon(Icons.history), onPressed: () => history()),
           IconButton(
             icon: Icon(_searching ? Icons.close : Icons.search),
             onPressed: () => setState(() {
@@ -246,7 +293,7 @@ class AsanaScreenState extends State<AsanaScreen> with AutomaticKeepAliveClientM
                                 _advance(t);
                                 return false;
                               },
-                              child: TaskTile(task: t, today: d.today, timing: d.timers.containsKey(t.gid), onTap: () => _openTask(t), onComplete: () => _complete(t)),
+                              child: TaskTile(onDate: () => _reschedule(t, d.today), task: t, today: d.today, timing: d.timers.containsKey(t.gid), onTap: () => _openTask(t), onComplete: () => _complete(t)),
                             );
                           },
                         );
@@ -273,10 +320,10 @@ String dueLabel(AsanaTask t, String today) {
 }
 
 class TaskTile extends StatelessWidget {
-  const TaskTile({super.key, required this.task, required this.today, required this.onTap, required this.onComplete, this.timing = false});
+  const TaskTile({super.key, required this.onDate, required this.task, required this.today, required this.onTap, required this.onComplete, this.timing = false});
   final AsanaTask task;
   final String today;
-  final VoidCallback onTap, onComplete;
+  final VoidCallback onDate, onTap, onComplete;
   final bool timing;
 
   @override
@@ -284,21 +331,19 @@ class TaskTile extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final t = task;
     final late = t.dueDay != null && t.dueDay!.compareTo(today) < 0;
-    final isToday = t.dueDay == today;
+    final color = late ? cs.error : t.dueDay == today || dueLabel(t, today).startsWith('Tomorrow') ? (Theme.of(context).brightness == Brightness.dark ? Colors.green.shade300 : Colors.green.shade800) : cs.onSurfaceVariant;
     final due = dueLabel(t, today);
     return InkWell(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
         child: Row(children: [
-          IconButton(icon: Icon(Icons.radio_button_unchecked, color: cs.onSurfaceVariant), tooltip: 'Complete', onPressed: onComplete),
+          IconButton(icon: Icon(Icons.check_circle_outline, color: cs.onSurfaceVariant), tooltip: 'Complete', onPressed: onComplete),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(t.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600), maxLines: 2, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 2),
               Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                if (due.isNotEmpty) Text(due, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: late ? cs.error : isToday ? const Color(0xFF1E8E4E) : cs.onSurfaceVariant)),
-                if (t.sectionName.isNotEmpty) Text(t.sectionName, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 if (t.projects.isNotEmpty) Text(t.projects.first, style: TextStyle(fontSize: 12, color: cs.primary)),
                 if (t.recurring) Icon(Icons.repeat, size: 13, color: cs.onSurfaceVariant),
                 if (t.numSubtasks > 0) Text('☰ ${t.numSubtasks}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
@@ -306,6 +351,13 @@ class TaskTile extends StatelessWidget {
               ]),
             ]),
           ),
+          SizedBox(width: 96, child: TextButton(
+            style: TextButton.styleFrom(foregroundColor: color, backgroundColor: color.withValues(alpha: 0.13),
+              minimumSize: const Size(88, 44), padding: const EdgeInsets.symmetric(horizontal: 4),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))),
+            onPressed: onDate, child: Text(due.isEmpty ? 'Set date' : due, textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          )),
         ]),
       ),
     );

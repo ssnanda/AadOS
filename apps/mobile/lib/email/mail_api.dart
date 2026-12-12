@@ -34,7 +34,10 @@ class MailApi {
   Future<UndoInfo?> latestUndo() async {
     final r = await api.get('/api/mobile/emails/undo');
     final u = r is Map ? r['undo'] : null;
-    return u is Map ? UndoInfo(id: '${u['id']}', label: '${u['label']}', op: '${u['op']}') : null;
+    if (u is! Map) return null;
+    final at = DateTime.tryParse('${u['at']}');
+    if (at == null || DateTime.now().difference(at).abs() > const Duration(minutes: 2)) return null;
+    return UndoInfo(id: '${u['id']}', label: '${u['label']}', op: '${u['op']}');
   }
 
   /// Undo it: deleted mail comes back from the mailbox Trash; read/unread flips back. Returns the server's message.

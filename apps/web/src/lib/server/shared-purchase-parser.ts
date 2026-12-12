@@ -27,6 +27,9 @@ export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor 
 export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDetails {
   const out = empty(VENDOR_NAMES[vendor]);
   const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
+  const floorPayment = vendor === 'floor-decor'
+    ? source.match(/requesting payment for an order\s*\(\s*([^;)\n]+)(?:;[^)]*)?\)/i)
+    : null;
   // Lowe's calls the customer's PO/property identifier "Customer Code" on emailed register receipts.
   const poLabels = { lowes: 'P\\.?O\\.?|purchase order|job name|customer code', 'home-depot': 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name', 'floor-decor': 'P\\.?O\\.?|purchase order|job name|project name' }[vendor];
   out.po = oneLine(labeled(source, poLabels));
@@ -34,13 +37,14 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)')
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
     // Floor & Decor order confirmations and emailed store receipts.
-    : labeled(source, 'order total|grand total|total paid|amount paid|balance paid');
+    : labeled(source, 'order total|grand total|total paid|amount paid|balance paid')
+      || source.match(/requesting payment[\s\S]{0,300}?purchase of\s*\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
   const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
   const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
   // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
   const poProperty = out.po.match(street)?.[0] || (/^(?=.*[a-z])(?=.*(?:\s|\d)).{3,80}$/i.test(out.po) ? out.po : '');
-  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || '');
+  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || floorPayment?.[1] || '');
   return out;
 }
 

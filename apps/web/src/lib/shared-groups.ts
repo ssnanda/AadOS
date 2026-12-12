@@ -56,6 +56,12 @@ export const PAYMENT_STATUSES = [
   { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
 ];
 export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);
+export const SHOP_STATUSES = [
+  { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
+  { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
+  { key: 'junk', name: 'JUNK', color: '#6b7280' }
+];
+export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key);
 /** A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores. */
 export function tagKey(name: string) {
   const k = name.trim().toLowerCase(), spaced = k.replace(/[\s_-]+/g, ' ');

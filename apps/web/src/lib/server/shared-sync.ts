@@ -1,12 +1,12 @@
-// Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), read-only towards Zoho.
+// Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), including Shop status tagging.
 // Every 5 minutes, and whenever someone has the page open: new emails, read/unread and the list of tags, two or three calls per
 // mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
 import { busyReason } from './pipeline-scheduler';
-import { sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
+import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
-import { isPaymentBox } from '$lib/shared-groups';
+import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-groups';
 import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES } from './shared-purchase-parser';
 import * as store from './shared-store';
 
@@ -95,19 +95,52 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     }
     if (from === null) await store.markOthersRead(db, account.id, b.address, ids, start);
   }
+  let shopTags: Awaited<ReturnType<typeof sharedTags>> | undefined;
   if (added || start - known.tagsAt > LABELS_EVERY) {
     try {
       const l = await sharedLabels(state, account, b.address);
       await store.saveMessages(db, account.id, b.address, l.messages, start);
       await store.applyLabels(db, account.id, b.address, l.labels, l.who, start);
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
+      if (account.canSend && b.name.trim().toLowerCase() === 'shop') shopTags = l.tags;
     } catch (e) { console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   } else {
     // The tag list alone is one call, so a tag created in Zoho can be picked here within minutes.
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
     catch (e) { console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
   }
-  // Purchase receipts live in the shared `shop` mailbox; invoice mailboxes may also receive them.
+  // Only classify after a successful label refresh, including when Zoho omits labels on individual messages.
+  if (shopTags) {
+    try {
+      const tags = [...shopTags];
+      const statusIds = tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
+      const candidates = await store.shopCandidates(db, account.id, b.address, statusIds);
+      for (const row of candidates) {
+        const live = await sharedMeta(state, account, b.address, row.id).catch(() => null);
+        if (!live) continue;
+        if (live.tags?.some(id => statusIds.includes(id))) {
+          await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
+          continue;
+        }
+        const spec = SHOP_STATUSES.find(t => t.key === (row.junk ? 'junk' : 'unverified'))!;
+        let tag = tags.find(t => tagKey(t.name) === spec.key);
+        if (!tag) {
+          tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
+          if (!tag.id) throw new Error('Missing Zoho status tag ID');
+          tags.push(tag);
+          statusIds.push(tag.id);
+          await store.saveBox(db, account.id, b.address, { tags });
+        }
+        try {
+          await tagShared(state, account, b.address, row.id, [tag.id], true);
+        } catch (e) {
+          console.warn('[aados] Shop tag failed:', row.id, text(e));
+          continue;
+        }
+        await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
+      }
+    } catch (e) { console.warn('[aados] Shop status sync failed:', text(e)); }
+  }
   if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await enrichPurchases(state, account, b.address);
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
