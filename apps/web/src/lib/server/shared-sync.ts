@@ -1,4 +1,4 @@
-import { track, failed, status, skip } from './job-monitor.ts';
+import { track, failed, status, skip, recordJob } from './job-monitor.ts';
 // Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), including Shop status tagging.
 // Every 5 minutes, and whenever someone has the page open: new emails, read/unread and the list of tags, two or three calls per
 // mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
@@ -11,8 +11,8 @@ import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-grou
 import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES } from './shared-purchase-parser';
 import * as store from './shared-store';
 
-const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000;
-type Run = { current: Promise<void> | null; walking: boolean; doneAt: number; errors: Record<string, string>; timer?: ReturnType<typeof setInterval>; timerAt?: number };
+const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000, TAG_BATCH = 100, TAG_BUDGET = 3_600_000;
+type Run = { current: Promise<void> | null; walking: boolean; tagging?: Promise<void>; doneAt: number; errors: Record<string, string>; timer?: ReturnType<typeof setInterval>; timerAt?: number };
 declare global { var __aadosSharedSync: Run | undefined; }
 const run = (): Run => (globalThis.__aadosSharedSync ??= { current: null, walking: false, doneAt: 0, errors: {} });
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -37,7 +37,7 @@ export function syncShared(force: boolean | "shop" | "purchases" = false, follow
   const r = run();
   if (r.current) return r.current;
   if (!force && Date.now() - r.doneAt < MIN_GAP) return Promise.resolve();
-  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (followHistory && typeof force !== "string") void runHistory(); });
+  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (followHistory && typeof force !== "string") { void runShop(); void runHistory(); } });
   return r.current;
 }
 
@@ -101,7 +101,6 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     }
     if (from === null) await store.markOthersRead(db, account.id, b.address, ids, start);
   }
-  let shopTags: Awaited<ReturnType<typeof sharedTags>> | undefined;
   if (force || added || start - known.tagsAt > LABELS_EVERY) {
     try {
       const l = await track('labels', async job => {
@@ -112,53 +111,11 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
       await store.saveMessages(db, account.id, b.address, l.messages, start);
       await store.applyLabels(db, account.id, b.address, l.labels, l.who, start);
       await store.saveBox(db, account.id, b.address, { tags: l.tags, members: l.members, people: sharedPeople(account, b.address), tagsAt: start });
-      if (account.canSend && b.name.trim().toLowerCase() === 'shop') shopTags = l.tags;
-    } catch (e) { failed('shared', e); if (b.name.trim().toLowerCase() === 'shop') failed('shop', e); console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
+    } catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tags unavailable:', b.address, text(e)); }
   } else {
-    if (b.name.trim().toLowerCase() === 'shop') skip('shop', 'No new mail · awaiting label refresh');
     // The tag list alone is one call, so a tag created in Zoho can be picked here within minutes.
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
     catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
-  }
-  // Only classify after a successful label refresh, including when Zoho omits labels on individual messages.
-  if (shopTags) {
-    const source = shopTags;
-    await track('shop', async (job) => {
-      try {
-        const tags = [...source];
-        const statusIds = tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
-        const candidates = await store.shopCandidates(db, account.id, b.address, statusIds);
-        job.total += candidates.length;
-        for (const row of candidates) {
-          const live = await sharedMeta(state, account, b.address, row.id).catch(e => { failed('shop', e); return null; });
-          if (!live) continue;
-          if (live.tags?.some(id => statusIds.includes(id))) {
-            await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
-            continue;
-          }
-          const spec = SHOP_STATUSES.find(t => t.key === (row.junk ? 'junk' : 'unverified'))!;
-          let tag = tags.find(t => tagKey(t.name) === spec.key);
-          if (!tag) {
-            tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
-            if (!tag.id) throw new Error('Missing Zoho status tag ID');
-            tags.push(tag);
-            statusIds.push(tag.id);
-            await store.saveBox(db, account.id, b.address, { tags });
-          }
-          try {
-            await tagShared(state, account, b.address, row.id, [tag.id], true);
-          } catch (e) {
-            failed('shop', e); console.warn('[aados] Shop tag failed:', row.id, text(e));
-            continue;
-          }
-          await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
-          job.done++;
-          if (row.junk) job.junk++;
-        }
-      } catch (e) { failed('shop', e); }
-    });
-  } else if (b.name.trim().toLowerCase() === 'shop' && !account.canSend) {
-    skip('shop', 'Zoho changes disabled');
   }
   if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await track('purchases', () => enrichPurchases(state, account, b.address));
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
@@ -192,6 +149,76 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
       console.warn('[aados] shared purchase parse failed:', address, message.id, text(e));
     }
   }
+}
+
+const isShop = (name: string) => name.trim().toLowerCase() === 'shop';
+/**
+ * Give every Shop email a status tag in Zoho: JUNK for marketing, UNVERIFIED for the rest (VERIFIED stays manual).
+ * Runs beside the mail sync, not inside it. Marketing goes first, TAG_BATCH emails after each sync; `all` = the whole
+ * backlog now. Each label refresh re-reads the tags from Zoho, so a tag Zoho did not keep is found and applied again.
+ */
+export async function runShop(all = false): Promise<void> {
+  const r = run();
+  // "All" must not be swallowed by a batch that is already running: it follows that batch.
+  if (r.tagging && all) await r.tagging;
+  r.tagging ??= tagShop(all).finally(() => { r.tagging = undefined; });
+  return r.tagging;
+}
+async function tagShop(all: boolean) {
+  try {
+    const db = await sharedDb();
+    await withAccounts(async (state, accounts) => {
+      const found = [];
+      for (const account of accounts) for (const b of await store.boxes(db, [account.id])) if (isShop(b.name)) found.push({ account, b });
+      if (!found.length) { skip('shop', 'No Shop mailbox'); return; }
+      for (const { account, b } of found) {
+        if (!account.canSend) { skip('shop', 'Zoho changes disabled'); continue; }
+        // An old copy of the labels would make tagged emails look untagged.
+        if (Date.now() - b.tagsAt > 2 * LABELS_EVERY) { skip('shop', 'Waiting for a label refresh'); continue; }
+        const tags = [...b.tags], statusIds = tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id);
+        const waiting = await store.shopCandidates(db, account.id, b.address, statusIds);
+        const candidates = all ? waiting : waiting.slice(0, TAG_BATCH);
+        if (!candidates.length) { skip('shop', 'All emails tagged'); continue; }
+        await track('shop', async (job) => {
+          job.total += candidates.length;
+          if (waiting.length > candidates.length) job.detail = (waiting.length - candidates.length) + ' more in later batches';
+          const deadline = Date.now() + TAG_BUDGET;
+          let failures = 0;
+          for (const row of candidates) {
+            if (Date.now() > deadline) { job.detail = 'Continues after the next sync'; break; }
+            try {
+              const live = await sharedMeta(state, account, b.address, row.id);
+              if (live.tags?.some((id) => statusIds.includes(id))) {
+                await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
+                job.total--;
+              } else {
+                const spec = SHOP_STATUSES.find((t) => t.key === (row.junk ? 'junk' : 'unverified'))!;
+                let tag = tags.find((t) => tagKey(t.name) === spec.key);
+                if (!tag) {
+                  tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
+                  if (!tag.id) throw new Error('Missing Zoho status tag ID');
+                  tags.push(tag);
+                  statusIds.push(tag.id);
+                  await store.saveBox(db, account.id, b.address, { tags });
+                }
+                await tagShared(state, account, b.address, row.id, [tag.id], true);
+                await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
+                job.done++;
+                if (row.junk) job.junk++;
+                if (job.done % 100 === 0) recordJob('shop', job.done + '/' + job.total + ' tagged · ' + job.junk + ' JUNK');
+              }
+              failures = 0;
+            } catch (e) {
+              failed('shop', e); console.warn('[aados] Shop tag failed:', row.id, text(e));
+              // One bad email is passed over; a row of failures means Zoho is refusing us.
+              if (++failures >= 5) { job.detail = 'Stopped after 5 failures in a row · retries after the next sync'; break; }
+            }
+            await new Promise((done) => setTimeout(done, 100));
+          }
+        });
+      }
+    });
+  } catch (e) { failed('shop', e); console.warn('[aados] Shop tagging:', text(e)); }
 }
 
 /** Full history, 200 emails a call, resuming where the last pass stopped. */

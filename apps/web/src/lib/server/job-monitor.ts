@@ -26,7 +26,7 @@ export function failed(id: string, e: unknown) {
 export async function track<T>(id: string, work: (run: Run) => Promise<T>): Promise<T> {
   const run = status(id);
   // Consecutive and parallel mailboxes in one shared pass contribute to the same counters.
-  const parent = ['shop', 'labels', 'purchases'].includes(id) ? status('shared') : undefined;
+  const parent = ['labels', 'purchases'].includes(id) ? status('shared') : undefined;
   const batch = parent?.active ? parent.started : 0;
   if (!run.active && (!batch || batch !== run.batch)) Object.assign(run, empty(), { started: Date.now(), batch });
   run.ended = 0;

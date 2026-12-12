@@ -1,5 +1,9 @@
 # AadOS — email-first delivery roadmap
 
+## Shop tagging backlog
+1. [x] Tag Shop mail JUNK first, 100 per sync, in a worker separate from the mail sync; “All old mail” runs the whole backlog.
+2. [ ] Confirm the count reaches the end and the JUNK tile matches the Junk filter.
+
 ## Background Jobs: Run all and iOS
 1. [x] Run all on web and app: starts at the next timer, then follows the sequence; waits for busy workers; Stop queue.
 2. [x] iOS: jobs card at the top of the Dashboard, and a native Background Jobs screen (also in More).

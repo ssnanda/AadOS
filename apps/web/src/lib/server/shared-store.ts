@@ -121,13 +121,14 @@ export async function message(db: Db, accountId: string, address: string, id: st
 }
 /** Shop "Junk": store promos, points/rewards notices, surveys. Subjects that look like receipts/orders never count. */
 const JUNK = `(earned|earn|bonus|your) points|rewards?|% off|\\msale\\M|\\msave\\M|deals?\\M|\\moffer|coupon|promo|survey|feedback|how did we do|rate (your|us)|review (your|us)|tell us|newsletter|exclusive|limited.time|free (shipping|delivery)|don.t miss|last chance|ends (today|tonight|soon)|\\mnew arrivals|inspiration|ideas for|welcome to|\\mjoin\\M|sign up|members? (only|perk)|credit card|financing|buying power|gift card`;
-const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm|is pending)|\\mpo\\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote`;
+const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm|is pending)|\\mpo\\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote|card expir|added a (credit |debit )?card`;
 
+/** Shop emails without a status tag: marketing first, then newest to oldest. */
 export async function shopCandidates(db: Db, accountId: string, address: string, statusIds: string[]) {
   const result = await db.query<{ id: string; junk: boolean }>(`SELECT message_id AS id,
     (subject ~* $4 AND subject !~* $5) AS junk FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT (tags && $3::text[])
-    ORDER BY received_at DESC LIMIT 12`, [accountId, address, statusIds, JUNK, NOT_JUNK]);
+    ORDER BY junk DESC, received_at DESC`, [accountId, address, statusIds, JUNK, NOT_JUNK]);
   return result.rows;
 }
 const like = (v: string) => `%${v.replace(/[\\%_]/g, '\\$&')}%`;

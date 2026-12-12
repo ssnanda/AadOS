@@ -3,7 +3,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { status, failed, since, recordJob, jobLog, skip } from '$lib/server/job-monitor';
 import { hasDatabase, hasAccount, readState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass, calendarTimer } from '$lib/server/pipeline-scheduler';
-import { runHistory, sharedTimer, syncShared } from '$lib/server/shared-sync';
+import { runHistory, runShop, sharedTimer, syncShared } from '$lib/server/shared-sync';
 import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { runRules } from '$lib/server/mail-rules';
@@ -15,16 +15,16 @@ import { triagePass } from '$lib/server/ai/email-service';
 import { extractionPass, storageStatus } from '$lib/server/documents/service';
 
 const queue: string[] = [];
-let current = '', waiting = false, stopped = false;
+let current = '', waiting = false, stopped = false, allShop = false;
 const triggers: Record<string,string> = {
-  labels: 'Mail 2 · New mail or 30 min elapsed', shop: 'Mail 3 · After Shop labels refresh',
-  purchases: 'Mail 4 · Per eligible mailbox', history: 'Mail 5 · After sync, if due',
+  labels: 'Mail 2 · New mail or 30 min elapsed', purchases: 'Mail 3 · Per eligible mailbox',
+  shop: 'Mail 4 · After sync, until all are tagged', history: 'Mail 5 · After sync, if due',
   finance: 'Cycle 2 · After calendar, if due', asana: 'Cycle 3 · After price check',
   digest: 'Cycle 4 · After Asana, if due', live: 'Folder opens or refreshes',
   full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
   contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
 };
-const order = ['shared','labels','shop','purchases','history','calendar','finance','asana','digest','docs','triage','live','rules','full','upload','contacts','mirror'];
+const order = ['shared','labels','purchases','shop','history','calendar','finance','asana','digest','docs','triage','live','rules','full','upload','contacts','mirror'];
 function jobs() {
   const calendar = calendarTimer(), shared = sharedTimer();
   const timer = (minutes: number) => ({ from: status(minutes === 3 ? 'triage' : 'docs').timer || since, every: minutes * 60000 });
@@ -34,7 +34,10 @@ function jobs() {
     const next = clock === shared && shared.from && now < shared.from + 20000 ? shared.from + 20000 : clock?.from ? clock.from + (Math.floor((now - clock.from) / clock.every) + 1) * clock.every : 0;
     list.push({ id, name, cadence, unit, run, next, group });
   }
-  add('shop','Tag Shop emails in Zoho','After label refresh · batch of 12','tagged', () => syncShared('shop'), shared,'shared');
+  add('shop','Tag Shop emails in Zoho','After sync · JUNK first · batch of 100','tagged', async () => {
+    const all = allShop; allShop = false;
+    await syncShared('shop'); await runShop(all);
+  }, shared,'shared');
   add('shared','Sync Zoho shared mailboxes','Every 5 min','mailboxes', () => syncShared(true), shared,'shared');
   add('labels','Sync Zoho tags and assignees','New mail or 30 min · runs shared sync','labeled', () => syncShared(true), shared,'shared');
   add('purchases','Extract receipt and invoice details','Shop & invoice sync · batch of 12','parsed', () => syncShared('purchases'), shared,'shared');
@@ -67,6 +70,8 @@ function jobs() {
   return list.sort((a,b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
+// Tagging runs beside the mail sync, so neither waits for the other.
+const lock = (j: { id: string; group: string }) => j.id === 'shop' ? 'shop' : j.group;
 function snapshot(logId = "") {
   const full = syncJob(), list = jobs();
   return list.map(({ run, ...job }) => {
@@ -75,7 +80,7 @@ function snapshot(logId = "") {
       active: Number(full.running), done: full.done, total: full.total, detail: full.current + ' · ' + full.scanned + ' scanned · ' + full.added + ' added',
       error: full.error || r.error, skip: full.stopped ? 'Stopped' : '' });
     if (job.id === 'full' && !r.started) r.detail = '';
-    const blocked = list.some(j => j.group === job.group && (queue.includes(j.id) || status(j.id).active)) || (job.group === 'mail' && full.running);
+    const blocked = list.some(j => lock(j) === lock(job) && (queue.includes(j.id) || status(j.id).active)) || (job.group === 'mail' && full.running);
     const off = !hasDatabase() && (job.group === 'shared' || ['finance','docs','triage','mirror'].includes(job.id));
     const position = queue.indexOf(job.id) + 1;
     // Steps inside a parent pass have no clock of their own; only the timer that starts them shows a time.
@@ -118,11 +123,12 @@ export const POST: RequestHandler = async ({locals, request, url}) => {
     if (rows.some(j => ids.has(j.id) && j.blocked)) error(409, 'Worker busy or disabled');
   }
   const selected = list.filter(j => ids.has(j.id));
+  if (ids.has('shop')) allShop = body?.full === true; // the whole backlog instead of one batch
 
-  // An all-mailbox label refresh already performs Shop tagging and receipt parsing.
+  // An all-mailbox label refresh already parses receipts.
   const has = (id: string) => ids.has(id) || queue.includes(id);
   if (has('shared') || has('labels')) {
-    ids.delete('shop'); ids.delete('purchases');
+    ids.delete('purchases');
     if (has('shared')) ids.delete('labels');
   }
   for (const job of selected) {
@@ -141,7 +147,7 @@ async function drain() {
   while (queue.length) {
     const id = queue[0];
     const job = list.find(j => j.id === id)!;
-    const busy = () => list.some(j => j.group === job.group && status(j.id).active) || (job.group === 'mail' && syncJob().running);
+    const busy = () => list.some(j => lock(j) === lock(job) && status(j.id).active) || (job.group === 'mail' && syncJob().running);
     current = id;
     try {
       // A scheduled run may hold this worker: wait for it, so the sequence has no holes.
@@ -158,6 +164,7 @@ async function drain() {
       recordJob(id, 'Manual run started');
       if (id === 'shared' || id === 'labels') {
         await syncShared(true, false);
+        if (!queue.includes('shop')) void runShop();
         if (!queue.includes('history')) await runHistory();
       } else await job.run!();
     } catch (e) { failed(id, e); }

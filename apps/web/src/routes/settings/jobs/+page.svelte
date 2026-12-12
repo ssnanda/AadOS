@@ -73,6 +73,10 @@
     if (!confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
     if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
   }
+  async function tagAll() {
+    if (pending || !confirm('Tag every old Shop email in Zoho now?\n\nJUNK first, then UNVERIFIED for the rest. The first run can take 10–20 minutes; emails that already have a status are skipped.')) return;
+    await send({ids:['shop'], full:true});
+  }
   async function runAll() {
     if (pending || !runnable.length) return;
     if (!confirm(['Run all ' + runnable.length + ' jobs, one at a time' + (first ? ', starting with “' + first.name + '”' : '') + '?',
@@ -107,7 +111,7 @@
   <section class="schedule">
     <strong>Upcoming checks</strong>
     {#each upcoming as j (j.id)}
-      <div><time>{when(j.next)}</time> {j.id === 'shared' ? 'Mail · Mailboxes → Labels → Shop tags → Receipts → History' : j.id === 'calendar' ? 'Cycle · Calendar → Prices → Asana → Reviews' : j.name}</div>
+      <div><time>{when(j.next)}</time> {j.id === 'shared' ? 'Mail · Mailboxes → Labels → Receipts → Shop tags → History' : j.id === 'calendar' ? 'Cycle · Calendar → Prices → Asana → Reviews' : j.name}</div>
     {/each}
     <small>Independent timers can overlap. Mail steps run per mailbox when eligible. Updated every 5s since restart.</small>
   </section>
@@ -146,7 +150,7 @@
               <small>{j.skip || j.detail}</small>
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
-            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{:else}<a href="/documents">Documents</a>{/if}</div></td>
+            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All old mail</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
           </tr>
         {:else}<tr><td colspan="7">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/each}
       </tbody>
