@@ -252,3 +252,9 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] App: Settings → Mail & People → Outlook.com app (Azure) panel: Application (client) ID, secret Value (saved hint), Secret ID, redirect URI copy, Save, Test (same web actions)
 - [~] Microsoft 365 setup moved to Settings → ☁ Microsoft 365 (Azure steps, connect, reconnect, disconnect); Documents → ☁ OneDrive only browses files
 - [ ] Later Microsoft 365 ideas: OneDrive files in AadOS search and the Assistant, save email attachments to OneDrive, mobile-native OneDrive screen
+
+### School hot lunch (2026-12-11)
+- [~] Dashboard: today's and next hot lunch (item, price) from "Your Lunch Order Confirmation"; on hold until the "Online Lunch System Receipt" arrives
+- [~] Dashboard → Aad → Lunch: current month schedule
+- [~] Dashboard: red reminder from "… Hot Lunch Ordering is Now Open!" until that month has a paid order or the deadline passes
+- [ ] Check the order parser against a real orgsonline.org email (built on assumed layouts)

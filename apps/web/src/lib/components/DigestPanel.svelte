@@ -4,8 +4,14 @@
   import { invalidateAll } from '$app/navigation';
   import type { DigestEntry } from '$lib/server/ai/weekly-digest';
   import type { DigestViewData as Review } from '$lib/server/ai/weekly-digest-service';
-  let { review }: { review: Review } = $props();
-  let tab = $state<'week' | 'sessions'>('week');
+  import { page } from '$app/state';
+  import LunchMonth from './LunchMonth.svelte';
+  import type { LunchData } from '$lib/lunch';
+  let { review, lunch = null }: { review: Review; lunch?: Promise<LunchData | null> | null } = $props();
+  let tab = $state<'week' | 'sessions' | 'lunch'>(page.url.searchParams.get('tab') === 'lunch' ? 'lunch' : 'week');
+  // Kept while the page refreshes, so the calendar doesn't flash.
+  let lunchNow = $state<LunchData | null>(null), lunchFailed = $state(false);
+  $effect(() => { if (lunch) void lunch.then((x) => { if (x) lunchNow = x; lunchFailed = !x; }); });
   let showDone = $state(false);
   const d = $derived(review.digest);
   const s = $derived(review.sessions);
@@ -24,7 +30,7 @@
 <section class="review" id="review">
   <div class="bar">
     <form method="POST" action="?/review" use:enhance={() => async () => { await invalidateAll(); }}><button class="review-now" disabled={review.progress.running}>{review.progress.running ? `Reading ${review.progress.done}/${review.progress.total}…` : 'Review now'}</button></form>
-    <div class="tabs"><button class:on={tab === 'week'} onclick={() => (tab = 'week')}>Action report <i>{d.actions.filter((i) => !i.mark).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => (tab = 'sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}</div>
+    <div class="tabs"><button class:on={tab === 'week'} onclick={() => (tab = 'week')}>Action report <i>{d.actions.filter((i) => !i.mark).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => (tab = 'sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => (tab = 'lunch')}>Lunch</button>{/if}</div>
     <span class="meta">{#if review.progress.running}Reading {review.progress.done}/{review.progress.total}… {review.progress.note}{:else}Reviewed {when(review.lastRun)}{/if}</span>
   </div>
   {#if review.error}<div class="alert">{review.error}</div>{/if}
@@ -58,6 +64,8 @@
     {#if d.ignored.length}<details><summary>Not for this focus ({d.ignored.length})</summary><ul class="plain">{#each d.ignored as e (e.key)}<li><a href={e.href}>{e.subject}</a> <small>{e.receivedAt.slice(5, 10)} · {e.reason}</small></li>{/each}</ul></details>{/if}
     {#if d.failed.length}<details open><summary>Could not read ({d.failed.length})</summary><ul class="plain">{#each d.failed as e (e.key)}<li><a href={e.href}>{e.subject}</a> <small>{e.error}</small></li>{/each}</ul></details>{/if}
     <details><summary>Focus</summary><p class="meta">{review.focus} <a href="/settings/views">Edit</a></p></details>
+  {:else if tab === 'lunch'}
+    {#if lunchNow}<LunchMonth lunch={lunchNow} />{:else}<p class="meta">{lunchFailed ? "Lunch emails couldn't be read. Refresh to try again." : 'Reading lunch emails…'}</p>{/if}
   {:else if s}
     {@const t = s.trends}
     <div class="stats">

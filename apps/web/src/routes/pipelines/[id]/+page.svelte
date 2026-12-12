@@ -28,7 +28,7 @@
   {#if form && 'error' in form && form.error}<div class="alert">{form.error}</div>{/if}
   {#if form && 'reparsed' in form}<div class="ok">Re-parsed {data.total} emails · {form.reparsed} changed category.</div>{/if}
 
-  {#if data.review}<DigestPanel review={data.review} />{/if}
+  {#if data.review}<DigestPanel review={data.review} lunch={data.lunch} />{/if}
   {#if form && 'removed' in form}<div class="ok">Deleted {form.removed} emails from AadOS.</div>{/if}
   {#snippet sourceEmails()}
   <form class="find" method="GET"><span>⌕</span><input type="search" name="q" value={data.q} placeholder="Search this view…" aria-label="Search this view">{#if data.kind}<input type="hidden" name="kind" value={data.kind}>{/if}{#if data.saved}<input type="hidden" name="saved" value={data.saved}>{/if}{#if data.store}<input type="hidden" name="store" value={data.store}>{/if}{#if data.q}<a href={href(data.kind, data.store, false, false, 1, data.saved)}>Clear</a>{/if}</form>

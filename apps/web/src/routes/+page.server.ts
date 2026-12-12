@@ -18,6 +18,7 @@ import { currentSignals } from '$lib/server/finance/refresh';
 import { billScore, type Attention } from '$lib/attention';
 import { digestAttention } from '$lib/server/ai/weekly-digest-service';
 import { travelEntries, travelWithin } from '$lib/server/travel';
+import { lunchData, lunchRows } from '$lib/server/lunch';
 
 // A slow provider (BlueBubbles over the tunnel, Postgres) resolves to null instead of hanging the streamed card.
 const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> => Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), ms))]);
@@ -124,8 +125,12 @@ export const load: PageServerLoad = async ({ locals }) => {
   // ── Travel today through the next 7 days (Travel-category emails, parsed); streamed so body fetches never block the page.
   const travel = can(user, 'emails') || user?.ownAccounts ? withTimeout(travelEntries(state, rows, { fetch: true }).then((list) => travelWithin(list, today, 7)
     .map((e) => ({ key: e.key, kind: e.kind, subject: e.subject, sender: e.sender, startDate: e.startDate, startTime: e.startTime, startLabel: e.startLabel, endDate: e.endDate, endTime: e.endTime, endLabel: e.endLabel, location: e.location, route: e.route, confirmation: e.confirmation }))), 9000) : null;
+  // ── School hot lunch: today's lunch, the next one and "time to order" reminders; streamed for the same reason.
+  const lunch = lunchRows(rows).length ? withTimeout(lunchData(state, rows), 9000) : null;
+  const aadView = state.pipelines.find((p) => p.parser === 'digest' && !p.system && /\baad\b/i.test(`${p.name} ${p.id}`));
   return {
-    attention, messages, finance, saved, travel,
+    attention, messages, finance, saved, travel, lunch,
+    lunchHref: aadView ? `/pipelines/${aadView.id}?tab=lunch` : '/emails?view=all&q=orgsonline.org',
     greetingName: user?.name || '',
     asana,
     workEmails: rows.filter((r) => r.unread).slice(0, 40),

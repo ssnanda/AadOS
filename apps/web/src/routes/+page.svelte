@@ -4,6 +4,7 @@
   import AppShell from '$lib/components/AppShell.svelte';
   import TaskDetail from '$lib/components/asana/TaskDetail.svelte';
   import EmailViewer from '$lib/components/EmailViewer.svelte';
+  import LunchToday from '$lib/components/LunchToday.svelte';
   import { mailAction } from '$lib/mail-action';
   import { dueShort, type Task } from '$lib/asana-model';
   import { startAutoSync } from '$lib/sync';
@@ -72,6 +73,8 @@
   // ── Saved coupons / gift cards, what expires soon, and travel in the next 7 days (streamed).
   let trips = $state<Awaited<NonNullable<PageData['travel']>> | null>(null), tripsLoading = $state(false);
   $effect(() => { const t = data.travel; tripsLoading = Boolean(t); if (t) void t.then((x) => { trips = x; tripsLoading = false; }); else trips = null; });
+  let lunch = $state<Awaited<NonNullable<PageData['lunch']>>>(null), lunchFailed = $state(false);
+  $effect(() => { const l = data.lunch; if (l) void l.then((x) => { if (x) lunch = x; lunchFailed = !x; }); else { lunch = null; lunchFailed = false; } });
   const daysLeft = (day: string) => Math.round((Date.parse(`${day}T12:00:00Z`) - Date.parse(`${data.calendar.today}T12:00:00Z`)) / 86_400_000);
   const senderName = (s: string) => s.replace(/<.*>/, '').replace(/"/g, '').trim() || s;
   const savedHref = (r: { subject: string; kind: string }) => `/emails?view=all&saved=${r.kind}&q=${encodeURIComponent(r.subject || '')}`;
@@ -116,6 +119,7 @@
 <svelte:head><title>Dashboard · AadOS</title></svelte:head>
 <AppShell title="Dashboard">
 <div class="dash">
+  {#if lunch}<LunchToday {lunch} monthHref={data.lunchHref} />{:else if lunchFailed}<p class="err">Hot lunch emails couldn't be read yet. Refresh in a minute.</p>{/if}
   <!-- Hero: who/when, the one-line pulse, what's next, money pulse -->
   <section class="hero">
     <div class="hi">

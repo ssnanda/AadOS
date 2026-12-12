@@ -8,6 +8,7 @@ import { digestView, markDigestItem, runDigest } from '$lib/server/ai/weekly-dig
 import { buildRows, messageKey } from '$lib/server/inbox';
 import type { AadOSState, Pipeline } from '$lib/server/aados-store';
 import { aiConfigured } from '$lib/server/ai/service';
+import { lunchData, lunchRows } from '$lib/server/lunch';
 
 const PAGE = 50;
 const count = (values: string[]) => {
@@ -48,7 +49,11 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
   const shown = !listing ? [] : saved
     ? filterItems(searched, { store }).filter((item) => savedOrder.includes(keyOf(item, pipeline))).sort((a, b) => savedOrder.indexOf(keyOf(a, pipeline)) - savedOrder.indexOf(keyOf(b, pipeline)))
     : filterItems(searched, { kind, store }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+  // School hot lunch tab: on the Aad view, or any review view that holds lunch emails. Streamed (bodies may need fetching).
+  const rows = pipeline.parser === 'digest' ? buildRows({ pipelines: state.pipelines, accounts: state.accounts, items: state.items }) : [];
+  const hasLunch = pipeline.parser === 'digest' && (/\baad\b/i.test(`${pipeline.name} ${pipeline.id}`) || lunchRows(rows).some((r) => r.copyIds.some((id) => id.startsWith(`${pipeline.id}:`))));
   return {
+    lunch: hasLunch ? lunchData(state, rows).catch((e) => { console.warn('[aados] lunch failed:', e instanceof Error ? e.message : e); return null; }) : null,
     pipeline,
     total: all.length,
     searched: searched.length,
