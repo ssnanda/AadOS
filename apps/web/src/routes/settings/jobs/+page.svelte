@@ -3,7 +3,7 @@
   type Job = {
     position: number; trigger: string; log?: string[]; id: string; group: string; name: string; state: string; cadence: string; unit: string;
     done: number; total: number; junk: number; started: number; ended: number; next: number;
-    skip: string; detail: string; error: string; manual: boolean; blocked: boolean;
+    skip: string; detail: string; error: string; manual: boolean; blocked: boolean; off: boolean;
   };
   let rows = $state<Job[]>([]), notice = $state(''), problem = $state(''), pending = $state(''), now = $state(Date.now());
   let sequence = 0;
@@ -19,6 +19,8 @@
   const allChecked = $derived(selectable.length > 0 && selectable.every(j => checked.includes(j.id)));
   const upcoming = $derived(rows.filter(j => j.next).sort((a,b) => a.next - b.next));
   const queue = $derived(rows.filter(j => j.position).sort((a,b) => a.position - b.position));
+  const first = $derived(upcoming.find(j => j.manual));
+  const runnable = $derived(rows.filter(j => j.manual && !j.off && !j.position));
   function toggleAll() {
     const ids = selectable.map(j => j.id);
     checked = allChecked ? checked.filter(id => !ids.includes(id)) : [...new Set([...checked, ...ids])];
@@ -69,15 +71,26 @@
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
     ].filter(Boolean);
     if (!confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
-    pending = batch[0].id;
+    if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
+  }
+  async function runAll() {
+    if (pending || !runnable.length) return;
+    if (!confirm(['Run all ' + runnable.length + ' jobs, one at a time' + (first ? ', starting with “' + first.name + '”' : '') + '?',
+      'Jobs run even if not due, including AI reviews and the full mail sync. Zoho tags may be written and automatic rules may move mail to Trash.'].join('\n\n'))) return;
+    await send({all:true});
+  }
+  async function send(body: object) {
+    pending = 'send';
+    let ok = false;
     try {
-      const r = await fetch('/settings/jobs/api', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:batch.map(j=>j.id)})});
+      const r = await fetch('/settings/jobs/api', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      ok = r.ok;
       if (r.ok) {
-        checked = checked.filter(id => !batch.some(j => j.id === id));
         notice = '';
       } else notice = r.status === 409 ? 'Worker busy or disabled.' : 'Could not queue jobs.';
       await refresh();
     } catch { notice = 'Could not reach AadOS.'; } finally { pending = ''; }
+    return ok;
   }
 </script>
 <svelte:head><title>Background Jobs · AadOS</title></svelte:head>
@@ -101,8 +114,10 @@
   <header>
     <div class="queue">{#each queue as j (j.id)}<span class:busy={j.state==='Running'}>#{j.position} {j.name}</span>{/each}</div>
     <div class="actions">
+      {#if queue.length}<button disabled={!!pending} title="Clears the queue; the current job finishes" onclick={() => send({stop:true})}>Stop queue</button>{/if}
       {#if chosen.length}<button onclick={() => checked = []}>Clear</button>{/if}
       <button title={chosen.some(j => j.blocked) ? 'A selected job is active or queued' : ''} disabled={!chosen.length || !!pending || !!problem || chosen.some(j => j.blocked)} onclick={() => start(chosen)}>Run selected ({chosen.length})</button>
+      <button class="primary" title={first ? 'Starts with ' + first.name : ''} disabled={!!pending || !!problem || !runnable.length} onclick={runAll}>Run all</button>
     </div>
   </header>
   {#if selected}
@@ -142,6 +157,7 @@
   .schedule{margin:10px 0;font-size:13px;line-height:1.7}
   time{display:inline-block;min-width:160px;font-variant-numeric:tabular-nums;color:#254cb7;font-weight:600}
   input[type=checkbox]{width:17px;height:17px;accent-color:#254cb7;cursor:pointer}
+  .primary{background:#254cb7;color:white}.primary:hover:enabled{background:#1d3d98}
   .queue{display:flex;flex-wrap:wrap;gap:4px}
   nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px;margin-top:14px}
   .tile{text-align:left;border-left:4px solid var(--accent);padding:10px 12px;color:#34415b;font-weight:600}

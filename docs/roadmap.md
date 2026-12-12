@@ -1,5 +1,10 @@
 # AadOS — email-first delivery roadmap
 
+## Background Jobs: Run all and iOS
+1. [x] Run all on web and app: starts at the next timer, then follows the sequence; waits for busy workers; Stop queue.
+2. [x] iOS: jobs card at the top of the Dashboard, and a native Background Jobs screen (also in More).
+3. [ ] Confirm Run all in the browser and on the phone.
+
 ## Background Jobs timeline and queue
 1. [x] Show each timer once, with its steps in order.
 2. [x] Show why a check was skipped; steps without a timer show their trigger.

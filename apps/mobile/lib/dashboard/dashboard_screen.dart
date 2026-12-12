@@ -10,6 +10,9 @@ import '../core/format.dart';
 import '../core/scope.dart';
 import '../core/theme.dart';
 import '../core/ui.dart' show maps, mapOf, str;
+import '../jobs/jobs_api.dart';
+import '../jobs/jobs_card.dart';
+import '../jobs/jobs_screen.dart';
 import '../lunch/lunch.dart';
 import '../lunch/lunch_alerts.dart';
 import '../lunch/lunch_card.dart';
@@ -20,7 +23,7 @@ import '../email/models.dart';
 import '../email/widgets.dart';
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
-/// Home: School hot lunch (order reminder, today's or tomorrow's lunch), Saved (coupons, gift cards, what expires soon, travel in the next 7 days), Views (with unread), Today (the rest of today's events and the Asana tasks due),
+/// Home: Background Jobs (owner), School hot lunch (order reminder, today's or tomorrow's lunch), Saved (coupons, gift cards, what expires soon, travel in the next 7 days), Views (with unread), Today (the rest of today's events and the Asana tasks due),
 /// mail metrics, then sections the bottom bar does not already show (Messages, AJMCP activity) and Benefits (collapsed).
 /// Mail tiles open Mail; section tiles open their tab or page. Asana and the SM tabs carry their counts on the bottom bar.
 /// Uses the inbox API with no account picked, so its counts cover every mailbox (the "recent" list keeps the call small).
@@ -52,6 +55,7 @@ class DashboardScreenState extends State<DashboardScreen> {
   int? _messages, _ajmcp, _ajmcpProblems; // null = not loaded / not available
   List<CalEvent>? _events; // what is left of today; null = not loaded
   List<_Trip>? _trips; // travel today … next 7 days; null = not loaded / not available
+  List<Job>? _jobs; // background jobs (owner); null = not loaded / not available
   LunchData? _lunch; // school hot lunch; null = not loaded / not available
   bool _lunchAlertsOn = true;
   bool _benefitsOpen = false;
@@ -131,12 +135,25 @@ class DashboardScreenState extends State<DashboardScreen> {
       }).catchError((_) {});
     }
     if (user?.owner ?? false) {
+      _loadJobs();
       s.api.post('/ajmcp/api', {'op': 'activity'}).then((r) {
         final entries = maps(mapOf(mapOf(r)['activity'])['entries']);
         bool bad(Map<String, dynamic> e) => e['running'] != true && ((num.tryParse(str(e['status'])) ?? 0) >= 400 || str(e['error']).isNotEmpty);
         if (mounted) setState(() { _ajmcp = entries.length; _ajmcpProblems = entries.where(bad).length; });
       }).catchError((_) {});
     }
+  }
+
+  Future<void> _loadJobs() async {
+    try {
+      final jobs = await JobsApi(SessionScope.read(context).api).load();
+      if (mounted) setState(() => _jobs = jobs);
+    } catch (_) {/* offline, or a server without this yet */}
+  }
+
+  Future<void> _openJobs() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => JobsScreen(api: JobsApi(SessionScope.read(context).api))));
+    if (mounted) _loadJobs();
   }
 
   void _push(Widget Function() page) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page()));
@@ -188,6 +205,7 @@ class DashboardScreenState extends State<DashboardScreen> {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             if (_loading && d == null) const LinearProgressIndicator(minHeight: 2),
+            if (_jobs case final jobs? when jobs.isNotEmpty) JobsCard(jobs: jobs, onTap: _openJobs),
             if (_lunch case final lunch?)
               LunchCard(
                 data: lunch,

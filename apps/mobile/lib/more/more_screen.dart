@@ -11,6 +11,8 @@ import '../core/session.dart';
 import '../core/ui.dart';
 import '../email/inbox_controller.dart';
 import '../finance/finance_screen.dart';
+import '../jobs/jobs_api.dart';
+import '../jobs/jobs_screen.dart';
 import '../messages/messages_screen.dart';
 import '../settings/emails_settings.dart';
 import '../settings/family_settings.dart';
@@ -39,6 +41,7 @@ class MoreEntry {
 /// Everything in More: sections (Calendar and Asana are bottom tabs) and the Settings pages, in one list.
 /// The order is the starting order; after that, entries move up the more often they are opened on this phone.
 final moreEntries = <MoreEntry>[
+  MoreEntry('jobs', Icons.sync, 'Background Jobs', 'Status, queue, run all, logs', (s) => JobsScreen(api: JobsApi(s.api)), owner: true, short: 'Jobs'),
   MoreEntry('rules', Icons.rule, 'Rules', 'Suggestions, AadOS rules, Gmail filters', (s) => WebSectionScreen(session: s, title: 'Rules', path: '/settings/rules'), owner: true, section: true),
   MoreEntry('ajmcp', Icons.hub_outlined, 'AJMCP', 'Activity, assistants, GitHub sync', (s) => WebSectionScreen(session: s, title: 'AJMCP', path: '/ajmcp'), owner: true, section: true),
   MoreEntry('messages', Icons.sms_outlined, 'Messages', '', (s) => MessagesScreen(api: s.api), permission: 'messages', section: true),

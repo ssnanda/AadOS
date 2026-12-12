@@ -1,10 +1,10 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from '@sveltejs/kit';
-import { status, failed, since, recordJob, jobLog } from '$lib/server/job-monitor';
+import { status, failed, since, recordJob, jobLog, skip } from '$lib/server/job-monitor';
 import { hasDatabase, hasAccount, readState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass, calendarTimer } from '$lib/server/pipeline-scheduler';
 import { runHistory, sharedTimer, syncShared } from '$lib/server/shared-sync';
-import { fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
+import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { runRules } from '$lib/server/mail-rules';
 import { contactList } from '$lib/server/contacts';
@@ -15,7 +15,7 @@ import { triagePass } from '$lib/server/ai/email-service';
 import { extractionPass, storageStatus } from '$lib/server/documents/service';
 
 const queue: string[] = [];
-let current = '';
+let current = '', waiting = false, stopped = false;
 const triggers: Record<string,string> = {
   labels: 'Mail 2 · New mail or 30 min elapsed', shop: 'Mail 3 · After Shop labels refresh',
   purchases: 'Mail 4 · Per eligible mailbox', history: 'Mail 5 · After sync, if due',
@@ -80,9 +80,9 @@ function snapshot(logId = "") {
     const position = queue.indexOf(job.id) + 1;
     // Steps inside a parent pass have no clock of their own; only the timer that starts them shows a time.
     const next = off || triggers[job.id] ? 0 : job.next;
-    const state = r.active || current === job.id ? 'Running' : position ? 'Queued' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : next ? 'Scheduled' : 'Idle';
+    const state = r.active || (current === job.id && !waiting) ? 'Running' : position ? 'Queued' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : next ? 'Scheduled' : 'Idle';
     const trigger = triggers[job.id] || (job.id === 'shared' ? 'Mail 1' : job.id === 'calendar' ? 'Cycle 1' : '');
-    return { ...job, ...r, position, trigger, next, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
+    return { ...job, ...r, off, position, trigger, next, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
       error: r.error.replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi,'[redacted]').slice(0,240) };
   });
 }
@@ -90,18 +90,40 @@ export const GET: RequestHandler = ({locals, url}) => {
   if (!locals.user?.owner) error(403);
   return json(snapshot(url.searchParams.get("log") || ""), { headers: { 'cache-control': 'no-store' } });
 };
+/** The app signs in with a bearer header, which another site cannot send; a browser must come from this origin. */
+const trusted = (request: Request, url: URL) => /^bearer /i.test(request.headers.get('authorization') || '') || request.headers.get('origin') === url.origin;
+
 export const POST: RequestHandler = async ({locals, request, url}) => {
-  if (!locals.user?.owner || request.headers.get('origin') !== url.origin) error(403);
+  if (!locals.user?.owner || !trusted(request, url)) error(403);
   const body = await request.json().catch(() => null);
-  const ids = new Set<string>(Array.isArray(body?.ids) ? body.ids : [body?.id]);
-  const selected = jobs().filter(j => ids.has(j.id) && j.run);
-  if (!ids.size || ids.size !== selected.length) error(400, 'Unknown job');
-  if (snapshot().some(j => ids.has(j.id) && j.blocked)) error(409, 'Worker busy or disabled');
+  if (body?.stop) {
+    for (const id of queue.splice(current ? 1 : 0)) recordJob(id, 'Removed from queue');
+    if (waiting) stopped = true;
+    else if (current === 'full') cancelFullSync();
+    return json({ accepted: true });
+  }
+
+  let list = jobs(), ids: Set<string>;
+  const rows = snapshot();
+  if (body?.all) {
+    // Start with the job whose timer fires next, then follow the table order and wrap around.
+    const next = rows.filter(j => j.next && j.manual).sort((a,b) => a.next - b.next)[0];
+    const first = Math.max(0, list.findIndex(j => j.id === next?.id));
+    list = [...list.slice(first), ...list.slice(0, first)];
+    ids = new Set(rows.filter(j => j.manual && !j.off && !j.position).map(j => j.id));
+    if (!ids.size) error(409, 'All jobs are already queued');
+  } else {
+    ids = new Set<string>(Array.isArray(body?.ids) ? body.ids : [body?.id]);
+    if (!ids.size || ids.size !== list.filter(j => ids.has(j.id) && j.run).length) error(400, 'Unknown job');
+    if (rows.some(j => ids.has(j.id) && j.blocked)) error(409, 'Worker busy or disabled');
+  }
+  const selected = list.filter(j => ids.has(j.id));
 
   // An all-mailbox label refresh already performs Shop tagging and receipt parsing.
-  if (ids.has('shared') || ids.has('labels')) {
+  const has = (id: string) => ids.has(id) || queue.includes(id);
+  if (has('shared') || has('labels')) {
     ids.delete('shop'); ids.delete('purchases');
-    if (ids.has('shared')) ids.delete('labels');
+    if (has('shared')) ids.delete('labels');
   }
   for (const job of selected) {
     if (!ids.has(job.id)) { recordJob(job.id, 'Included in shared mailbox sync'); continue; }
@@ -113,17 +135,24 @@ export const POST: RequestHandler = async ({locals, request, url}) => {
   return json({ accepted: true, count }, {status: 202});
 };
 
+const WAIT_LIMIT = 10 * 60_000;
 async function drain() {
   const list = jobs();
   while (queue.length) {
     const id = queue[0];
     const job = list.find(j => j.id === id)!;
+    const busy = () => list.some(j => j.group === job.group && status(j.id).active) || (job.group === 'mail' && syncJob().running);
     current = id;
     try {
-      if (list.some(j => j.group === job.group && status(j.id).active) || (job.group === 'mail' && syncJob().running)) {
-        recordJob(id, 'Skipped · worker already active');
-        if (!status(id).active) status(id).skip = 'Worker already active';
-        continue;
+      // A scheduled run may hold this worker: wait for it, so the sequence has no holes.
+      if (busy()) {
+        waiting = true;
+        recordJob(id, 'Waiting for the active run to finish');
+        const until = Date.now() + WAIT_LIMIT;
+        while (busy() && !stopped && Date.now() < until) await new Promise(r => setTimeout(r, 1000));
+        waiting = false;
+        if (stopped) { stopped = false; recordJob(id, 'Removed from queue'); continue; }
+        if (busy()) { skip(id, 'Worker still active'); continue; }
       }
       status(id).error = ''; status(id).skip = '';
       recordJob(id, 'Manual run started');
@@ -132,6 +161,6 @@ async function drain() {
         if (!queue.includes('history')) await runHistory();
       } else await job.run!();
     } catch (e) { failed(id, e); }
-    finally { queue.shift(); current = ''; }
+    finally { queue.shift(); current = ''; waiting = false; }
   }
 }
