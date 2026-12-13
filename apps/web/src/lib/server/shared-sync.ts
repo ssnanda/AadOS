@@ -8,11 +8,15 @@ import { busyReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-groups';
-import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
+import { depotPdf, mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
-const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000, TAG_BATCH = 100, TAG_BUDGET = 3_600_000;
-type Run = { current: Promise<void> | null; walking: boolean; tagging?: Promise<void>; doneAt: number; errors: Record<string, string>; timer?: ReturnType<typeof setInterval>; timerAt?: number };
+import { floorReceiptText } from './receipt-ocr';
+import { registerClock, timerInfo, enrichmentYear } from './job-clock';
+import { rangeUtc } from '$lib/calendar/view';
+
+const MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000, TAG_BATCH = 10, BUDGET = 45_000;
+type Run = { current: Promise<void> | null; walking: boolean; doneAt: number; errors: Record<string, string> };
 declare global { var __aadosSharedSync: Run | undefined; }
 const run = (): Run => (globalThis.__aadosSharedSync ??= { current: null, walking: false, doneAt: 0, errors: {} });
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -30,14 +34,15 @@ export async function sharedDb() {
 export const sharedSyncState = () => ({ doneAt: run().doneAt, errors: run().errors });
 
 /** When the timer started and how often it fires (Settings shows the next run). */
-export const sharedTimer = () => ({ from: hasDatabase() ? run().timerAt ?? 0 : 0, every: EVERY });
+export const sharedTimer = () => timerInfo('shared');
 
 /** Check Zoho for changes now. One run at a time; a run that just finished counts. */
-export function syncShared(force: boolean | "shop" | "purchases" = false, followHistory = true): Promise<void> {
+export function syncShared(force: boolean | "shop" = false, followHistory = true): Promise<void> {
   const r = run();
   if (r.current) return r.current;
+  if (!force && enriching) { skip('shared', 'Enrichment pass in progress'); return Promise.resolve(); }
   if (!force && Date.now() - r.doneAt < MIN_GAP) return Promise.resolve();
-  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (followHistory && typeof force !== "string") { void runShop(); void runHistory(); } });
+  r.current = track('shared', () => latest(force)).finally(() => { r.current = null; r.doneAt = Date.now(); if (followHistory && typeof force !== "string") { void runHistory(); } });
   return r.current;
 }
 
@@ -56,7 +61,7 @@ async function inParallel<T>(list: T[], n: number, fn: (x: T) => Promise<void>) 
   await Promise.all(Array.from({ length: n }, async () => { for (let x = queue.shift(); x !== undefined; x = queue.shift()) await fn(x); }));
 }
 
-async function latest(force: boolean | "shop" | "purchases") {
+async function latest(force: boolean | "shop") {
   const db = await sharedDb();
   await withAccounts(async (state, accounts) => {
     await store.keepAccounts(db, state.accounts.map((a) => a.id));
@@ -65,7 +70,7 @@ async function latest(force: boolean | "shop" | "purchases") {
         const found = await sharedBoxes(state, account, true); // also refreshes an expired token once, before the parallel calls
         if (found.length) await store.listBoxes(db, account.id, found, Date.now());
         const known = new Map((await store.boxes(db, [account.id])).map((b) => [b.address, b]));
-        const selected = found.filter(b => force === 'shop' ? b.name.trim().toLowerCase() === 'shop' : force === 'purchases' ? isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop' : true);
+        const selected = found.filter(b => force === 'shop' ? b.name.trim().toLowerCase() === 'shop' : true);
         status('shared').total += selected.length;
         await inParallel(selected, 3, async (b) => {
           try { await syncBox(state, account, b, known.get(b.address)!, force === true || force === 'shop'); status('shared').done++; }
@@ -120,21 +125,71 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
     catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
   }
-  if (isPaymentBox(b.name) || b.name.trim().toLowerCase() === 'shop') await track('purchases', () => enrichPurchases(state, account, b.address));
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
 
-/** Parse a small backlog on each sync. Lowe's facts live in the body; Home Depot (and some Floor & Decor receipts) put them in attached PDFs. */
-async function enrichPurchases(state: AadOSState, account: MailAccount, address: string) {
-  const db = await sharedDb(), candidates = await store.purchaseCandidates(db, account.id, address);
-  status('purchases').total += candidates.length;
-  for (const message of candidates) {
-    try {
-      const result = await parseSharedReceipt(state, account, address, message.id);
-      if (result.outcome === 'failed') failed('purchases', new Error('Receipt extraction failed'));
-      else if (result.outcome !== 'skipped') status('purchases').done++;
-    } catch (e) { failed('purchases', e); }
+
+export function invalidateBacklogs() { cached = undefined; }
+function yearWindow(state: AadOSState) {
+  const dates = rangeUtc([enrichmentYear + '-01-01', enrichmentYear + '-12-31'], state.prefs.timeZone);
+  return { from: Date.parse(dates.from), to: Date.parse(dates.to) };
+}
+
+type Progress = { total: number; done: number; failures?: number; missing?: number };
+type Backlogs = Record<string, Progress>;
+let cached: { until: number; value: Promise<Backlogs> } | undefined;
+// Jobs polls every five seconds. Share one aggregate read across tabs and users.
+export function enrichmentProgress(): Promise<Backlogs> {
+  if (!hasDatabase()) return Promise.resolve({});
+  if (cached && cached.until > Date.now()) return cached.value;
+  cached = { until: Date.now() + 120_000, value: readBacklogs() };
+  return cached.value;
+}
+async function readBacklogs() {
+  const db = await sharedDb(), state = await readState(), range = yearWindow(state);
+  const purchases = { total: 0, done: 0, failures: 0, missing: 0 }, shop = { total: 0, done: 0 };
+  for (const b of await store.boxes(db, zohoAccounts(state).map(a => a.id))) {
+    if (!isShop(b.name) && !isPaymentBox(b.name)) continue;
+    const ids = b.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
+    const row = await store.backlog(db, b.accountId, b.address, ids, range);
+    purchases.total += row.receipts;
+    purchases.done += row.attempted;
+    purchases.failures += row.failures;
+    purchases.missing += row.missing;
+    if (isShop(b.name)) { shop.total += row.promos; shop.done += row.handled; }
   }
+  const docs = await db.query(`SELECT count(*)::int AS total,
+    count(*) FILTER (WHERE extraction_status <> 'pending')::int AS done,
+    count(*) FILTER (WHERE extraction_status = 'failed')::int AS failures
+    FROM documents WHERE inserted_at >= $1 AND inserted_at < $2`, [enrichmentYear + '-01-01', (enrichmentYear + 1) + '-01-01']).catch(() => null);
+  return { purchases, shop, ...(docs ? { docs: docs.rows[0] } : {}) };
+}
+
+async function receiptBatch(retry?: 'failed' | 'missing') {
+  await track('purchases', async job => {
+    const db = await sharedDb(), deadline = Date.now() + BUDGET;
+    await withAccounts(async (state, accounts) => {
+      const range = yearWindow(state);
+      let remaining = 12;
+      for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
+        if (!remaining || Date.now() >= deadline) return;
+        if (!isPaymentBox(b.name) && !isShop(b.name)) continue;
+        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, retry);
+        job.total += candidates.length;
+        for (const message of candidates) {
+          if (Date.now() >= deadline || busyReason()) { job.detail = 'Paused until next check'; return; }
+          const result = await parseSharedReceipt(state, account, b.address, message.id);
+          remaining--;
+          job.done++;
+          if (result.outcome === 'failed') {
+            failed('purchases', new Error('Receipt extraction failed'));
+            if (!retry) return;
+          }
+        }
+      }
+      if (!job.total) job.detail = 'No receipts waiting';
+    });
+  });
 }
 
 /** Explicit requests bypass the backlog and retry even previously processed messages. */
@@ -152,6 +207,8 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
     try {
       const body = await sharedBody(state, account, address, id, message);
       const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor)];
+      const depot = vendor === 'home-depot' && message.attachments;
+      if (depot) { parts[0].po = ''; parts[0].propertyAddress = ''; }
       let incomplete = Boolean(body.note || (!body.html && !body.text));
       if (vendor !== 'lowes' && message.attachments) {
         const { attachments, note } = await sharedAttachments(state, account, address, id);
@@ -159,14 +216,36 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
         for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
           if (!attachment.id || attachment.size > 15 * 1024 * 1024) { incomplete = true; continue; }
           const bytes = await sharedAttachmentBytes(state, account, address, id, attachment.id);
+          if (depot) {
+            try { parts.unshift(await depotPdf(bytes)); }
+            catch { incomplete = true; }
+            continue;
+          }
           const extracted = await extractText(bytes, 'application/pdf');
           if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
           else incomplete = true;
         }
       }
+      const receipt = vendor === 'floor-decor' && /e-receipt is enclosed/i.test(message.subject);
+      const initial = mergePurchase(...parts);
+      if (receipt && (!initial.total || !initial.propertyAddress)) {
+        const text = await floorReceiptText(body.html, async () => {
+          const { attachments } = await sharedAttachments(state, account, address, id, true);
+          const image = attachments.filter(a => a.id && a.size <= 5 * 1024 * 1024 && /^image\/(jpeg|png|gif)/i.test(a.mime))
+            .sort((a,b) => b.size - a.size)[0];
+          if (image) return sharedAttachmentBytes(state, account, address, id, image.id);
+        });
+        if (text) parts.push(parsePurchase(text, vendor));
+        else incomplete = true;
+      }
       const fresh = mergePurchase(...parts);
-      const found = fresh.total || fresh.po || fresh.propertyAddress;
+      const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress;
       result = { ...(previous ? mergePurchase(fresh, previous) : fresh), outcome: found ? 'parsed' : incomplete ? 'failed' : 'missing' };
+      if (depot) {
+        // Never restore a cached store location when a receipt has no customer job.
+        result.po = fresh.po || (incomplete ? previous?.po : '') || '';
+        result.propertyAddress = result.po;
+      }
     } catch (e) {
       result.outcome = 'failed';
       console.warn('[aados] shared purchase parse failed:', address, id, text(e));
@@ -198,6 +277,7 @@ export async function parseUnverifiedShop() {
       if (!job.total) job.detail = 'No unverified Shop emails';
       for (const { account, address, ids, exclude } of batches) {
         for (const id of ids) {
+          if (busyReason()) { job.detail += ' · Stopped under load'; return; }
           try {
             const result = await parseSharedReceipt(state, account, address, id, exclude);
             counts[result.outcome ?? 'missing']++;
@@ -210,45 +290,57 @@ export async function parseUnverifiedShop() {
           if (job.done % 25 === 0) recordJob(key, job.detail);
         }
       }
+      invalidateBacklogs();
       if (counts.failed) failed(key, new Error(`${counts.failed} extractions failed`));
     });
   });
 }
-/**
- * Tag Shop marketing JUNK in Zoho. VERIFIED and OLD are manual. UNVERIFIED is computed.
- * Runs beside the mail sync, not inside it. TAG_BATCH emails after each sync; `all` = the whole backlog
- * now. An email that has had a status is never tagged again, so a JUNK tag taken off by hand stays off.
- */
-export async function runShop(all = false): Promise<void> {
+// One enrichment pass per worker. Never catch up missed ticks or retry failed batches immediately.
+let enriching = false;
+const retryAfter = new Map<string, number>();
+export async function runEnrichment(id: 'shop' | 'purchases', manual = false, all = false, retry?: 'failed' | 'missing') {
   const r = run();
-  // "All" must not be swallowed by a batch that is already running: it follows that batch.
-  if (r.tagging && all) await r.tagging;
-  r.tagging ??= tagShop(all).finally(() => { r.tagging = undefined; });
-  return r.tagging;
+  const reason = !hasDatabase() ? 'Database off' : busyReason() ||
+    (enriching || status('unverifiedReceipts').active || r.current || r.walking || status('full').active ? 'Mail worker busy' : '') ||
+    (!manual && Date.now() < (retryAfter.get(id) ?? 0) ? 'Cooling down after error' : '');
+  if (reason) { skip(id, reason); return; }
+  enriching = true;
+  try {
+    if (id === 'purchases') await receiptBatch(retry);
+    else await tagShop(all);
+  } catch (e) {
+    failed(id, e);
+  } finally {
+    enriching = false;
+    cached = undefined;
+    if (status(id).error) retryAfter.set(id, Date.now() + 30 * 60000);
+    else retryAfter.delete(id);
+  }
 }
 async function tagShop(all: boolean) {
   try {
     const db = await sharedDb();
     await withAccounts(async (state, accounts) => {
+      const deadline = Date.now() + (all ? 3_600_000 : BUDGET);
+      let remaining = TAG_BATCH;
       const found = [];
       for (const account of accounts) for (const b of await store.boxes(db, [account.id])) if (isShop(b.name)) found.push({ account, b });
       if (!found.length) { skip('shop', 'No Shop mailbox'); return; }
       for (const { account, b } of found) {
         if (!account.canSend) { skip('shop', 'Zoho changes disabled'); continue; }
         // An old copy of the labels would make tagged emails look untagged.
-        if (Date.now() - b.tagsAt > 2 * LABELS_EVERY) { skip('shop', 'Waiting for a label refresh'); continue; }
+        if (!b.tagsAt || Date.now() - b.tagsAt > 2 * LABELS_EVERY) { skip('shop', 'Waiting for a label refresh'); continue; }
         const tags = [...b.tags], statusIds = tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id);
         await store.markStatusSeen(db, account.id, b.address, statusIds);
-        const waiting = await store.shopCandidates(db, account.id, b.address, statusIds);
-        const candidates = all ? waiting : waiting.slice(0, TAG_BATCH);
+        if (!all && (!remaining || Date.now() >= deadline)) return;
+        const candidates = await store.shopCandidates(db, account.id, b.address, statusIds, all ? null : yearWindow(state), all ? null : remaining);
+        remaining -= candidates.length;
         if (!candidates.length) { skip('shop', 'No new JUNK'); continue; }
         await track('shop', async (job) => {
           job.total += candidates.length;
-          if (waiting.length > candidates.length) job.detail = (waiting.length - candidates.length) + ' more in later batches';
-          const deadline = Date.now() + TAG_BUDGET;
           let failures = 0;
           for (const row of candidates) {
-            if (Date.now() > deadline) { job.detail = 'Continues after the next sync'; break; }
+            if (Date.now() > deadline || busyReason()) { job.detail = 'Paused until next check'; break; }
             try {
               const live = await sharedMeta(state, account, b.address, row.id);
               if (live.tags?.some((id) => statusIds.includes(id))) {
@@ -274,7 +366,7 @@ async function tagShop(all: boolean) {
             } catch (e) {
               failed('shop', e); console.warn('[aados] Shop tag failed:', row.id, text(e));
               // One bad email is passed over; a row of failures means Zoho is refusing us.
-              if (++failures >= 5) { job.detail = 'Stopped after 5 failures in a row · retries after the next sync'; break; }
+              if (++failures >= 5) { job.detail = 'Stopped after 5 failures in a row · retry after cooldown'; break; }
             }
             await new Promise((done) => setTimeout(done, 100));
           }
@@ -288,7 +380,7 @@ async function tagShop(all: boolean) {
 /** Full history, 200 emails a call, resuming where the last pass stopped. */
 export async function runHistory(force = false) {
   const r = run();
-  if (r.walking) return;
+  if (r.walking || enriching) return;
   r.walking = true;
   await track('history', async (job) => {
     const deadline = Date.now() + WALK_BUDGET;
@@ -327,9 +419,11 @@ export async function noteShared(accountId: string, address: string, id: string,
 }
 
 export function startSharedSync() {
-  const r = run();
-  if (r.timer) return;
-  const tick = () => { const reason = !hasDatabase() ? 'Database off' : busyReason() || (Date.now() - run().doneAt < MIN_GAP ? 'Recently synced' : ''); if (reason) skip('shared', reason); else void syncShared().catch((e) => console.warn('[aados] shared mailbox sync:', text(e))); };
-  r.timer = setInterval(tick, EVERY); r.timer.unref?.(); r.timerAt = Date.now();
-  setTimeout(tick, 20_000).unref?.();
+  registerClock('shared', 5, async () => {
+    const reason = !hasDatabase() ? 'Database off' : busyReason() || (Date.now() - run().doneAt < MIN_GAP ? 'Recently synced' : '');
+    if (reason) skip('shared', reason);
+    else await syncShared();
+  }, 20_000);
+  registerClock('purchases', 10, () => runEnrichment('purchases'), 90_000);
+  registerClock('shop', 10, () => runEnrichment('shop'), 390_000);
 }

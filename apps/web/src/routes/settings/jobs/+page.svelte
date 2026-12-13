@@ -1,6 +1,16 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  const blocks = [
+    { title: 'Mail sync & history', ids: ['shared','labels','history','live','full'] },
+    { title: 'Email enrichment · receipts & Shop tags', ids: ['purchases','shop','unverifiedReceipts'] },
+    { title: 'Inbox rules & AI reviews', ids: ['rules','triage','digest'] },
+    { title: 'Calendar, contacts & Asana', ids: ['calendar','contacts','asana'] },
+    { title: 'Market data', ids: ['finance'] },
+    { title: 'Document enrichment & search', ids: ['docs','upload','mirror'] }
+  ];
+  let drafts = $state<Record<string, number>>({});
   type Job = {
+    minutes?: number; minimum: number; year: number; backlog?: { done: number; total: number; failures?: number; missing?: number };
     position: number; trigger: string; log?: string[]; id: string; group: string; name: string; state: string; cadence: string; unit: string;
     done: number; total: number; junk: number; started: number; ended: number; next: number;
     skip: string; detail: string; error: string; manual: boolean; blocked: boolean; off: boolean;
@@ -64,15 +74,30 @@
   async function start(batch: Job[]) {
     if (!batch.length || pending || batch.some(j => j.blocked)) return;
     const names = batch.map(j => j.name + ' · ' + j.cadence).join('\n');
-    const shared = batch.some(j => j.group === 'shared' && j.id !== 'unverifiedReceipts');
+    const shared = batch.some(j => j.id === 'shop');
     const warnings = [
       batch.some(j => j.id === 'unverifiedReceipts') ? 'Recheck every UNVERIFIED Shop email across all years? Only AadOS receipt details will be updated.' : '',
-      shared ? 'Shared sync may write Zoho tags. Overlapping steps run together.' : '',
+      shared ? 'Shop marketing tagging writes JUNK tags to Zoho.' : '',
       batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
     ].filter(Boolean);
     if (!confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
     if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
+  }
+  async function retryFailed(j: Job, missing = false) {
+    const limit = j.id === 'docs' ? 3 : 12;
+    if (!(missing ? j.backlog?.missing : j.backlog?.failures) || pending || j.blocked) return;
+    if (confirm(`Retry up to ${limit} ${j.year} extractions with ${missing ? 'missing details' : 'errors'}? Successful results will be left alone.`)) {
+      await send({ ids: [j.id], retryFailed: !missing, retryMissing: missing });
+    }
+  }
+  async function saveClock(j: Job) {
+    const minutes = drafts[j.id];
+    if (pending || !Number.isInteger(minutes) || minutes < j.minimum || minutes > 1440) return;
+    if (await send({ frequency: { id: j.id, minutes } })) {
+      delete drafts[j.id];
+      notice = j.name + ' · saved every ' + minutes + ' min';
+    }
   }
   async function tagAll() {
     if (pending || !confirm('Tag JUNK in all old Shop email now?\n\nEmails that have or had a status are skipped.')) return;
@@ -110,11 +135,17 @@
     {/each}
   </nav>
   <section class="schedule">
-    <strong>Upcoming checks</strong>
-    {#each upcoming as j (j.id)}
-      <div><time>{when(j.next)}</time> {j.id === 'shared' ? 'Mail · Mailboxes → Labels → Receipts → Shop tags → History' : j.id === 'calendar' ? 'Cycle · Calendar → Prices → Asana → Reviews' : j.name}</div>
-    {/each}
-    <small>Independent timers can overlap. Mail steps run per mailbox when eligible. Updated every 5s since restart.</small>
+    <strong>Job frequencies</strong>
+    <div class="clocks">
+      {#each upcoming as j (j.id)}
+        <form onsubmit={(e) => { e.preventDefault(); void saveClock(j); }}>
+          <b>{j.id === 'calendar' ? 'Calendar · prices · Asana · weekly review checks' : j.name}</b>
+          <label>Every <input type="number" required min={j.minimum} max="1440" step="1" aria-label={j.name + ' interval in minutes'} value={drafts[j.id] ?? j.minutes} oninput={e => drafts[j.id] = e.currentTarget.valueAsNumber}/> min</label>
+          <button disabled={!!pending || !!problem || drafts[j.id] === undefined || drafts[j.id] === j.minutes}>Save</button>
+          <small>Next check · {when(j.next)}</small>
+        </form>
+      {/each}
+    </div>
   </section>
   <header>
     <div class="queue">{#each queue as j (j.id)}<span class:busy={j.state==='Running'}>#{j.position} {j.name}</span>{/each}</div>
@@ -138,7 +169,10 @@
     <table>
       <thead><tr><th><input type="checkbox" aria-label="Select all available jobs shown" checked={allChecked} disabled={!selectable.length} onchange={toggleAll}/></th><th>Job</th><th>Status</th><th>Last start / duration</th><th>Next check / trigger</th><th>Progress / error</th><th>Action</th></tr></thead>
       <tbody>
-        {#each visible as j (j.id)}
+        {#each blocks as block (block.title)}
+          {@const jobs = visible.filter(j => block.ids.includes(j.id))}
+          {#if jobs.length}<tr class="group"><th colspan="7" scope="colgroup">{block.title} · {jobs.length}</th></tr>{/if}
+          {#each jobs as j (j.id)}
           <tr>
             <td><input type="checkbox" aria-label={'Select ' + j.name} disabled={!j.manual || j.blocked} checked={checked.includes(j.id)} onchange={() => toggle(j.id)}/></td>
             <td><strong>{j.name}</strong><small>{j.cadence}</small></td>
@@ -146,6 +180,18 @@
             <td>{when(j.started)}{#if j.started}<small>{Math.max(0,((j.ended || now)-j.started)/1000).toFixed(1)}s</small>{/if}</td>
             <td>{#if j.next}{when(j.next)}{/if}<small>{j.trigger}</small></td>
             <td>
+              {#if j.backlog}
+                {@const left = j.backlog.total - j.backlog.done}
+                <strong class="coverage">{j.year} · {j.backlog.total ? Math.floor(100 * j.backlog.done / j.backlog.total) + '%' : 'No eligible mail'}</strong>
+                {#if j.backlog.total}
+                  <progress value={j.backlog.done} max={j.backlog.total} aria-label={j.name + ' backlog'}></progress>
+                  <small>{j.backlog.done}/{j.backlog.total} {j.id === 'shop' ? 'handled' : 'attempted'} · {left} left</small>
+                  {#if j.backlog.failures !== undefined && j.backlog.done}
+                    <small class:bad={j.backlog.failures > 0}>{j.backlog.failures}/{j.backlog.done} failed ({(100 * j.backlog.failures / j.backlog.done).toFixed(1)}%)</small>
+                  {/if}
+                  {#if j.backlog.missing}<small>{j.backlog.missing} missing details</small>{/if}
+                {/if}
+              {/if}
               {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}
               {#if j.total && j.state==='Running'}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
               <small>{j.skip || j.detail}</small>
@@ -155,16 +201,22 @@
               {/if}
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
-            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All old mail</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
+            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{#if j.backlog?.failures}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j)}>Retry failed ({j.backlog.failures})</button>{/if}{#if j.backlog?.missing}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j, true)}>Retry missing ({j.backlog.missing})</button>{/if}{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All years</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
           </tr>
-        {:else}<tr><td colspan="7">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/each}
+          {/each}
+        {/each}
+        {#if !visible.length}<tr><td colspan="7">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/if}
       </tbody>
     </table>
   </div>
 </main>
 <style>
   .schedule{margin:10px 0;font-size:13px;line-height:1.7}
-  time{display:inline-block;min-width:160px;font-variant-numeric:tabular-nums;color:#254cb7;font-weight:600}
+  .clocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:8px;margin-top:6px}
+  .clocks form{padding:8px 10px;background:#f6f8fd;border:1px solid #dfe6f3;border-radius:8px}
+  .clocks b{display:block;margin-bottom:5px}.clocks input{width:68px;border:1px solid #b6c5e8;border-radius:6px;padding:6px;font:inherit}
+  .clocks button{margin-left:8px;padding:5px 10px}.group th{background:#e6edff;color:#233f91;font-size:14px;border-left:4px solid #4264cb}
+  .coverage{color:#166244}.coverage+progress{accent-color:#158054}
   input[type=checkbox]{width:17px;height:17px;accent-color:#254cb7;cursor:pointer}
   .primary{background:#254cb7;color:white}.primary:hover:enabled{background:#1d3d98}
   .queue{display:flex;flex-wrap:wrap;gap:4px}
@@ -172,7 +224,7 @@
   .tile{text-align:left;border-left:4px solid var(--accent);padding:10px 12px;color:#34415b;font-weight:600}
   .tile b{display:block;color:var(--accent);font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums}
   .tile[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,white)}
-  .actions{display:flex;gap:5px;align-items:center}.actions [aria-pressed=true]{background:#254cb7;color:white}
+  .actions{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.actions [aria-pressed=true]{background:#254cb7;color:white}
   section{padding:12px;background:white;border:1px solid #ccd6ea;border-radius:9px;margin-bottom:10px}
   textarea{display:block;box-sizing:border-box;width:100%;height:175px;resize:vertical;background:#142033;color:#eef5ff;padding:10px;font:13px/1.6 monospace;border:0;border-radius:6px;margin-top:6px}
   output{color:#136440;font-weight:600;margin-left:8px}

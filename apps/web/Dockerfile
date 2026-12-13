@@ -6,6 +6,7 @@ COPY . .
 RUN npm run check && npm run build
 
 FROM node:22-alpine
+RUN apk add --no-cache imagemagick tesseract-ocr tesseract-ocr-data-eng
 ENV NODE_ENV=production PORT=3000 HOST=0.0.0.0
 WORKDIR /app
 COPY --from=builder /app/build ./build

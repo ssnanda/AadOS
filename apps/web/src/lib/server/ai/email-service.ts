@@ -1,3 +1,4 @@
+import { registerClock } from '../job-clock';
 import { track, status } from '../job-monitor.ts';
 // On-demand email AI (summaries, explanations, follow-ups, drafts), the background triage worker, and saving
 // selected attachments as documents. Provider mailboxes are only READ; nothing is ever sent or modified.
@@ -123,7 +124,7 @@ export async function saveAttachment(key: string, attachmentId: string, filename
 
 // ---- background triage (only when the owner enabled AI AND background processing) ----
 const RECENT_DAYS = 21, CONCURRENCY = 2;
-declare global { var __aadosTriageTimer: ReturnType<typeof setInterval> | undefined; var __aadosTriageBusy: boolean | undefined; var __aadosTriage: { last: string; processed: number; failed: number; note: string } | undefined; }
+declare global { var __aadosTriageBusy: boolean | undefined; var __aadosTriage: { last: string; processed: number; failed: number; note: string } | undefined; }
 export const triageStatus = () => globalThis.__aadosTriage || { last: '', processed: 0, failed: 0, note: '' };
 
 export async function triagePass(): Promise<{ processed: number; failed: number; note: string }> {
@@ -161,15 +162,12 @@ async function triageQueue(state: AadOSState): Promise<InboxRow[]> {
 }
 
 export function startTriageWorker() {
-  if (globalThis.__aadosTriageTimer) return;
-  status('triage').timer = Date.now();
-  globalThis.__aadosTriageTimer = setInterval(async () => {
+  registerClock('triage', 3, async () => {
     if (status('triage').active || globalThis.__aadosTriageBusy) return;
     globalThis.__aadosTriageBusy = true;
     try { status('triage').detail = (await triagePass()).note; } catch (e) { console.warn('[aados] AI triage pass failed:', e instanceof Error ? e.message : e); }
     finally { globalThis.__aadosTriageBusy = false; }
-  }, 180_000);
-  globalThis.__aadosTriageTimer.unref?.();
+  });
 }
 
 export async function triageSummary() { return hasDatabase() ? insightStats(await database()).catch(() => null) : null; }

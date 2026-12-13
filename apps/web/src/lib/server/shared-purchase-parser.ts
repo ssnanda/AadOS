@@ -23,6 +23,37 @@ export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor 
   return '';
 }
 
+// Home Depot prints customer and store addresses next to, or above, the job.
+// Read only the value on the PO / Job Name baseline, never an adjacent row.
+function depotJob(line: string) {
+  const value = line.match(/\bP\.?\s*O\.?\s*\/\s*Job\s*Name\b\s*[:#-]?\s*(.*)$/i)?.[1] ?? '';
+  const job = oneLine(value.split(/\b(?:Location|Store Phone|Runner Name|Carryout|Customer Information|Item Description|Sales Person|Receipt #|Order #)\b/i)[0]);
+  return job.length <= 100 && !/^(?:n\/a|none|null)$/i.test(job) ? job : '';
+}
+
+export async function depotPdf(bytes: Uint8Array): Promise<PurchaseDetails> {
+  const { getDocumentProxy, extractText } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(bytes));
+  try {
+    const page = await pdf.getPage(1);
+    const viewport = page.getViewport({ scale: 1 });
+    const rows: { y: number; cells: { x: number; text: string }[] }[] = [];
+    for (const item of (await page.getTextContent()).items) {
+      if (!('str' in item) || !item.str.trim()) continue;
+      const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+      if (x < viewport.width * 0.48 || y > viewport.height * 0.5) continue;
+      let row = rows.find(r => Math.abs(r.y - y) <= 3);
+      if (!row) { row = { y, cells: [] }; rows.push(row); }
+      row.cells.push({ x, text: item.str.trim() });
+    }
+    const job = rows.map(r => depotJob(r.cells.sort((a,b) => a.x - b.x).map(c => c.text).join(' '))).find(Boolean) || '';
+    const { text } = await extractText(pdf, { mergePages: true });
+    const source = Array.isArray(text) ? text.join('\n') : text;
+    if (!source.trim()) throw new Error('Home Depot PDF has no text layer');
+    return { ...parsePurchase(source, 'home-depot'), po: job, propertyAddress: job };
+  } finally { await pdf.destroy(); }
+}
+
 /** Extract stable invoice facts. A property-style PO is itself the property identifier; otherwise use an address label. */
 export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDetails {
   const out = empty(VENDOR_NAMES[vendor]);
@@ -32,15 +63,21 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
     : null;
   // Lowe's calls the customer's PO/property identifier "Customer Code" on emailed register receipts.
   const poLabels = { lowes: 'P\\.?O\\.?|purchase order|job name|customer code', 'home-depot': 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name', 'floor-decor': 'P\\.?O\\.?|purchase order|job name|project name' }[vendor];
-  out.po = oneLine(labeled(source, poLabels));
+  const job = vendor === 'floor-decor' ? source.match(/\bPRO\s+Job\s*Name\s*[:#-]?\s*([^\r\n]{2,100})/i)?.[1] : undefined;
+  out.po = oneLine(job || labeled(source, poLabels));
   // Exact/qualified total lines only: do not mistake "Total # of items", "Total Tax" or "Total Savings" for the charge.
   const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)')
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
     // Floor & Decor order confirmations and emailed store receipts.
-    : labeled(source, 'order total|grand total|total paid|amount paid|balance paid')
+    : source.match(/\bgrand\s*total\s*[:$]?\s*\$?\s*([\d,]+\.\d{2})\b/i)?.[1]
+      || labeled(source, 'order total|grand total|retail total|total paid|amount paid|balance paid')
       || source.match(/requesting payment[\s\S]{0,300}?purchase of\s*\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
   const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
+  if (vendor === 'home-depot') {
+    const jobName = source.split(/\r?\n/).map(depotJob).find(Boolean) || '';
+    return { ...out, po: jobName, propertyAddress: jobName };
+  }
   const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
   // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
   const poProperty = out.po.match(street)?.[0] || (/^(?=.*[a-z])(?=.*(?:\s|\d)).{3,80}$/i.test(out.po) ? out.po : '');

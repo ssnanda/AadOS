@@ -368,7 +368,7 @@ declare global { var __aadosSharedAtts: Map<string, AttSource> | undefined; }
 const attCache = () => (globalThis.__aadosSharedAtts ??= new Map());
 
 /** Attachments with ids in any Zoho response; [names] collects file names that came without an id (listed, not downloadable). */
-function attachmentsFromDetail(detail: unknown, names?: Set<string>): (SharedAttachment & { inline?: string })[] {
+function attachmentsFromDetail(detail: unknown, names?: Set<string>, includeInline = false): (SharedAttachment & { inline?: string })[] {
   const out: (SharedAttachment & { inline?: string })[] = [];
   const seen = new Set<unknown>();
   const visit = (node: unknown, depth: number) => {
@@ -396,25 +396,25 @@ function attachmentsFromDetail(detail: unknown, names?: Set<string>): (SharedAtt
   };
   visit(detail, 0);
   // Pictures shown inside the body (cid) are not listed as attachments.
-  return out.filter((a, i) => out.findIndex((b) => b.id === a.id) === i && !/^image\/.*;?\s*inline/i.test(a.mime));
+  return out.filter((a, i) => out.findIndex((b) => b.id === a.id) === i && (includeInline || !/^image\/.*;?\s*inline/i.test(a.mime)));
 }
 
 /** Attachments of a shared message (see above). Cached so a download knows where they came from. */
-export async function sharedAttachments(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ attachments: SharedAttachment[]; note: string }> {
+export async function sharedAttachments(state: AadOSState, account: MailAccount, address: string, id: string, includeInline = false): Promise<{ attachments: SharedAttachment[]; note: string }> {
   if (!address) return { attachments: [], note: 'Shared mailbox address missing.' };
   const m = msgCache().get(`${account.id}|${id}`);
   const reasons: string[] = [];
   const names = new Set<string>();
   try {
     const listed = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/attachments`);
-    const items = attachmentsFromDetail(listed, names);
+    const items = attachmentsFromDetail(listed, names, includeInline);
     if (items.length) { attCache().set(`${account.id}|${id}`, { via: 'v2', items }); return { attachments: items.map(({ inline: _i, ...a }) => a), note: '' }; }
     reasons.push(`v2 attachment list returned none (keys: ${Object.keys((listed?.data as Raw) || {}).join(',').slice(0, 200)})`);
   } catch (e) { reasons.push(`v2 attachment list failed: ${e instanceof Error ? e.message : 'error'}`); }
   try {
     const q = new URLSearchParams({ includeAttachments: 'true' });
     const detail = await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}?${q}`);
-    const items = attachmentsFromDetail(detail, names);
+    const items = attachmentsFromDetail(detail, names, includeInline);
     if (items.length) { attCache().set(`${account.id}|${id}`, { via: 'v2', items }); return { attachments: items.map(({ inline: _i, ...a }) => a), note: '' }; }
     if (!names.size && !m?.attachments && !bool(deepFind(detail, 'hasAttachments'))) return { attachments: [], note: '' };
     reasons.push(`v2 detail listed none (keys: ${Object.keys((detail?.data as Raw) || {}).join(',').slice(0, 200)})`);

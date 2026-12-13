@@ -1,7 +1,8 @@
 import { error, json, redirect, type Handle } from '@sveltejs/kit';
 import { SESSION_COOKIE, allowedPath, bearerToken, sessionUser } from '$lib/server/auth';
 import { startPipelineScheduler } from '$lib/server/pipeline-scheduler';
-import { initStorage } from '$lib/server/aados-store';
+import { setFrequency } from '$lib/server/job-clock';
+import { initStorage, readState } from '$lib/server/aados-store';
 import { startTriageWorker } from '$lib/server/ai/email-service';
 import { startExtractionWorker } from '$lib/server/documents/service';
 import { startSharedSync } from '$lib/server/shared-sync';
@@ -23,6 +24,9 @@ startPipelineScheduler();
 startTriageWorker(); // does nothing unless AI + background triage are enabled in Settings → AI
 startExtractionWorker();
 startSharedSync();
+void readState().then(s => {
+  for (const [id, minutes] of Object.entries(s.jobMinutes ?? {})) setFrequency(id, minutes, true);
+}).catch(e => console.warn('[aados] Using default job frequencies', e));
 
 export const handle: Handle = async ({ event, resolve }) => {
   // Browser: session cookie. Mobile app: the same token as a bearer header.

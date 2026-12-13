@@ -122,7 +122,13 @@ export async function deleteDocument(db: Q, id: string): Promise<boolean> { retu
 export async function setExtraction(db: Q, id: string, status: 'done' | 'failed' | 'unsupported' | 'pending', text: string | null, error = '') {
   await db.query('UPDATE documents SET extraction_status = $2, text = $3, extraction_error = $4, updated_at = now() WHERE id = $1', [id, status, text ? text.replace(/\u0000/g, '').slice(0, 2_000_000) : null, error ? error.slice(0, 300) : null]);
 }
-export async function pendingExtractions(db: Q, limit = 5): Promise<Doc[]> { return (await db.query(`SELECT ${DOC_COLS} FROM documents WHERE extraction_status = 'pending' ORDER BY inserted_at LIMIT $1`, [limit])).rows.map(docRow); }
+export async function pendingExtractions(db: Q, limit = 5, year?: number, retry = false): Promise<Doc[]> {
+  const values = [limit, retry ? 'failed' : 'pending'];
+  if (year) values.push(year + '-01-01', (year + 1) + '-01-01');
+  return (await db.query(`SELECT ${DOC_COLS} FROM documents WHERE extraction_status = $2
+    ${year ? 'AND inserted_at >= $3 AND inserted_at < $4' : ''}
+    ORDER BY ${retry ? 'updated_at' : 'inserted_at'} LIMIT $1`, values)).rows.map(docRow);
+}
 export async function documentText(db: Q, id: string): Promise<string> { return (await db.query('SELECT text FROM documents WHERE id = $1', [id])).rows[0]?.text || ''; }
 /** Full-text search with highlighted passages (for the assistant); only authorised = this owner's documents. */
 export async function searchDocumentPassages(db: Q, terms: string[], ids: string[] = [], limit = 5): Promise<{ id: string; filename: string; date: string; category: string; excerpt: string }[]> {

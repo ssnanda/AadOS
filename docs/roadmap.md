@@ -1,5 +1,15 @@
 # AadOS — email-first delivery roadmap
 
+## Background jobs and receipt processing
+1. [x] Identify scheduled, manual and event-driven jobs.
+2. [x] Group jobs by purpose and show 2026 backlog coverage.
+3. [x] Save editable intervals for independent timers and show the next check.
+4. [x] Give jobs descriptive names and limit automatic enrichment passes.
+5. [x] Show extraction failure percentages and provide failed-only and missing-detail retries.
+6. [ ] Owner verification of schedules, backlog counts, retries and receipt OCR.
+7. [x] Read Floor & Decor e-receipt images and extract Grand Total and PRO JobName.
+8. [x] Read Home Depot PDF jobs by row, exclude store locations and include missing POs in manual retries.
+
 ## Receipt extraction
 1. [x] Reuse receipt extraction and store outcomes in AadOS.
 2. [x] Show hover indicators and Parse for selected Shop and invoice emails.

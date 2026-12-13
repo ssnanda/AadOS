@@ -1,3 +1,4 @@
+import { registerClock, enrichmentYear } from '../job-clock';
 import { track, failed, status, skip } from '../job-monitor.ts';
 // Documents: file content in the owner's RustFS bucket, metadata + extracted text in PostgreSQL.
 import { database, readState } from '../aados-store';
@@ -48,10 +49,11 @@ async function extractOne(id: string, bytes: Uint8Array, mime: Mime) {
 }
 
 /** Background sweep for documents still pending (e.g. after a restart, or a retry). */
-export async function extractionPass(limit = 3) {
+export async function extractionPass(limit = 3, year?: number, retry = false) {
+  if (status('docs').active) return;
   return track('docs', async (job) => {
     const db = await database();
-    const docs = await pendingExtractions(db, limit);
+    const docs = await pendingExtractions(db, limit, year, retry);
     job.total += docs.length;
     for (const doc of docs) {
       try { const { body } = await (await storage()).get(doc.objectKey); const r = await extractText(body, doc.mime as Mime); await setExtraction(db, doc.id, r.status, r.text || null, r.error); job.done++; if (r.error) job.error = r.error; }
@@ -76,11 +78,9 @@ export async function removeDocument(id: string): Promise<boolean> {
   return deleteDocument(db, id);
 }
 
-declare global { var __aadosExtractTimer: ReturnType<typeof setInterval> | undefined; }
 export function startExtractionWorker() {
-  if (globalThis.__aadosExtractTimer) return;
-  // Cheap when nothing is pending or storage is not configured (the pass simply finds nothing to do / fails per doc).
-  status('docs').timer = Date.now();
-  globalThis.__aadosExtractTimer = setInterval(async () => { try { if (!(await storageStatus()).configured) skip('docs', 'Storage off'); else if (!status('docs').active) await extractionPass(); } catch(e) { failed('docs', e); } }, 120_000);
-  globalThis.__aadosExtractTimer.unref?.();
+  registerClock('docs', 2, async () => {
+    if (!(await storageStatus()).configured) skip('docs', 'Storage off');
+    else await extractionPass(3, enrichmentYear);
+  });
 }

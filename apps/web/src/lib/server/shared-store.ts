@@ -107,10 +107,16 @@ export type FeedQuery = {
 };
 export type FeedRow = StoredMessage & { accountId: string; address: string };
 const SCOPE = '(m.account_id, m.address) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND NOT m.gone';
+function storedPurchase(p?: PurchaseDetails | null) {
+  if (!p) return undefined;
+  if (p.vendor !== 'Home Depot' || !/\bLocation\b/i.test(p.propertyAddress)) return p;
+  const po = /\bLocation\b/i.test(p.po) ? '' : p.po;
+  return { ...p, po, propertyAddress: po, outcome: p.outcome === 'failed' ? 'failed' as const : 'missing' as const };
+}
 const storedMessage = (m: Record<string, any>): StoredMessage => ({
   id: m.message_id, subject: m.subject, from: m.sender, to: m.recipients, summary: m.summary,
   at: Number(m.received_at), unread: m.unread, attachments: m.attachments, tags: m.tags,
-  assignees: m.assignees, threadCount: m.threads, purchase: m.purchase_details || undefined
+  assignees: m.assignees, threadCount: m.threads, purchase: storedPurchase(m.purchase_details)
 });
 
 /** One message's stored list metadata, used when its body is opened after the server's in-memory cache was cleared. */
@@ -124,11 +130,35 @@ const JUNK = `(earned|earn|bonus|your) points|rewards?|% off|\\msale\\M|\\msave\
 const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm|is pending)|\\mpo\\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote|card expir|added a (credit |debit )?card`;
 
 /** Shop marketing emails that never had a status tag, newest first. */
-export async function shopCandidates(db: Db, accountId: string, address: string, statusIds: string[]) {
+export type Window = { from: number; to: number };
+const VENDOR = "(lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
+const MISSING = `(purchase_details->>'outcome' = 'missing' OR
+  (attachments AND purchase_details->>'vendor' = 'Home Depot' AND
+   coalesce(purchase_details->>'outcome','') NOT IN ('failed','skipped') AND
+   (purchase_details->>'propertyAddress' ~* '\\mLocation\\M' OR
+    (subject ILIKE '%receipt%' AND coalesce(purchase_details->>'po','') = ''))) OR
+  (purchase_parsed_at > 0 AND purchase_details->>'outcome' IS NULL AND
+   coalesce(purchase_details->>'total','') = '' AND coalesce(purchase_details->>'po','') = '' AND
+   coalesce(purchase_details->>'propertyAddress','') = ''))`;
+const MARKETING = 'subject ~* $4 AND subject !~* $5';
+export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window) {
+  const r = await db.query(`SELECT
+    count(*) FILTER (WHERE ${VENDOR})::int AS receipts,
+    count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0)::int AS attempted,
+    count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
+    count(*) FILTER (WHERE ${VENDOR} AND ${MISSING})::int AS missing,
+    count(*) FILTER (WHERE ${MARKETING})::int AS promos,
+    count(*) FILTER (WHERE ${MARKETING} AND (status_seen OR tags && $3::text[]))::int AS handled
+    FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND received_at >= $6 AND received_at < $7`,
+    [accountId,address,statusIds,JUNK,NOT_JUNK,range.from,range.to]);
+  return r.rows[0];
+}
+
+export async function shopCandidates(db: Db, accountId: string, address: string, statusIds: string[], range: Window | null, limit: number | null) {
   const result = await db.query<{ id: string }>(`SELECT message_id AS id FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT status_seen AND NOT (tags && $3::text[])
-      AND subject ~* $4 AND subject !~* $5
-    ORDER BY received_at DESC`, [accountId, address, statusIds, JUNK, NOT_JUNK]);
+      AND ${MARKETING} AND received_at >= $6 AND received_at < $7
+    ORDER BY received_at DESC LIMIT $8`, [accountId, address, statusIds, JUNK, NOT_JUNK, range?.from ?? 0, range?.to ?? Number.MAX_SAFE_INTEGER, limit]);
   return result.rows;
 }
 /** Remember which emails have had a status, so one taken off by hand is not put back by the next run. */
@@ -169,12 +199,12 @@ export async function unverifiedReceipts(db: Db, accountId: string, address: str
 }
 
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
-export async function purchaseCandidates(db: Db, accountId: string, address: string, limit = 12): Promise<PurchaseCandidate[]> {
+export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing'): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
-      AND (purchase_parsed_at = 0 OR (purchase_details->>'outcome' IS DISTINCT FROM 'skipped' AND subject ~* 'purchase is pending' AND coalesce(purchase_details->>'propertyAddress', '') = ''))
-      AND (lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')
-    ORDER BY received_at DESC LIMIT $3::int`, [accountId, address, limit]);
+      AND ${retry === 'missing' ? MISSING : retry ? "purchase_details->>'outcome' = 'failed'" : 'purchase_parsed_at = 0'} AND received_at >= $4 AND received_at < $5
+      AND ${VENDOR}
+    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }
 
