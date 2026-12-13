@@ -130,9 +130,6 @@
   {#if ai && item.key}<EmailAI messageKey={item.key} subject={item.subject} onasana={(title, due) => { asanaPrefill = { title, due }; asanaOpen = true; }} />{/if}
   <div class="content">
     <div class="body">
-      {#if loading}<div class="msg">Loading…</div>
-      {:else if loadError}<div class="msg err">{loadError}</div>
-      {:else if body}<iframe title="Email body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body, images)} onload={fit}></iframe>{/if}
       {#if atts.length}
         <section class="atts" aria-label="Attachments">
           <h4>{atts.length} Attachment{atts.length === 1 ? '' : 's'}</h4>
@@ -145,6 +142,9 @@
           </li>{/each}</ul>
         </section>
       {/if}
+      {#if loading}<div class="msg">Loading…</div>
+      {:else if loadError}<div class="msg err">{loadError}</div>
+      {:else if body}<iframe title="Email body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc={doc(body, images)} onload={fit}></iframe>{/if}
       {#if conv.length}
         <section class="conv" aria-label="Conversation">
           <h4>{conv.length} more in this conversation</h4>
@@ -187,7 +187,7 @@
   .content{flex:1 0 auto;display:flex}.body{flex:1;display:flex;flex-direction:column;min-width:0}
   @media(max-width:900px){.content{flex-direction:column}.content :global(.related){width:auto;max-height:45%;border-left:0;border-top:1px solid #e4e9f2}}
   iframe{flex:none;border:0;width:100%;background:#fff;height:60vh}
-  .atts{border-top:1px solid #e4e9f2;padding:8px 18px 10px}
+  .atts{border-bottom:1px solid #e4e9f2;padding:8px 18px 10px}
   .conv{border-top:1px solid #e4e9f2;padding:8px 18px 12px}.conv h4{margin:0 0 6px;font-size:12px;color:#29344c}
   .ci{border:1px solid #eef0f5;border-radius:8px;margin-bottom:6px;background:#f8f9fc}.ci.open{background:#fff}
   .crow{display:flex;gap:10px;align-items:baseline;width:100%;border:0;background:none;padding:8px 10px;text-align:left;font-size:12px;font-weight:400;color:#43516c}

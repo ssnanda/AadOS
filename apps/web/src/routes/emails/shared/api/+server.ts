@@ -63,7 +63,8 @@ export const POST = async ({ request, locals }) => {
         const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
         // Shop: UNVERIFIED is not a tag but every email with neither VERIFIED nor JUNK.
         const shopBox = boxes.length === 1 && isShopBox(boxes[0].name), shopIds = shopBox ? boxes[0].tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id) : [];
-        const unverified = shopBox && tagKey(tag) === SHOP_DEFAULT;
+        // Older clients send only the status name. Explicit tag filters always use Zoho IDs.
+        const unverified = shopBox && b.tagOnly !== true && tagKey(tag) === SHOP_DEFAULT;
         if (counts && shopBox) counts.unset = await store.countWithout(db, boxes, shopIds);
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {

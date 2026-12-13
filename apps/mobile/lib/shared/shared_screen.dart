@@ -53,6 +53,8 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
 /// Shop: VERIFIED and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
 bool _isShop(String boxName) => _norm(boxName) == 'shop';
 const _shopDefault = 'unverified';
+const _unsetKey = '\u0000shop-default';
+String _tileKey(String key) => key == _shopDefault ? _unsetKey : key;
 const _shopStatuses = <String, ({String label, String hex})>{
   'verified': (label: 'VERIFIED', hex: '#2a9d5c'),
   _shopDefault: (label: 'UNVERIFIED', hex: '#e8862a'),
@@ -361,7 +363,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   bool get _filtered => _fTag.isNotEmpty || _fWho.isNotEmpty;
   Set<String> get _memberIds => {for (final x in _members) x.id};
   bool _match(SharedMsg m) {
-    if (_fTag.isNotEmpty && !hasStatus(m, _fTag)) return false;
+    if (_fTag.isNotEmpty && !(_fTag == _unsetKey ? hasStatus(m, _shopDefault) : _hasTag(m, _fTag))) return false;
     if (_fWho.isEmpty) return true;
     if (_fWho == 'none') return m.assignees.isEmpty;
     if (_fWho == '?') return m.assignees.isNotEmpty && !m.assignees.any(_memberIds.contains);
@@ -451,7 +453,8 @@ class SharedListScreenState extends State<SharedListScreen> {
         if (_tab == 'nolabel') 'unlabeled': true,
         if (_q.length > 1) 'q': _q,
         if (_view.isNotEmpty) 'filter': _view == 'junk' ? {'junk': true} : {'sender': _view},
-        if (all && _fTag.isNotEmpty) 'tag': _fTag,
+        if (all && _fTag.isNotEmpty) 'tag': _fTag == _unsetKey ? _shopDefault : _fTag,
+        if (_fTag != _unsetKey) 'tagOnly': true,
         if (all && _fWho.isNotEmpty) 'who': _fWho,
         if (more) 'cursor': _next,
       }, timeout: const Duration(seconds: 60));
@@ -668,7 +671,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       builder: (c) => StatefulBuilder(builder: (c, set) {
         final made = _tagsFor({for (final m in list) m.boxKey});
         final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))]
-            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [..._allStatuses(made, _shopStatuses), ...made].where((t) => t.key != _shopDefault).fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
+            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [..._allStatuses(made, _shopStatuses).where((t) => t.key != _shopDefault), ...made].fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
         final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
@@ -1044,7 +1047,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   Widget _tiles(ColorScheme cs) {
     final tags = _tagsFor(_meta.keys);
     final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags) : tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
-    final secondary = tags.where((t) => _shopBox ? !_shopStatuses.containsKey(t.key) : !_invoiceStatuses.containsKey(t.key)).toList();
+    final secondary = tags.where((t) => _shopBox ? !_shopTags.contains(t.key) : !_invoiceStatuses.containsKey(t.key)).toList();
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;
     final ids = _memberIds;
@@ -1055,7 +1058,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       mapOf(tally['who']).forEach((id, n) => whoN[id] = numOf(n).toInt());
       none = numOf(tally['none']).toInt();
       rest = numOf(tally['rest']).toInt();
-      if (_shopBox) tagN[_shopDefault] = numOf(tally['unset']).toInt();
+      if (_shopBox) tagN[_unsetKey] = numOf(tally['unset']).toInt();
     } else {
       for (final m in _unread) {
         if (!m.unread || !_inAge(m, _tab)) continue;
@@ -1065,9 +1068,9 @@ class SharedListScreenState extends State<SharedListScreen> {
           whoN[a] = (whoN[a] ?? 0) + 1;
         }
         for (final k in {for (final id in m.tags) metaOf(m).tag(id)?.key}.whereType<String>()) {
-          if (!_shopBox || k != _shopDefault) tagN[k] = (tagN[k] ?? 0) + 1;
+          tagN[k] = (tagN[k] ?? 0) + 1;
         }
-        if (_shopBox && hasStatus(m, _shopDefault)) tagN[_shopDefault] = (tagN[_shopDefault] ?? 0) + 1;
+        if (_shopBox && hasStatus(m, _shopDefault)) tagN[_unsetKey] = (tagN[_unsetKey] ?? 0) + 1;
       }
     }
     final ready = !_all || _tally != null;
@@ -1075,7 +1078,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     Widget heading(String text) => Padding(padding: const EdgeInsets.fromLTRB(12, 1, 12, 4), child: Text(text, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.blueGrey)));
     final secondaryLabel = _box == null ? 'Tags' : _norm(_box!.name) == 'z-invoice' ? 'Communities' : _norm(_box!.name) == 'invoice' ? 'Properties' : 'Tags';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (statuses.isNotEmpty) ...[heading(_shopBox ? 'STATUS' : 'INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
+      if (statuses.isNotEmpty) ...[heading(_shopBox ? 'STATUS' : 'INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[_tileKey(t.key)] ?? 0}' : '…', color: t.color, on: _fTag == _tileKey(t.key), onTap: () => _pickTile(tag: _tileKey(t.key)))])],
       if (secondary.isNotEmpty) ...[heading(secondaryLabel.toUpperCase()), row([for (final t in secondary) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
       if (ready)
         row([

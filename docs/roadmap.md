@@ -19,6 +19,7 @@
 2. [x] Show why a check was skipped; steps without a timer show their trigger.
 3. [x] Left-side checkboxes and Run selected, run one at a time in table order.
 4. [ ] Confirm timeline, selection and queue in the browser.
+5. [x] Move attachments above the message body in regular and shared web readers. Browser verification pending.
 
 ## Background Jobs and Shop filters
 1. [x] Add dashboard tiles that filter jobs.
@@ -44,7 +45,7 @@ Browser verification pending.
 2. [x] Save Zoho status tags and counts. Auto-tag JUNK only; UNVERIFIED is the default (no tag).
 3. [ ] Verify status changes and automatic tagging in the browser and Zoho.
 4. [x] Shop on web and iOS: Unread, All mail, Lowe's, HD, F&D, Junk; statuses VERIFIED, UNVERIFIED, JUNK.
-5. [ ] Deploy, then delete the old UNVERIFIED tag in Zoho (Sandip).
+5. [x] Keep existing Zoho tags visible. Shop status is UNVERIFIED only when neither VERIFIED nor JUNK is present.
 
 ## M0 — Initial GitHub bootstrap (v0.1.0)
 - [x] Separate AadOS monorepo, API, and web app skeleton
