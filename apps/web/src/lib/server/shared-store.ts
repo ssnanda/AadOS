@@ -160,11 +160,19 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   return { rows, more: r.rows.length > q.limit };
 }
 
+/** Same stored scope as Shop's UNVERIFIED tile, independent of previous parse attempts. */
+export async function unverifiedReceipts(db: Db, accountId: string, address: string, statusIds: string[]) {
+  const result = await db.query<{ message_id: string }>(`SELECT message_id FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT (tags && $3::text[])
+    ORDER BY received_at DESC, message_id DESC`, [accountId, address, statusIds]);
+  return result.rows.map(row => row.message_id);
+}
+
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
 export async function purchaseCandidates(db: Db, accountId: string, address: string, limit = 12): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
-      AND (purchase_parsed_at = 0 OR (subject ~* 'purchase is pending' AND coalesce(purchase_details->>'propertyAddress', '') = ''))
+      AND (purchase_parsed_at = 0 OR (purchase_details->>'outcome' IS DISTINCT FROM 'skipped' AND subject ~* 'purchase is pending' AND coalesce(purchase_details->>'propertyAddress', '') = ''))
       AND (lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')
     ORDER BY received_at DESC LIMIT $3::int`, [accountId, address, limit]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));

@@ -8,7 +8,7 @@ import { busyReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-groups';
-import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES } from './shared-purchase-parser';
+import { mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
 const EVERY = 300_000, MIN_GAP = 45_000, LABELS_EVERY = 1_800_000, WALK_EVERY = 86_400_000, WALK_BUDGET = 240_000, TAG_BATCH = 100, TAG_BUDGET = 3_600_000;
@@ -129,32 +129,91 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
   const db = await sharedDb(), candidates = await store.purchaseCandidates(db, account.id, address);
   status('purchases').total += candidates.length;
   for (const message of candidates) {
-    const vendor = purchaseVendor(message.from, message.subject);
-    if (!vendor) continue;
     try {
-      const body = await sharedBody(state, account, address, message.id);
-      const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor)];
-      if (vendor !== 'lowes' && message.attachments) {
-        const { attachments } = await sharedAttachments(state, account, address, message.id);
-        for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
-          if (!attachment.id || attachment.size > 15 * 1024 * 1024) continue;
-          const bytes = await sharedAttachmentBytes(state, account, address, message.id, attachment.id);
-          const extracted = await extractText(bytes, 'application/pdf');
-          if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
-        }
-      }
-      await store.savePurchase(db, account.id, address, message.id, mergePurchase(...parts));
-      status('purchases').done++;
-    } catch (e) {
-      failed('purchases', e);
-      // Record the attempt so one malformed vendor email cannot block every later invoice forever.
-      await store.savePurchase(db, account.id, address, message.id, { vendor: VENDOR_NAMES[vendor], total: '', po: '', propertyAddress: '' });
-      console.warn('[aados] shared purchase parse failed:', address, message.id, text(e));
-    }
+      const result = await parseSharedReceipt(state, account, address, message.id);
+      if (result.outcome === 'failed') failed('purchases', new Error('Receipt extraction failed'));
+      else if (result.outcome !== 'skipped') status('purchases').done++;
+    } catch (e) { failed('purchases', e); }
   }
 }
 
+/** Explicit requests bypass the backlog and retry even previously processed messages. */
+export async function parseSharedReceipt(state: AadOSState, account: MailAccount, address: string, id: string, exclude?: string[]): Promise<PurchaseDetails> {
+  const db = await sharedDb();
+  const message = await store.message(db, account.id, address, id);
+  if (exclude && (!message || message.tags.some(t => exclude.includes(t)))) {
+    return { vendor: '', total: '', po: '', propertyAddress: '', outcome: 'skipped' };
+  }
+  if (!message) throw new Error('Message no longer available.');
+  const vendor = purchaseVendor(message.from, message.subject);
+  const previous = message.purchase;
+  let result: PurchaseDetails = { vendor: vendor ? VENDOR_NAMES[vendor] : '', total: '', po: '', propertyAddress: '', ...previous, outcome: 'skipped' };
+  if (vendor) {
+    try {
+      const body = await sharedBody(state, account, address, id, message);
+      const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor)];
+      let incomplete = Boolean(body.note || (!body.html && !body.text));
+      if (vendor !== 'lowes' && message.attachments) {
+        const { attachments, note } = await sharedAttachments(state, account, address, id);
+        incomplete ||= Boolean(note);
+        for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
+          if (!attachment.id || attachment.size > 15 * 1024 * 1024) { incomplete = true; continue; }
+          const bytes = await sharedAttachmentBytes(state, account, address, id, attachment.id);
+          const extracted = await extractText(bytes, 'application/pdf');
+          if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
+          else incomplete = true;
+        }
+      }
+      const fresh = mergePurchase(...parts);
+      const found = fresh.total || fresh.po || fresh.propertyAddress;
+      result = { ...(previous ? mergePurchase(fresh, previous) : fresh), outcome: found ? 'parsed' : incomplete ? 'failed' : 'missing' };
+    } catch (e) {
+      result.outcome = 'failed';
+      console.warn('[aados] shared purchase parse failed:', address, id, text(e));
+    }
+  }
+  await store.savePurchase(db, account.id, address, id, result);
+  return result;
+}
+
 const isShop = (name: string) => name.trim().toLowerCase() === 'shop';
+
+export async function parseUnverifiedShop() {
+  const key = 'unverifiedReceipts';
+  await track(key, async job => {
+    const db = await sharedDb();
+    const counts = { parsed: 0, missing: 0, failed: 0, skipped: 0 };
+    await withAccounts(async (state, accounts) => {
+      const batches = [];
+      for (const account of accounts) {
+        for (const box of await store.boxes(db, [account.id])) {
+          if (!isShop(box.name)) continue;
+          if (!box.tagsAt) throw new Error('Sync Shop tags before parsing unverified mail.');
+          const exclude = box.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
+          const ids = await store.unverifiedReceipts(db, account.id, box.address, exclude);
+          batches.push({ account, address: box.address, ids, exclude });
+          job.total += ids.length;
+        }
+      }
+      if (!job.total) job.detail = 'No unverified Shop emails';
+      for (const { account, address, ids, exclude } of batches) {
+        for (const id of ids) {
+          try {
+            const result = await parseSharedReceipt(state, account, address, id, exclude);
+            counts[result.outcome ?? 'missing']++;
+          } catch (e) {
+            counts.failed++;
+            recordJob(key, text(e));
+          }
+          job.done++;
+          job.detail = `${counts.parsed} parsed · ${counts.missing} missing details · ${counts.skipped} skipped · ${counts.failed} failed · ${job.total - job.done} remaining`;
+          if (job.done % 25 === 0) recordJob(key, job.detail);
+        }
+      }
+      if (counts.failed) failed(key, new Error(`${counts.failed} extractions failed`));
+    });
+  });
+}
 /**
  * Tag Shop marketing JUNK in Zoho. VERIFIED and OLD are manual. UNVERIFIED is computed.
  * Runs beside the mail sync, not inside it. TAG_BATCH emails after each sync; `all` = the whole backlog

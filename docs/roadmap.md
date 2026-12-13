@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Receipt extraction
+1. [x] Reuse receipt extraction and store outcomes in AadOS.
+2. [x] Show hover indicators and Parse for selected Shop and invoice emails.
+3. [x] Add an on-demand job for all UNVERIFIED Shop messages with progress and estimated time left.
+4. [ ] Verify selection, retries, job counts and unchanged Zoho tags in the browser.
+
 ## Web email page sizes
 1. [x] Regular mail supports 50, 100, 200, 500 and All across searches and pages.
 2. [x] SM NAC and SM Wozig support the same sizes and automatic loading for All.

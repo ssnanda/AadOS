@@ -4,7 +4,8 @@ import { scopeState } from '$lib/server/scope';
 import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
 import { sendZoho } from '$lib/server/zoho';
 import { rangeUtc, todayIn } from '$lib/calendar/view';
-import { noteShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
+import { purchaseVendor } from '$lib/server/shared-purchase-parser';
+import { noteShared, parseSharedReceipt, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
 import { groupIn, isPaymentBox, isShopBox, layoutOf, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_TAGS, tagKey } from '$lib/shared-groups';
@@ -73,7 +74,7 @@ export const POST = async ({ request, locals }) => {
         });
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
         return json({
-          messages: rows.map((m) => ({ ...m, box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
+          messages: rows.map((m) => ({ ...m, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
           waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
           dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)
@@ -81,6 +82,12 @@ export const POST = async ({ request, locals }) => {
       }
       case 'list': return json(await withAccount(accountId, (st, a) => sharedMessages(st, a, address, b.unreadOnly === true, Number(b.start) || 0, Math.min(200, Math.max(1, Number(b.limit) || 50)))));
       case 'search': { const q = s(b.q, 200).trim(); if (q.length < 2) throw new Error('Type at least 2 characters.'); return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, q, b.unreadOnly === true))); }
+      case 'parseReceipt': {
+        if (!visible.some(a => a.id === accountId)) throw new Error('Account not found.');
+        const box = (await store.boxes(await sharedDb(), [accountId])).find(x => x.address === address);
+        if (!box || !(isShopBox(box.name) || isPaymentBox(box.name))) throw new Error('Select a Shop or invoice message.');
+        return json({ purchase: await withAccount(accountId, (st, a) => parseSharedReceipt(st, a, address, id)) });
+      }
       case 'body': {
         const stored = hasDatabase() ? await sharedDb().then((db) => store.message(db, accountId, address, id)).catch(() => null) : null;
         return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id, stored)));

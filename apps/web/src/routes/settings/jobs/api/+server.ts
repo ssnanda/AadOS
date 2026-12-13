@@ -3,7 +3,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { status, failed, since, recordJob, jobLog, skip } from '$lib/server/job-monitor';
 import { hasDatabase, hasAccount, readState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass, calendarTimer } from '$lib/server/pipeline-scheduler';
-import { runHistory, runShop, sharedTimer, syncShared } from '$lib/server/shared-sync';
+import { parseUnverifiedShop, runHistory, runShop, sharedTimer, syncShared } from '$lib/server/shared-sync';
 import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { runRules } from '$lib/server/mail-rules';
@@ -21,10 +21,10 @@ const triggers: Record<string,string> = {
   shop: 'Mail 4 · After sync', history: 'Mail 5 · After sync, if due',
   finance: 'Cycle 2 · After calendar, if due', asana: 'Cycle 3 · After price check',
   digest: 'Cycle 4 · After Asana, if due', live: 'Folder opens or refreshes',
-  full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
+  unverifiedReceipts: 'On demand', full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
   contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
 };
-const order = ['shared','labels','purchases','shop','history','calendar','finance','asana','digest','docs','triage','live','rules','full','upload','contacts','mirror'];
+const order = ['shared','labels','purchases','unverifiedReceipts','shop','history','calendar','finance','asana','digest','docs','triage','live','rules','full','upload','contacts','mirror'];
 function jobs() {
   const calendar = calendarTimer(), shared = sharedTimer();
   const timer = (minutes: number) => ({ from: status(minutes === 3 ? 'triage' : 'docs').timer || since, every: minutes * 60000 });
@@ -41,6 +41,7 @@ function jobs() {
   add('shared','Sync Zoho shared mailboxes','Every 5 min','mailboxes', () => syncShared(true), shared,'shared');
   add('labels','Sync Zoho tags and assignees','New mail or 30 min · runs shared sync','labeled', () => syncShared(true), shared,'shared');
   add('purchases','Extract receipt and invoice details','Shop & invoice sync · batch of 12','parsed', () => syncShared('purchases'), shared,'shared');
+  add('unverifiedReceipts','Parse all UNVERIFIED Shop emails','All years · includes previously parsed mail','processed', parseUnverifiedShop, undefined, 'shared');
   add('history','Reconcile shared mailbox history','Daily · resumes on sync','rows', () => runHistory(true), shared,'shared');
   add('live','Check inboxes for new mail','Open folder · Run now checks inboxes','', async () => {
     let added = 0;
@@ -115,7 +116,7 @@ export const POST: RequestHandler = async ({locals, request, url}) => {
     const next = rows.filter(j => j.next && j.manual).sort((a,b) => a.next - b.next)[0];
     const first = Math.max(0, list.findIndex(j => j.id === next?.id));
     list = [...list.slice(first), ...list.slice(0, first)];
-    ids = new Set(rows.filter(j => j.manual && !j.off && !j.position).map(j => j.id));
+    ids = new Set(rows.filter(j => j.id !== "unverifiedReceipts" && j.manual && !j.off && !j.position).map(j => j.id));
     if (!ids.size) error(409, 'All jobs are already queued');
   } else {
     ids = new Set<string>(Array.isArray(body?.ids) ? body.ids : [body?.id]);

@@ -15,12 +15,12 @@
   const logText = $derived(selected?.log?.length ? [selected.name, ...selected.log.slice().reverse()].join('\n') : '');
   let checked = $state<string[]>([]);
   const chosen = $derived(rows.filter(j => checked.includes(j.id)));
-  const selectable = $derived(visible.filter(j => j.manual && !j.blocked));
+  const selectable = $derived(visible.filter(j => j.id !== "unverifiedReceipts" && j.manual && !j.blocked));
   const allChecked = $derived(selectable.length > 0 && selectable.every(j => checked.includes(j.id)));
   const upcoming = $derived(rows.filter(j => j.next).sort((a,b) => a.next - b.next));
   const queue = $derived(rows.filter(j => j.position).sort((a,b) => a.position - b.position));
   const first = $derived(upcoming.find(j => j.manual));
-  const runnable = $derived(rows.filter(j => j.manual && !j.off && !j.position));
+  const runnable = $derived(rows.filter(j => j.id !== "unverifiedReceipts" && j.manual && !j.off && !j.position));
   function toggleAll() {
     const ids = selectable.map(j => j.id);
     checked = allChecked ? checked.filter(id => !ids.includes(id)) : [...new Set([...checked, ...ids])];
@@ -64,8 +64,9 @@
   async function start(batch: Job[]) {
     if (!batch.length || pending || batch.some(j => j.blocked)) return;
     const names = batch.map(j => j.name + ' · ' + j.cadence).join('\n');
-    const shared = batch.some(j => j.group === 'shared');
+    const shared = batch.some(j => j.group === 'shared' && j.id !== 'unverifiedReceipts');
     const warnings = [
+      batch.some(j => j.id === 'unverifiedReceipts') ? 'Recheck every UNVERIFIED Shop email across all years? Only AadOS receipt details will be updated.' : '',
       shared ? 'Shared sync may write Zoho tags. Overlapping steps run together.' : '',
       batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
@@ -148,6 +149,10 @@
               {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}
               {#if j.total && j.state==='Running'}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
               <small>{j.skip || j.detail}</small>
+              {#if j.id === 'unverifiedReceipts' && j.state === 'Running' && j.started && !j.ended && j.done >= 5 && j.total > j.done}
+                {@const minutes = Math.ceil((now - j.started) * (j.total - j.done) / j.done / 60000)}
+                <small>About {Math.max(1, minutes)} min left</small>
+              {/if}
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
             <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All old mail</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
