@@ -1,9 +1,9 @@
 // In-process, like the workers. One record per job, even for parallel mailbox passes.
-type Run = { timer?: number; batch?: number; active: number; started: number; ended: number; detail: string; error: string; done: number; total: number; junk: number; skip: string };
+type Run = { paused?: boolean; timer?: number; batch?: number; active: number; started: number; ended: number; detail: string; error: string; done: number; total: number; junk: number; skip: string };
 declare global { var __aadosRuns: Map<string, Run> | undefined; }
 export const since = Date.now();
 const runs = globalThis.__aadosRuns ??= new Map<string, Run>();
-const empty = (): Run => ({ active: 0, started: 0, ended: 0, detail: '', error: '', done: 0, total: 0, junk: 0, skip: '' });
+const empty = (): Run => ({ paused: false, active: 0, started: 0, ended: 0, detail: '', error: '', done: 0, total: 0, junk: 0, skip: '' });
 export function status(id: string) {
   if (!runs.has(id)) runs.set(id, empty());
   return runs.get(id)!;
@@ -37,7 +37,7 @@ export async function track<T>(id: string, work: (run: Run) => Promise<T>): Prom
   finally {
     if (!--run.active) {
       run.ended = Date.now();
-      const result = run.error ? 'Failed · ' + run.error : run.skip ? 'Skipped · ' + run.skip : 'Finished';
+      const result = run.paused ? 'Paused' : run.error ? 'Failed · ' + run.error : run.skip ? 'Skipped · ' + run.skip : 'Finished';
       const counts = run.total || run.done || id === 'shop' ? ' · ' + run.done + (run.total ? '/' + run.total : '') + (id === 'shop' ? ' tagged · ' + run.junk + ' JUNK' : ' processed') : '';
       recordJob(id, result + counts + (run.detail ? ' · ' + run.detail : '') + ' · ' + (run.ended - run.started) + ' ms');
     }

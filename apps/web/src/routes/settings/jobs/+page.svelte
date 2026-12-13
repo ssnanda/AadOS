@@ -1,5 +1,86 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { PAYMENT_BOXES } from '$lib/shared-groups';
+
+  // Keep the scope visible even when the job's instructions are collapsed.
+  const guide: Record<string, { scope: string; steps: string[] }> = {
+    shared: { scope: 'All connected Zoho shared mailboxes', steps: [
+      'Download new messages and update read status.',
+      'Refresh tags and assignments when new mail arrives or a refresh is due.'
+    ] },
+    labels: { scope: 'All connected Zoho shared mailboxes', steps: [
+      'Copy Zoho tags and assignees into AadOS.',
+      'Run now starts a full shared mailbox sync.'
+    ] },
+    history: { scope: 'All connected Zoho shared mailboxes', steps: [
+      'Check older messages in batches and resume interrupted scans.',
+      'Remove stale local copies after a complete scan.'
+    ] },
+    live: { scope: 'Regular mail · Gmail, Outlook, Zoho', steps: [
+      'Check the open folder for new and removed messages.',
+      'Run now checks connected inboxes and can trigger automatic rules.'
+    ] },
+    full: { scope: 'All connected regular mail views', steps: [
+      'Refresh each view using its connected mail account.',
+      'Track scanned and added messages across views.'
+    ] },
+    purchases: { scope: ['Shop', ...PAYMENT_BOXES.map(name => name.replace(/(^|-)[a-z]/g, part => part.toUpperCase()))].join(' · '), steps: [
+      'Check unprocessed Lowe’s, Home Depot and Floor & Decor emails across all statuses.',
+      'Read email bodies, supported PDFs and Floor & Decor receipt images.',
+      'Save totals, POs and property addresses in AadOS. Zoho tags stay unchanged.',
+      'Retry failed and Retry missing each target only the selected outcome.'
+    ] },
+    shop: { scope: 'Shop only · marketing mail', steps: [
+      'Check promotional subjects and exclude likely receipts and orders.',
+      'Write JUNK to Zoho only when no Shop status is present or previously recorded.',
+      'All years also checks older messages.'
+    ] },
+    unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [
+      'Exclude messages tagged VERIFIED, JUNK or OLD.',
+      'Reprocess supported vendors across all years, including prior attempts.',
+      'Update local receipt details without changing Zoho tags.'
+    ] },
+    rules: { scope: 'Regular mail · enabled automatic rules', steps: [
+      'Check new mail against each rule’s account and conditions.',
+      'Apply the configured actions, which may move messages to Trash.'
+    ] },
+    triage: { scope: 'Regular mail · last 21 days', steps: [
+      'Classify up to eight new or changed emails per pass when background AI is enabled.',
+      'Retry eligible failures with increasing delays.'
+    ] },
+    digest: { scope: 'Enabled weekly review views', steps: [
+      'Use AI to review mail for each enabled view when email body access is allowed.',
+      'Run now checks every enabled review without waiting for its next scheduled review.'
+    ] },
+    calendar: { scope: 'Calendar-enabled accounts', steps: [
+      'Refresh calendar lists and events for enabled calendars.',
+      'Skip accounts with calendar sync turned off.'
+    ] },
+    contacts: { scope: 'Google accounts with Contacts enabled', steps: [
+      'Refresh the cached contact list from Google.',
+      'Run now bypasses the one-hour cache.'
+    ] },
+    asana: { scope: 'Asana · My Tasks', steps: [
+      'Find tasks in Incoming or Recently assigned, including recurring tasks.',
+      'Move them to To do when auto-acknowledge is enabled and the section exists.'
+    ] },
+    finance: { scope: 'Holdings, watchlist and benchmarks', steps: [
+      'Fetch updated quotes for tracked symbols, excluding cash holdings.',
+      'Check market alerts using refreshed prices.'
+    ] },
+    docs: { scope: 'Documents · pending extraction', steps: [
+      'Read stored files in small batches and save searchable text.',
+      'Retry failed selects only files with recorded extraction errors.'
+    ] },
+    upload: { scope: 'New uploads and saved attachments', steps: [
+      'Extract searchable text when a file is saved to Documents.',
+      'Retry individual files from Documents.'
+    ] },
+    mirror: { scope: 'AadOS search and dashboard data', steps: [
+      'Ask the internal API to refresh derived data from stored records.',
+      'Report the API response in the job log.'
+    ] }
+  };
   const blocks = [
     { title: 'Mail sync & history', ids: ['shared','labels','history','live','full'] },
     { title: 'Email enrichment · receipts & Shop tags', ids: ['purchases','shop','unverifiedReceipts'] },
@@ -18,7 +99,7 @@
   let rows = $state<Job[]>([]), notice = $state(''), problem = $state(''), pending = $state(''), now = $state(Date.now());
   let sequence = 0;
   let filter = $state('All jobs'), opened = $state(''), copyNote = $state('');
-  const tiles = ['All jobs','Running','Errors','Finished','Scheduled','Idle','Queued','Skipped','Off'];
+  const tiles = ['All jobs','Running','Errors','Finished','Scheduled','Idle','Queued','Skipped','Off','Paused'];
   const matches = (j: Job, key: string) => key === 'All jobs' || (key === 'Errors' ? !!j.error : j.state === key);
   const visible = $derived(rows.filter(j => matches(j, filter)));
   const selected = $derived(rows.find(j => j.id === opened));
@@ -128,7 +209,7 @@
   <header><h1>Background Jobs</h1><button onclick={refresh}>Refresh</button></header>
   <nav aria-label="Filter jobs">
     {#each tiles as key, i}
-      <button class="tile" style:--accent={['#3854bc','#1263be','#b12432','#147448','#6550ab','#945200','#54627a','#17608b','#54627a'][i]}
+      <button class="tile" style:--accent={['#3854bc','#1263be','#b12432','#147448','#6550ab','#945200','#54627a','#17608b','#54627a','#945200'][i]}
         aria-pressed={filter === key} onclick={() => filter = filter === key ? 'All jobs' : key}>
         <b>{rows.filter(j => matches(j,key)).length}</b>{key}
       </button>
@@ -167,16 +248,24 @@
   <div role="status" class:bad={!!problem}>{problem || notice}</div>
   <div class="scroll">
     <table>
-      <thead><tr><th><input type="checkbox" aria-label="Select all available jobs shown" checked={allChecked} disabled={!selectable.length} onchange={toggleAll}/></th><th>Job</th><th>Status</th><th>Last start / duration</th><th>Next check / trigger</th><th>Progress / error</th><th>Action</th></tr></thead>
+      <thead><tr><th><input type="checkbox" aria-label="Select all available jobs shown" checked={allChecked} disabled={!selectable.length} onchange={toggleAll}/></th><th>Job</th><th>Scope</th><th>Status</th><th>Last start / duration</th><th>Next check / trigger</th><th>Progress / error</th><th>Action</th></tr></thead>
       <tbody>
         {#each blocks as block (block.title)}
           {@const jobs = visible.filter(j => block.ids.includes(j.id))}
-          {#if jobs.length}<tr class="group"><th colspan="7" scope="colgroup">{block.title} · {jobs.length}</th></tr>{/if}
+          {#if jobs.length}<tr class="group"><th colspan="8" scope="colgroup">{block.title} · {jobs.length}</th></tr>{/if}
           {#each jobs as j (j.id)}
           <tr>
             <td><input type="checkbox" aria-label={'Select ' + j.name} disabled={!j.manual || j.blocked} checked={checked.includes(j.id)} onchange={() => toggle(j.id)}/></td>
-            <td><strong>{j.name}</strong><small>{j.cadence}</small></td>
-            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:ok={j.state==='Finished'}>{j.state}{j.position ? " #" + j.position : ""}</span></td>
+            <td><strong>{j.name}</strong><small>{j.cadence}</small>
+              {#if guide[j.id]}
+                <details>
+                  <summary aria-label={'What ' + j.name + ' does'}>What it does</summary>
+                  <ul>{#each guide[j.id].steps as step}<li>{step}</li>{/each}</ul>
+                </details>
+              {/if}
+            </td>
+            <td class="scope">{guide[j.id]?.scope ?? '—'}</td>
+            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:paused={j.state==='Paused'} class:ok={j.state==='Finished'}>{j.state}{j.position ? " #" + j.position : ""}</span></td>
             <td>{when(j.started)}{#if j.started}<small>{Math.max(0,((j.ended || now)-j.started)/1000).toFixed(1)}s</small>{/if}</td>
             <td>{#if j.next}{when(j.next)}{/if}<small>{j.trigger}</small></td>
             <td>
@@ -193,7 +282,7 @@
                 {/if}
               {/if}
               {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}
-              {#if j.total && j.state==='Running'}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
+              {#if j.total && (j.state==='Running' || j.state==='Paused')}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
               <small>{j.skip || j.detail}</small>
               {#if j.id === 'unverifiedReceipts' && j.state === 'Running' && j.started && !j.ended && j.done >= 5 && j.total > j.done}
                 {@const minutes = Math.ceil((now - j.started) * (j.total - j.done) / j.done / 60000)}
@@ -201,16 +290,21 @@
               {/if}
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
-            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>Run now</button>{#if j.backlog?.failures}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j)}>Retry failed ({j.backlog.failures})</button>{/if}{#if j.backlog?.missing}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j, true)}>Retry missing ({j.backlog.missing})</button>{/if}{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All years</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
+            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>{j.state === 'Paused' ? (j.ended ? 'Resume' : 'Waiting') : 'Run now'}</button>{#if j.backlog?.failures}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j)}>Retry failed ({j.backlog.failures})</button>{/if}{#if j.backlog?.missing}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j, true)}>Retry missing ({j.backlog.missing})</button>{/if}{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All years</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
           </tr>
           {/each}
         {/each}
-        {#if !visible.length}<tr><td colspan="7">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/if}
+        {#if !visible.length}<tr><td colspan="8">{problem || (rows.length ? 'No matching jobs.' : 'Loading…')}</td></tr>{/if}
       </tbody>
     </table>
   </div>
 </main>
 <style>
+  .scope{min-width:125px;max-width:190px;color:#374867;font-weight:600;line-height:1.4}
+  details{margin-top:5px;color:#405174;font-size:12px;line-height:1.45}
+  summary{cursor:pointer;color:#254cb7;font-weight:600}
+  details ul{padding-left:16px;margin:5px 0 0;min-width:200px;max-width:320px}
+  details li+li{margin-top:4px}
   .schedule{margin:10px 0;font-size:13px;line-height:1.7}
   .clocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:8px;margin-top:6px}
   .clocks form{padding:8px 10px;background:#f6f8fd;border:1px solid #dfe6f3;border-radius:8px}
@@ -232,8 +326,9 @@
   small{color:#617089;font-size:12px}small,progress{display:block;margin-top:3px;overflow-wrap:anywhere}progress{width:100%}
   .scroll{overflow:auto;margin-top:10px;border:1px solid #dce2ed;border-radius:9px}
   table{width:100%;border-collapse:collapse;background:white;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e7ebf2}
-  th{background:#f4f6fa;white-space:nowrap}td:nth-child(2){min-width:155px}td:nth-child(6){min-width:135px;max-width:245px}
+  th{background:#f4f6fa;white-space:nowrap}td:nth-child(2){min-width:155px}td:nth-child(7){min-width:135px;max-width:245px}
   span{display:inline-block;border-radius:5px;padding:4px 7px;background:#eef1f5;font-weight:600;font-size:12px}
+  .paused{color:#854700;background:#fff1ce}
   .busy{color:#214bbe;background:#e5edff}.ok{color:#136440;background:#def6e9}.bad{color:#a12828;background:#fff1f0}
   button{background:white;border:1px solid #ccd6ea;color:#254cb7;padding:7px 10px;border-radius:6px;white-space:nowrap;cursor:pointer}
   button:disabled{opacity:.48;cursor:default}button:hover:enabled{background:#edf3ff}

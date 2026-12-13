@@ -1,6 +1,11 @@
 # AadOS — email-first delivery roadmap
 
 ## Background jobs and receipt processing
+1. [x] Identify why incomplete Shop receipt rechecks were shown as finished.
+2. [x] Pause under load and resume remaining messages within the same worker.
+3. [ ] Verify job scopes, pause reasons and resume behavior in the browser.
+
+### Job scheduling and parsers
 1. [x] Identify scheduled, manual and event-driven jobs.
 2. [x] Group jobs by purpose and show 2026 backlog coverage.
 3. [x] Save editable intervals for independent timers and show the next check.

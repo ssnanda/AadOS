@@ -88,7 +88,7 @@ function snapshot(logId = "") {
     // Steps inside a parent pass have no clock of their own; only the timer that starts them shows a time.
     const clock = clockFor(job.id);
     const next = off ? 0 : job.next;
-    const state = r.active || (current === job.id && !waiting) ? 'Running' : position ? 'Queued' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : next ? 'Scheduled' : 'Idle';
+    const state = r.paused && (!position || r.active) ? 'Paused' : r.active || (current === job.id && !waiting) ? 'Running' : position ? 'Queued' : off ? 'Off' : r.error ? 'Error' : r.skip ? 'Skipped' : r.ended ? 'Finished' : next ? 'Scheduled' : 'Idle';
     const trigger = triggers[job.id] || (clock ? 'Scheduled' : '');
     return { ...job, ...r, minutes: clock?.minutes, minimum: minimumMinutes(job.id), off, position, trigger, next, log: job.id === logId ? jobLog(job.id) : undefined, state, manual: Boolean(run), blocked: blocked || off,
       error: r.error.replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi,'[redacted]').slice(0,240) };

@@ -257,42 +257,81 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
 
 const isShop = (name: string) => name.trim().toLowerCase() === 'shop';
 
+// Retain only message references and counters between attempts on this worker.
+type ReceiptPass = {
+  messages: { accountId: string; address: string; id: string }[];
+  done: number;
+  counts: { parsed: number; missing: number; failed: number; skipped: number };
+};
+let receiptPass: ReceiptPass | undefined;
+
 export async function parseUnverifiedShop() {
   const key = 'unverifiedReceipts';
+  if (status(key).active) return;
   await track(key, async job => {
     const db = await sharedDb();
-    const counts = { parsed: 0, missing: 0, failed: 0, skipped: 0 };
-    await withAccounts(async (state, accounts) => {
-      const batches = [];
-      for (const account of accounts) {
-        for (const box of await store.boxes(db, [account.id])) {
-          if (!isShop(box.name)) continue;
+    try {
+      await withAccounts(async (state, accounts) => {
+        const boxes = (await store.boxes(db, accounts.map(a => a.id))).filter(b => isShop(b.name));
+        const scopes = new Map<string, { account: MailAccount; exclude: string[] }>();
+        const pass: ReceiptPass = receiptPass ?? {
+          messages: [], done: 0, counts: { parsed: 0, missing: 0, failed: 0, skipped: 0 }
+        };
+        job.done = pass.done;
+        job.total = pass.messages.length;
+        for (const box of boxes) {
           if (!box.tagsAt) throw new Error('Sync Shop tags before parsing unverified mail.');
+          const account = accounts.find(a => a.id === box.accountId)!;
           const exclude = box.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
-          const ids = await store.unverifiedReceipts(db, account.id, box.address, exclude);
-          batches.push({ account, address: box.address, ids, exclude });
-          job.total += ids.length;
+          scopes.set(account.id + '|' + box.address, { account, exclude });
+          if (!receiptPass) {
+            const ids = await store.unverifiedReceipts(db, account.id, box.address, exclude);
+            for (const id of ids) pass.messages.push({ accountId: account.id, address: box.address, id });
+          }
         }
-      }
-      if (!job.total) job.detail = 'No unverified Shop emails';
-      for (const { account, address, ids, exclude } of batches) {
-        for (const id of ids) {
-          if (busyReason()) { job.detail += ' · Stopped under load'; return; }
+        if (receiptPass) recordJob(key, 'Resuming at message ' + (pass.done + 1));
+        receiptPass = pass;
+        job.total = pass.messages.length;
+        const counts = pass.counts;
+        const summary = () => `${counts.parsed} parsed · ${counts.missing} missing details · ${counts.skipped} skipped · ${counts.failed} failed · ${job.total - job.done} remaining`;
+        job.detail = job.total ? summary() : 'No unverified Shop emails';
+        let waits = 0;
+        while (pass.done < job.total) {
+          const reason = busyReason();
+          if (reason) {
+            job.paused = true;
+            const delay = [15000, 30000, 60000, 120000][waits++];
+            job.detail = summary() + ' · ' + reason + (delay ? ' · Recheck in ' + delay / 1000 + 's' : ' · Resume when load drops');
+            recordJob(key, job.detail);
+            if (!delay) return;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            continue;
+          }
+          if (job.paused) recordJob(key, 'Load cleared · resuming');
+          job.paused = false;
+          const { accountId, address, id } = pass.messages[pass.done];
+          const scope = scopes.get(accountId + '|' + address);
           try {
-            const result = await parseSharedReceipt(state, account, address, id, exclude);
-            counts[result.outcome ?? 'missing']++;
+            if (!scope) counts.skipped++;
+            else {
+              const result = await parseSharedReceipt(state, scope.account, address, id, scope.exclude);
+              counts[result.outcome ?? 'missing']++;
+            }
           } catch (e) {
             counts.failed++;
             recordJob(key, text(e));
           }
-          job.done++;
-          job.detail = `${counts.parsed} parsed · ${counts.missing} missing details · ${counts.skipped} skipped · ${counts.failed} failed · ${job.total - job.done} remaining`;
+          job.done = ++pass.done;
+          job.detail = summary();
           if (job.done % 25 === 0) recordJob(key, job.detail);
         }
-      }
+        receiptPass = undefined;
+        if (counts.failed) failed(key, new Error(`${counts.failed} extractions failed`));
+      });
+    } finally {
       invalidateBacklogs();
-      if (counts.failed) failed(key, new Error(`${counts.failed} extractions failed`));
-    });
+      if (receiptPass) job.paused = true;
+    }
   });
 }
 // One enrichment pass per worker. Never catch up missed ticks or retry failed batches immediately.
