@@ -4,7 +4,7 @@ import { track, failed, status, skip, recordJob } from './job-monitor.ts';
 // mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
-import { busyReason } from './pipeline-scheduler';
+import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-groups';
@@ -165,7 +165,7 @@ async function readBacklogs() {
   return { purchases, shop, ...(docs ? { docs: docs.rows[0] } : {}) };
 }
 
-async function receiptBatch(retry?: 'failed' | 'missing') {
+async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing') {
   await track('purchases', async job => {
     const db = await sharedDb(), deadline = Date.now() + BUDGET;
     await withAccounts(async (state, accounts) => {
@@ -177,8 +177,12 @@ async function receiptBatch(retry?: 'failed' | 'missing') {
         const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, retry);
         job.total += candidates.length;
         for (const message of candidates) {
-          if (Date.now() >= deadline || busyReason()) { job.detail = 'Paused until next check'; return; }
-          const result = await checkReceipt('purchases', !job.error, state, account, b.address, message.id);
+          const reason = pressure();
+          if (Date.now() >= deadline || reason) {
+            job.detail = 'Batch stopped · ' + (reason || 'time limit reached');
+            return;
+          }
+          const result = await checkReceipt('purchases', !job.error, state, account, b.address, message.id, pressure);
           remaining--;
           job.done++;
           if (result.outcome === 'failed') {
@@ -193,11 +197,11 @@ async function receiptBatch(retry?: 'failed' | 'missing') {
 }
 
 // Retry once per message until the first persistent failure in this pass.
-async function checkReceipt(key: string, retry: boolean, state: AadOSState, account: MailAccount, address: string, id: string, exclude?: string[]) {
+async function checkReceipt(key: string, retry: boolean, state: AadOSState, account: MailAccount, address: string, id: string, pressure: () => string, exclude?: string[]) {
   const problems: string[] = [];
   const read = () => parseSharedReceipt(state, account, address, id, exclude, reason => problems.push(reason));
   let result = await read();
-  if (result.outcome === 'failed' && retry && !busyReason()) {
+  if (result.outcome === 'failed' && retry && !pressure()) {
     recordJob(key, `Retrying ${result.vendor} #${id} · ${problems.join(', ')}`);
     await new Promise(resolve => setTimeout(resolve, 1000));
     problems.length = 0;
@@ -332,7 +336,7 @@ export async function parseUnverifiedShop() {
           try {
             if (!scope) counts.skipped++;
             else {
-              const result = await checkReceipt(key, counts.failed === 0, state, scope.account, address, id, scope.exclude);
+              const result = await checkReceipt(key, counts.failed === 0, state, scope.account, address, id, busyReason, scope.exclude);
               counts[result.outcome ?? 'missing']++;
             }
           } catch (e) {
@@ -357,13 +361,16 @@ let enriching = false;
 const retryAfter = new Map<string, number>();
 export async function runEnrichment(id: 'shop' | 'purchases', manual = false, all = false, retry?: 'failed' | 'missing') {
   const r = run();
-  const reason = !hasDatabase() ? 'Database off' : busyReason() ||
+  // Manual receipt batches are bounded by 12 messages and the usual time budget.
+  // Use the same guard at admission, between messages and on a second attempt.
+  const pressure = manual && id === 'purchases' ? memoryPressureReason : busyReason;
+  const reason = !hasDatabase() ? 'Database off' : pressure() ||
     (enriching || status('unverifiedReceipts').active || r.current || r.walking || status('full').active ? 'Mail worker busy' : '') ||
     (!manual && Date.now() < (retryAfter.get(id) ?? 0) ? 'Cooling down after error' : '');
   if (reason) { skip(id, reason); return; }
   enriching = true;
   try {
-    if (id === 'purchases') await receiptBatch(retry);
+    if (id === 'purchases') await receiptBatch(pressure, retry);
     else await tagShop(all);
   } catch (e) {
     failed(id, e);
