@@ -6,6 +6,7 @@ import '../core/theme.dart';
 import '../more/web_section_screen.dart';
 import 'inbox_controller.dart';
 import 'models.dart';
+import 'mail_filters.dart';
 import 'reader_screen.dart';
 import 'rule_screen.dart';
 import 'widgets.dart';
@@ -286,7 +287,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// Shopping views are tiles only (saved Coupons, Gift Cards, then each parsed kind); a tile opens its emails.
   bool get _shop => c.query.pipeline.isNotEmpty && c.data?.views.where((v) => v.id == c.query.pipeline).firstOrNull?.parser == 'shop';
   List<ShopTile> get _tiles => c.data?.shopTiles ?? const [];
-  bool get _shopGrid => _shop && c.query.tileKey.isEmpty && c.query.q.isEmpty;
+  bool get _shopGrid => _shop && c.query.tileKey.isEmpty && c.query.q.isEmpty && c.query.filters.isEmpty && c.query.sender.isEmpty && c.query.category.isEmpty;
 
   void _openTile(String key) => _open(c.query.withTile(c.query.tileKey == key ? '' : key));
 
@@ -323,9 +324,31 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
       );
 
+  Future<void> _editFilters() async {
+    final q = c.query;
+    final result = await mailFilters(context, {
+      ...q.filters, 'sender': q.sender, 'category': q.category, 'pipeline': q.pipeline,
+    }, categories: c.data?.categories ?? const [], views: {
+      for (final v in c.data?.views ?? const <SavedView>[]) v.id: v.name,
+    });
+    if (!mounted || result == null) return;
+    final pipeline = result.remove('pipeline') ?? '';
+    final conflicting = result['read'] == 'read' && q.view.startsWith('unread') ||
+        result['read'] == 'unread' && q.view == 'read';
+    final next = q.copyWith(
+      view: conflicting || pipeline != q.pipeline ? 'all' : q.view,
+      sender: result.remove('sender') ?? '', category: result.remove('category') ?? '',
+      pipeline: pipeline, filters: result,
+    );
+    _open(pipeline == q.pipeline ? next : next.withTile(''));
+  }
+
   Widget _filters() {
     final q = c.query;
     final chips = <Widget>[
+      ActionChip(avatar: const Icon(Icons.tune, size: 16), label: const Text('Filters'), onPressed: _editFilters),
+      for (final f in q.filters.entries)
+        InputChip(label: Text('${f.key} · ${f.value}'), onDeleted: () => _open(q.copyWith(filters: {...q.filters}..remove(f.key)))),
       if (q.category.isNotEmpty)
         InputChip(
           label: Text(q.category),
@@ -343,10 +366,9 @@ class _InboxScreenState extends State<InboxScreen> {
           onDeleted: () => _open(q.copyWith(thread: '')),
         ),
     ];
-    if (chips.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-      child: Wrap(spacing: 6, children: chips),
+      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(spacing: 6, children: chips)),
     );
   }
 

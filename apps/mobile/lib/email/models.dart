@@ -149,13 +149,15 @@ class SavedView {
 
 /// What is on screen: the web's URL parameters for /emails.
 class InboxQuery {
-  const InboxQuery({this.view = 'unread', this.account = '', this.folder = '', this.q = '', this.category = '', this.sender = '', this.thread = '', this.pipeline = '', this.kind = '', this.saved = ''});
+  final Map<String, String> filters;
+  const InboxQuery({this.filters = const {}, this.view = 'unread', this.account = '', this.folder = '', this.q = '', this.category = '', this.sender = '', this.thread = '', this.pipeline = '', this.kind = '', this.saved = ''});
   final String view, account, folder, q, category, sender, thread, pipeline;
 
   /// Shopping tile picked: a parsed kind of the view's copy (order, shipping…) or a saved value (coupon, gift-card).
   final String kind, saved;
 
-  InboxQuery copyWith({String? view, String? account, String? folder, String? q, String? category, String? sender, String? thread, String? pipeline, String? kind, String? saved}) => InboxQuery(
+  InboxQuery copyWith({Map<String, String>? filters, String? view, String? account, String? folder, String? q, String? category, String? sender, String? thread, String? pipeline, String? kind, String? saved}) => InboxQuery(
+        filters: filters ?? this.filters,
         view: view ?? this.view,
         account: account ?? this.account,
         folder: folder ?? this.folder,
@@ -178,6 +180,7 @@ class InboxQuery {
       );
 
   Map<String, String> params(int page) => {
+        ...filters,
         'view': view,
         'account': account,
         'folder': folder,
@@ -191,7 +194,7 @@ class InboxQuery {
         if (page > 1) 'page': '$page',
       };
 
-  bool get narrowed => category.isNotEmpty || sender.isNotEmpty || thread.isNotEmpty || pipeline.isNotEmpty;
+  bool get narrowed => filters.isNotEmpty || category.isNotEmpty || sender.isNotEmpty || thread.isNotEmpty || pipeline.isNotEmpty;
   String get cacheKey => params(1).entries.map((e) => '${e.key}=${e.value}').join('&');
 }
 

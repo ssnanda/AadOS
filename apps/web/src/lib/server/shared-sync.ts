@@ -178,7 +178,7 @@ async function receiptBatch(retry?: 'failed' | 'missing') {
         job.total += candidates.length;
         for (const message of candidates) {
           if (Date.now() >= deadline || busyReason()) { job.detail = 'Paused until next check'; return; }
-          const result = await parseSharedReceipt(state, account, b.address, message.id);
+          const result = await checkReceipt('purchases', !job.error, state, account, b.address, message.id);
           remaining--;
           job.done++;
           if (result.outcome === 'failed') {
@@ -192,8 +192,23 @@ async function receiptBatch(retry?: 'failed' | 'missing') {
   });
 }
 
+// Retry once per message until the first persistent failure in this pass.
+async function checkReceipt(key: string, retry: boolean, state: AadOSState, account: MailAccount, address: string, id: string, exclude?: string[]) {
+  const problems: string[] = [];
+  const read = () => parseSharedReceipt(state, account, address, id, exclude, reason => problems.push(reason));
+  let result = await read();
+  if (result.outcome === 'failed' && retry && !busyReason()) {
+    recordJob(key, `Retrying ${result.vendor} #${id} · ${problems.join(', ')}`);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    problems.length = 0;
+    result = await read();
+  }
+  if (result.outcome === 'failed') recordJob(key, `${result.vendor} #${id} · ${problems.join(', ')}`);
+  return result;
+}
+
 /** Explicit requests bypass the backlog and retry even previously processed messages. */
-export async function parseSharedReceipt(state: AadOSState, account: MailAccount, address: string, id: string, exclude?: string[]): Promise<PurchaseDetails> {
+export async function parseSharedReceipt(state: AadOSState, account: MailAccount, address: string, id: string, exclude?: string[], report?: (reason: string) => void): Promise<PurchaseDetails> {
   const db = await sharedDb();
   const message = await store.message(db, account.id, address, id);
   if (exclude && (!message || message.tags.some(t => exclude.includes(t)))) {
@@ -210,20 +225,22 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       const depot = vendor === 'home-depot' && message.attachments;
       if (depot) { parts[0].po = ''; parts[0].propertyAddress = ''; }
       let incomplete = Boolean(body.note || (!body.html && !body.text));
+      if (incomplete) report?.('Body unavailable');
       if (vendor !== 'lowes' && message.attachments) {
         const { attachments, note } = await sharedAttachments(state, account, address, id);
+        if (note) report?.('Attachment list unavailable');
         incomplete ||= Boolean(note);
         for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
-          if (!attachment.id || attachment.size > 15 * 1024 * 1024) { incomplete = true; continue; }
+          if (!attachment.id || attachment.size > 15 * 1024 * 1024) { report?.('PDF missing ID or over 15 MB'); incomplete = true; continue; }
           const bytes = await sharedAttachmentBytes(state, account, address, id, attachment.id);
           if (depot) {
             try { parts.unshift(await depotPdf(bytes)); }
-            catch { incomplete = true; }
+            catch (e) { report?.('Home Depot PDF: ' + text(e)); incomplete = true; }
             continue;
           }
           const extracted = await extractText(bytes, 'application/pdf');
           if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
-          else incomplete = true;
+          else { report?.('PDF text unavailable'); incomplete = true; }
         }
       }
       const receipt = vendor === 'floor-decor' && /e-receipt is enclosed/i.test(message.subject);
@@ -236,7 +253,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
           if (image) return sharedAttachmentBytes(state, account, address, id, image.id);
         });
         if (text) parts.push(parsePurchase(text, vendor));
-        else incomplete = true;
+        else { report?.('Floor & Decor image unreadable'); incomplete = true; }
       }
       const fresh = mergePurchase(...parts);
       const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress;
@@ -247,6 +264,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
         result.propertyAddress = result.po;
       }
     } catch (e) {
+      report?.(text(e));
       result.outcome = 'failed';
       console.warn('[aados] shared purchase parse failed:', address, id, text(e));
     }
@@ -314,7 +332,7 @@ export async function parseUnverifiedShop() {
           try {
             if (!scope) counts.skipped++;
             else {
-              const result = await parseSharedReceipt(state, scope.account, address, id, scope.exclude);
+              const result = await checkReceipt(key, counts.failed === 0, state, scope.account, address, id, scope.exclude);
               counts[result.outcome ?? 'missing']++;
             }
           } catch (e) {
@@ -326,7 +344,7 @@ export async function parseUnverifiedShop() {
           if (job.done % 25 === 0) recordJob(key, job.detail);
         }
         receiptPass = undefined;
-        if (counts.failed) failed(key, new Error(`${counts.failed} extractions failed`));
+        if (counts.failed) failed(key, new Error(`${counts.failed} extraction${counts.failed === 1 ? '' : 's'} failed · see Log`));
       });
     } finally {
       invalidateBacklogs();

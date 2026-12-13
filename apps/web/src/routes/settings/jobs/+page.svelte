@@ -100,7 +100,7 @@
   let sequence = 0;
   let filter = $state('All jobs'), opened = $state(''), copyNote = $state('');
   const tiles = ['All jobs','Running','Errors','Finished','Scheduled','Idle','Queued','Skipped','Off','Paused'];
-  const matches = (j: Job, key: string) => key === 'All jobs' || (key === 'Errors' ? !!j.error : j.state === key);
+  const matches = (j: Job, key: string) => key === 'All jobs' || (key === 'Errors' ? !!j.error || !!j.backlog?.failures : j.state === key);
   const visible = $derived(rows.filter(j => matches(j, filter)));
   const selected = $derived(rows.find(j => j.id === opened));
   const logText = $derived(selected?.log?.length ? [selected.name, ...selected.log.slice().reverse()].join('\n') : '');
@@ -152,7 +152,7 @@
     document.addEventListener('visibilitychange', tick);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   });
-  async function start(batch: Job[]) {
+  async function start(batch: Job[], bulk = false) {
     if (!batch.length || pending || batch.some(j => j.blocked)) return;
     const names = batch.map(j => j.name + ' · ' + j.cadence).join('\n');
     const shared = batch.some(j => j.id === 'shop');
@@ -162,7 +162,7 @@
       batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
     ].filter(Boolean);
-    if (!confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
+    if (bulk && !confirm(['Run in table order?', names, ...warnings].join('\n\n'))) return;
     if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
   }
   async function retryFailed(j: Job, missing = false) {
@@ -233,7 +233,7 @@
     <div class="actions">
       {#if queue.length}<button disabled={!!pending} title="Clears the queue; the current job finishes" onclick={() => send({stop:true})}>Stop queue</button>{/if}
       {#if chosen.length}<button onclick={() => checked = []}>Clear</button>{/if}
-      <button title={chosen.some(j => j.blocked) ? 'A selected job is active or queued' : ''} disabled={!chosen.length || !!pending || !!problem || chosen.some(j => j.blocked)} onclick={() => start(chosen)}>Run selected ({chosen.length})</button>
+      <button title={chosen.some(j => j.blocked) ? 'A selected job is active or queued' : ''} disabled={!chosen.length || !!pending || !!problem || chosen.some(j => j.blocked)} onclick={() => start(chosen, true)}>Run selected ({chosen.length})</button>
       <button class="primary" title={first ? 'Starts with ' + first.name : ''} disabled={!!pending || !!problem || !runnable.length} onclick={runAll}>Run all</button>
     </div>
   </header>
@@ -265,20 +265,20 @@
               {/if}
             </td>
             <td class="scope">{guide[j.id]?.scope ?? '—'}</td>
-            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:paused={j.state==='Paused'} class:ok={j.state==='Finished'}>{j.state}{j.position ? " #" + j.position : ""}</span></td>
+            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:paused={j.state==='Paused'} class:ok={j.state==='Finished' && !j.backlog?.failures}>{j.state === 'Finished' && j.backlog?.failures ? 'Batch finished · errors remain' : j.state}{j.position ? " #" + j.position : ""}</span></td>
             <td>{when(j.started)}{#if j.started}<small>{Math.max(0,((j.ended || now)-j.started)/1000).toFixed(1)}s</small>{/if}</td>
             <td>{#if j.next}{when(j.next)}{/if}<small>{j.trigger}</small></td>
             <td>
               {#if j.backlog}
                 {@const left = j.backlog.total - j.backlog.done}
-                <strong class="coverage">{j.year} · {j.backlog.total ? Math.floor(100 * j.backlog.done / j.backlog.total) + '%' : 'No eligible mail'}</strong>
+                <strong class="coverage">{j.year} backlog · {j.backlog.total ? Math.floor(100 * j.backlog.done / j.backlog.total) + '%' : 'No eligible mail'}</strong>
                 {#if j.backlog.total}
                   <progress value={j.backlog.done} max={j.backlog.total} aria-label={j.name + ' backlog'}></progress>
                   <small>{j.backlog.done}/{j.backlog.total} {j.id === 'shop' ? 'handled' : 'attempted'} · {left} left</small>
                   {#if j.backlog.failures !== undefined && j.backlog.done}
                     <small class:bad={j.backlog.failures > 0}>{j.backlog.failures}/{j.backlog.done} failed ({(100 * j.backlog.failures / j.backlog.done).toFixed(1)}%)</small>
                   {/if}
-                  {#if j.backlog.missing}<small>{j.backlog.missing} missing details</small>{/if}
+                  {#if j.backlog.missing}<small>{j.backlog.missing} missing details · no matching fields or job PO</small>{/if}
                 {/if}
               {/if}
               {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}

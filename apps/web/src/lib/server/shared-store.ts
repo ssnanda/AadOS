@@ -132,7 +132,8 @@ const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|pur
 /** Shop marketing emails that never had a status tag, newest first. */
 export type Window = { from: number; to: number };
 const VENDOR = "(lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
-const MISSING = `(purchase_details->>'outcome' = 'missing' OR
+// Vendor mail includes promotions. Keep attachments and receipt-like subjects eligible.
+const missingDetails = (promo: number, receipt: number) => `(attachments OR subject !~* $${promo} OR subject ~* $${receipt}) AND (purchase_details->>'outcome' = 'missing' OR
   (attachments AND purchase_details->>'vendor' = 'Home Depot' AND
    coalesce(purchase_details->>'outcome','') NOT IN ('failed','skipped') AND
    (purchase_details->>'propertyAddress' ~* '\\mLocation\\M' OR
@@ -146,7 +147,7 @@ export async function backlog(db: Db, accountId: string, address: string, status
     count(*) FILTER (WHERE ${VENDOR})::int AS receipts,
     count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0)::int AS attempted,
     count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
-    count(*) FILTER (WHERE ${VENDOR} AND ${MISSING})::int AS missing,
+    count(*) FILTER (WHERE ${VENDOR} AND (${missingDetails(4, 5)}))::int AS missing,
     count(*) FILTER (WHERE ${MARKETING})::int AS promos,
     count(*) FILTER (WHERE ${MARKETING} AND (status_seen OR tags && $3::text[]))::int AS handled
     FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND received_at >= $6 AND received_at < $7`,
@@ -202,9 +203,9 @@ export type PurchaseCandidate = { id: string; subject: string; from: string; att
 export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing'): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
-      AND ${retry === 'missing' ? MISSING : retry ? "purchase_details->>'outcome' = 'failed'" : 'purchase_parsed_at = 0'} AND received_at >= $4 AND received_at < $5
+      AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : 'purchase_parsed_at = 0'} AND received_at >= $4 AND received_at < $5
       AND ${VENDOR}
-    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to]);
+    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : [])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }
 

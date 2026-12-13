@@ -12,6 +12,7 @@ import '../email/attachments.dart';
 import '../email/body_view.dart';
 import '../email/models.dart' show MessageBody;
 import '../core/theme.dart' show AppColors;
+import '../email/mail_filters.dart';
 import '../email/widgets.dart' show MailBarButton, SenderAvatar, Tag;
 import '../more/more_screen.dart' show MenuButton, MoreButton;
 
@@ -51,7 +52,7 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
 };
 
-/// Shop: VERIFIED and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
+/// Shop: VERIFIED, OLD and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
 bool _isShop(String boxName) => _norm(boxName) == 'shop';
 const _shopDefault = 'unverified';
 const _unsetKey = '\u0000shop-default';
@@ -59,6 +60,7 @@ String _tileKey(String key) => key == _shopDefault ? _unsetKey : key;
 const _shopStatuses = <String, ({String label, String hex})>{
   'verified': (label: 'VERIFIED', hex: '#2a9d5c'),
   _shopDefault: (label: 'UNVERIFIED', hex: '#e8862a'),
+  'old': (label: 'OLD', hex: '#6753b8'),
   'junk': (label: 'JUNK', hex: '#6b7280'),
 };
 final _shopTags = [for (final k in _shopStatuses.keys) if (k != _shopDefault) k];
@@ -326,6 +328,19 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Shop mailbox: Unread and All, then [_shopViews] (each a filter over All; '' = none).
   bool get _shopBox => _box != null && _isShop(_box!.name);
   String _view = '';
+  Map<String, String> _filters = {};
+
+  Future<void> _editFilters() async {
+    final result = await mailFilters(context, _filters, shared: true);
+    if (!mounted || result == null) return;
+    setState(() {
+      _filters = result;
+      if (result.containsKey('sender') && _view != 'junk') _view = '';
+      _picked.clear();
+      _next = null;
+    });
+    _load();
+  }
   /// All was opened because Unread was empty, not by a tap: the next mailbox starts on Unread again.
   bool _autoAll = false;
   /// The reader walks [_msgs], so the list must not switch under it.
@@ -471,7 +486,11 @@ class SharedListScreenState extends State<SharedListScreen> {
         'unreadOnly': !all,
         if (_tab == 'nolabel') 'unlabeled': true,
         if (_q.length > 1) 'q': _q,
-        if (_view.isNotEmpty) 'filter': _view == 'junk' ? {'junk': true} : {'sender': _view},
+        'filter': {
+          ..._filters,
+          'attachments': _filters['attachments'] == 'true',
+          if (_view == 'junk') 'junk': true else if (_view.isNotEmpty) 'sender': _view,
+        },
         if (all && _fTag.isNotEmpty) 'tag': _fTag == _unsetKey ? _shopDefault : _fTag,
         if (_fTag != _unsetKey) 'tagOnly': true,
         if (all && _fWho.isNotEmpty) 'who': _fWho,
@@ -521,6 +540,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       _autoAll = _shopBox && _boxRow?.unread == 0;
       if (_shopBox) _tab = _autoAll ? 'all' : 'unread';
       _view = '';
+      _filters = {};
       _unlabeled = null;
       _fTag = _shopBox ? _unsetKey : ''; // Shop opens on UNVERIFIED
       _fWho = '';
@@ -538,6 +558,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     if (t == _tab && _view.isEmpty) return;
     final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
+      if (_paymentBox && _invoiceStatuses.containsKey(_fTag)) _fTag = '';
       _tab = t;
       if (_view == 'junk') _fTag = _unsetKey;
       _autoAll = false;
@@ -554,6 +575,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       _autoAll = false;
       // A vendor keeps the status; Junk looks at every status.
       _fTag = v == 'junk' ? '' : _view == 'junk' ? _unsetKey : _fTag;
+      _filters.remove('sender');
       _view = v;
       _fWho = '';
       _allMsgs.clear();
@@ -565,6 +587,7 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   void _pickTile({String? tag, String? who}) {
     setState(() {
+      if (_tab == 'nolabel' && _invoiceStatuses.containsKey(tag)) _tab = 'all';
       if (tag != null) _fTag = _fTag == tag ? '' : tag;
       if (tag != null && _view == 'junk') _view = ''; // a status looks through all Shop mail
       if (who != null) _fWho = _fWho == who ? '' : who;
@@ -1025,12 +1048,23 @@ class SharedListScreenState extends State<SharedListScreen> {
         Text(assigneeOf(m), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
       ]);
 
+  List<Widget> details(SharedMsg m) {
+    final purchase = mapOf(m.j['purchase']);
+    return [
+      if (_isShop(m.box) && hasStatus(m, _shopDefault) && !_hasTag(m, _shopDefault))
+        const Tag('UNVERIFIED', color: Color(0xffe8862a)),
+      for (final field in const {'total': 'Total', 'po': 'PO', 'propertyAddress': 'Property'}.entries)
+        if (str(purchase[field.key]).isNotEmpty) Tag('${field.value} ${purchase[field.key]}'),
+    ];
+  }
+
   /// One email, laid out like Mail's EmailTile: unread dot, sender avatar, bold/blue time when unread, subject, muted
   /// preview, then mailbox (in a combined list) / tags / assignee / thread count underneath.
   Widget _row(SharedMsg m, int i, ColorScheme cs) {
     final t = Theme.of(context), muted = cs.onSurfaceVariant, picked = _picked.contains(m.key), selecting = _picked.isNotEmpty;
     final chips = <Widget>[
       if (_box == null) Tag(m.box, icon: Icons.inbox_outlined),
+      ...details(m),
       for (final tag in m.tags.map(metaOf(m).displayedTag)) TagPill(tag),
       // Invoice mailboxes with no property/community tag yet: the guessed one, square with a pin so it reads as a guess.
       // Tap applies it as the real tag (the guess then disappears, since the email has a place tag).
@@ -1258,6 +1292,7 @@ class SharedListScreenState extends State<SharedListScreen> {
                     ]),
                   ),
                   actions: [
+                    IconButton(tooltip: 'Filters', icon: Badge(isLabelVisible: _filters.isNotEmpty, child: const Icon(Icons.tune)), onPressed: _editFilters),
                     IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: () => setState(() => _searchOpen = true)),
                     const MoreButton(),
                   ],
@@ -1547,6 +1582,7 @@ class _SharedReaderState extends State<_SharedReader> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Wrap(spacing: 4, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Tag(m.box, icon: Icons.inbox_outlined),
+                  ...widget.list.details(m),
                   for (final t in m.tags.map(meta.displayedTag)) TagPill(t),
                   if (m.assignees.isNotEmpty) Text('👤 ${widget.list.assigneeOf(m)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
                 ]),

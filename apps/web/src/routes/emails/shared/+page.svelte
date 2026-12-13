@@ -72,7 +72,16 @@
   };
   const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
-  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>
+  .chip.quick-file{background:#edf2ff;color:#3054dc}
+  .chip.quick-file:hover{text-decoration:underline}
+  .file-dialog{width:min(96vw,1050px);max-height:90dvh;padding:0;border:0;border-radius:12px}
+  .file-dialog[open]{display:flex;flex-direction:column}
+  .file-dialog::backdrop{background:rgb(15 23 42 / 52%)}
+  .file-dialog iframe,.file-dialog .pvimg{flex:none;height:70dvh;min-height:0}
+  .file-tools{flex-wrap:wrap}
+  .file-tools select{flex:1 1 220px;min-width:0;max-width:100%}
+body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
@@ -525,7 +534,32 @@
       }
     } catch { if (open?.id === m.id) attNote = 'Attachments could not be loaded.'; }
   }
-  const attUrl = (a: Att, dl = false) => open ? `/emails/shared/attachment?${new URLSearchParams({ ...call(open), att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
+  const attUrl = (a: Att, dl = false, message: Msg | null = open) => message ? `/emails/shared/attachment?${new URLSearchParams({ ...call(message), att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
+  // Keep the list preview independent of the reader and its read-status updates.
+  let filesDialog: HTMLDialogElement;
+  let sourceMail = $state<Msg | null>(null);
+  let files = $state<Att[]>([]), fileIndex = $state(0), fileNotice = $state('');
+  let listing: AbortController | undefined;
+  async function previewFiles(m: Msg) {
+    listing?.abort();
+    const request = listing = new AbortController();
+    sourceMail = m;
+    files = [];
+    fileIndex = 0;
+    fileNotice = 'Loading attachments…';
+    filesDialog.showModal();
+    try {
+      const response = await fetch(`/emails/shared/attachment?${new URLSearchParams(call(m))}`, { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      files = data.attachments || [];
+      fileIndex = Math.max(0, files.findIndex(a => a.id && kindOf(a)));
+      fileNotice = files.length ? '' : 'No attachments available.';
+    } catch {
+      if (!request.signal.aborted) fileNotice = 'Could not load attachments. Close and try again.';
+    }
+  }
   const kb = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`;
   onMount(() => {
     const t = setInterval(() => { for (const [id, at] of Object.entries(held)) if (Date.now() - at > 5000 && id !== open?.id) delete held[id]; }, 1000);
@@ -609,7 +643,36 @@
 </script>
 
 <!-- Menus close on a click outside them or on Esc; Esc also closes the filters. -->
-<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape') return; if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
+<dialog class="file-dialog" bind:this={filesDialog} aria-label="Attachment preview"
+  onclose={() => { listing?.abort(); files = []; sourceMail = null; }}>
+  {#if sourceMail}
+    {@const file = files[fileIndex]}
+    <div class="pvbar">
+      <strong title={sourceMail.subject}>{sourceMail.subject}</strong>
+      <button onclick={() => filesDialog.close()}>Close</button>
+    </div>
+    {#if fileNotice}<p class="muted pad" role="status">{fileNotice}</p>
+    {:else if file}
+      <div class="pvbar file-tools">
+        <select aria-label="Attachment" bind:value={fileIndex}>
+          {#each files as item, index}
+            <option value={index}>{item.name || 'Attachment ' + (index + 1)}{item.size ? ' · ' + kb(item.size) : ''}</option>
+          {/each}
+        </select>
+        {#if file.id}
+          {#if kindOf(file)}<a href={attUrl(file, false, sourceMail)} target="_blank" rel="noopener noreferrer">Open in new tab</a>{/if}
+          <a href={attUrl(file, true, sourceMail)} download={file.name}>Download</a>
+        {/if}
+      </div>
+      {#if !file.id}<p class="muted pad">Attachment unavailable.</p>
+      {:else if kindOf(file) === 'pdf'}<iframe title={file.name} src={attUrl(file, false, sourceMail)}></iframe>
+      {:else if kindOf(file) === 'image'}<div class="pvimg"><img src={attUrl(file, false, sourceMail)} alt={file.name}></div>
+      {:else}<p class="muted pad">Download this file to view it.</p>{/if}
+    {/if}
+  {/if}
+</dialog>
+
+<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape' || filesDialog?.open) return; if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
 
 {#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
   {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}<label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
@@ -685,11 +748,11 @@
       <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}{@const guesses = guessesFor(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}</span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span>{#if canParse(m) || m.purchase}
+        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}</span><span class="subj">{m.subject}</span><span class="sum">{m.summary}</span>{#if canParse(m) || m.purchase}
             {@const indicator = receiptIndicator(m)}
             <span class="purchase">{#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>{/if}
             {#if m.purchase}{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}{/if}</span>{/if}</button>
-          <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
+          <div class="chips">{#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>

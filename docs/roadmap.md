@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Jobs and iOS mail follow-up
+1. [x] Run individual jobs without confirmation. Keep bulk prompts.
+2. [ ] Verify the failed Shop extraction with the new retry and message log.
+3. [ ] Check yearly failures and missing fields after retrying the affected receipts.
+4. [ ] Verify iOS tags and filters against personal and shared web mail.
+
 ## Background jobs and receipt processing
 1. [x] Identify why incomplete Shop receipt rechecks were shown as finished.
 2. [x] Pause under load and resume remaining messages within the same worker.

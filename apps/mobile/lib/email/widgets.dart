@@ -56,6 +56,9 @@ class EmailTile extends StatelessWidget {
     final weight = row.unread ? FontWeight.w800 : FontWeight.w500;
     final muted = cs.onSurfaceVariant;
     final tags = <Widget>[
+      for (final category in row.categories)
+        if (category != 'Other' || row.categories.length == 1) Tag(category),
+      for (final view in row.pipelines) Tag(view, color: AppColors.follow),
       if (insight != null) Tag('✦ ${insight!.category}${insight!.paymentDue != null ? ' · due ${insight!.paymentDue}' : ''}', color: AppColors.ai),
       if (row.needsAction) Tag(row.due.isNotEmpty ? '${row.actionLabel} · ${row.due}' : row.actionLabel, color: AppColors.action),
       if (row.followUp) const Tag('Follow-up', color: AppColors.follow),

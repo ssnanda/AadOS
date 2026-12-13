@@ -1,7 +1,7 @@
 export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
 
 const empty = (vendor = ''): PurchaseDetails => ({ vendor, total: '', po: '', propertyAddress: '' });
-const decode = (s: string) => s.replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
+const decode = (s: string) => s.replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) <= 0x10ffff ? Number(n) : 0xfffd));
 export const readableEmailText = (html: string, text: string) => (text || decode(html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>|<\/tr>/gi, '\n').replace(/<[^>]+>/g, ' '))).replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
 const oneLine = (v = '') => v.replace(/\s+/g, ' ').replace(/^[#:\-\s]+|[|,;\s]+$/g, '').trim().slice(0, 240);
@@ -17,7 +17,7 @@ export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", '
 
 export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor {
   const hay = `${from} ${subject}`.toLowerCase();
-  if (/\blowe'?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
+  if (/\blowe['’]?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
   if (/\bhome\s*depot\b|@[^\s>]*homedepot\.com\b/.test(hay)) return 'home-depot';
   if (/\bfloor\s*(?:&|and)\s*d[eé]cor\b|@[^\s>]*flooranddecor\.com\b/.test(hay)) return 'floor-decor';
   return '';
@@ -74,6 +74,8 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
       || source.match(/requesting payment[\s\S]{0,300}?purchase of\s*\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
   const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
+  // Some HTML receipts put the amount in the next table cell after a heading.
+  if (!out.total) out.total = money(source.match(/(?:^|\n)\s*(?:grand total|order total|invoice total|total charged|amount paid|total)\s*[:#-]?\s*\$?\s*([\d,]+\.\d{2})\b/i)?.[1]);
   if (vendor === 'home-depot') {
     const jobName = source.split(/\r?\n/).map(depotJob).find(Boolean) || '';
     return { ...out, po: jobName, propertyAddress: jobName };
