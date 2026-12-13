@@ -1,5 +1,10 @@
 # AadOS — email-first delivery roadmap
 
+## Shared email header (browser verification pending)
+1. [x] Align Tag at the right edge.
+2. [x] Show Preview in bold red on the sender line.
+3. [x] Show the recipient beside the sender.
+
 ## Jobs and iOS mail follow-up
 1. [x] Run individual jobs without confirmation. Keep bulk prompts.
 2. [ ] Verify the failed Shop extraction with the new retry and message log.

@@ -72,16 +72,7 @@
   };
   const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
-  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>
-  .chip.quick-file{background:#edf2ff;color:#3054dc}
-  .chip.quick-file:hover{text-decoration:underline}
-  .file-dialog{width:min(96vw,1050px);max-height:90dvh;padding:0;border:0;border-radius:12px}
-  .file-dialog[open]{display:flex;flex-direction:column}
-  .file-dialog::backdrop{background:rgb(15 23 42 / 52%)}
-  .file-dialog iframe,.file-dialog .pvimg{flex:none;height:70dvh;min-height:0}
-  .file-tools{flex-wrap:wrap}
-  .file-tools select{flex:1 1 220px;min-width:0;max-width:100%}
-body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
@@ -672,7 +663,7 @@ body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:bre
   {/if}
 </dialog>
 
-<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape' || filesDialog?.open) return; if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
+<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape' || e.defaultPrevented) return; if (filesDialog?.open) { e.preventDefault(); filesDialog.close(); } else if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
 
 {#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
   {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}<label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
@@ -748,11 +739,21 @@ body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:bre
       <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}{@const guesses = guessesFor(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}</span><span class="subj">{m.subject}</span><span class="sum">{m.summary}</span>{#if canParse(m) || m.purchase}
+        <div class="cell">
+          <div class="r1">
+            <button class="row sender" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+            {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
+            {#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}
+            <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(false)}{/if}</span>
+          </div>
+          <button class="row" onclick={() => show(m)}><span class="subj">{m.subject}</span><span class="sum">{m.summary}</span>{#if canParse(m) || m.purchase}
             {@const indicator = receiptIndicator(m)}
             <span class="purchase">{#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>{/if}
             {#if m.purchase}{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}{/if}</span>{/if}</button>
-          <div class="chips">{#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
+          {#if !sel || m.threadCount > 1}
+            <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}</div>
+          {/if}
+        </div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>
@@ -784,6 +785,14 @@ body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:bre
 </AppShell>
 
 <style>
+  .chip.quick-file{background:#fff1f2;color:#c11226;font-weight:800}
+  .chip.quick-file:hover{text-decoration:underline}
+  .file-dialog{position:fixed;inset:0;margin:auto;width:min(94vw,960px);height:min(92dvh,760px);padding:0;border:0;border-radius:12px}
+  .file-dialog[open]{display:flex;flex-direction:column}
+  .file-dialog::backdrop{background:rgb(15 23 42 / 52%)}
+  .file-dialog iframe,.file-dialog .pvimg{min-height:0}
+  .file-tools{flex-wrap:wrap}
+  .file-tools select{flex:1 1 220px;min-width:0;max-width:100%}
   main{color:#29344c;font-size:13px}
   .alert{background:#eef1ff;border:1px solid #cfd8ff;color:#3157de;border-radius:10px;padding:8px 12px;margin-bottom:8px}
   .wrap{display:grid;grid-template-columns:230px minmax(280px,1fr);gap:12px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:200px minmax(260px,28%) minmax(0,1fr)}
@@ -800,7 +809,10 @@ body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:bre
   ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .applied{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;overflow-wrap:anywhere}
-  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 .meta{margin-left:auto;min-width:0;overflow-wrap:anywhere}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
+  .row.sender{display:flex;align-items:center;gap:8px;max-width:100%}
+  .sender .chip{min-width:0;max-width:min(45%,280px)}
+  .r1>.rel{margin-left:auto}
+  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 .meta{min-width:0;overflow-wrap:anywhere}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .receipt-dot{display:inline-block;width:11px;height:11px;border-radius:50%;align-self:center;cursor:help;margin:3px 2px;flex:none}
   .bulk{flex-wrap:wrap}.bulk .parse{background:#3157de;color:white;border-color:#3157de}
