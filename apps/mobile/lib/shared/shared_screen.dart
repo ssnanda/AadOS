@@ -275,6 +275,7 @@ class SharedBoxMeta {
   final List<Map<String, dynamic>> members;
   final Map<String, String> people;
   SharedTag? tag(String id) => tags.where((t) => t.id == id).firstOrNull;
+  SharedTag displayedTag(String id) => tag(id) ?? SharedTag({'id': id, 'name': 'Zoho #$id', 'color': '#69758a'});
   SharedTag? named(String key) => tags.where((t) => t.key == key).firstOrNull;
 }
 
@@ -671,7 +672,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       builder: (c) => StatefulBuilder(builder: (c, set) {
         final made = _tagsFor({for (final m in list) m.boxKey});
         final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))]
-            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [..._allStatuses(made, _shopStatuses).where((t) => t.key != _shopDefault), ...made].fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
+            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [...made, ..._allStatuses(made, _shopStatuses).where((t) => _shopTags.contains(t.key))].fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
         final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
@@ -992,7 +993,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     final t = Theme.of(context), muted = cs.onSurfaceVariant, picked = _picked.contains(m.key), selecting = _picked.isNotEmpty;
     final chips = <Widget>[
       if (_box == null) Tag(m.box, icon: Icons.inbox_outlined),
-      for (final tag in m.tags.map(metaOf(m).tag).whereType<SharedTag>()) TagPill(tag),
+      for (final tag in m.tags.map(metaOf(m).displayedTag)) TagPill(tag),
       // Invoice mailboxes with no property/community tag yet: the guessed one, square with a pin so it reads as a guess.
       // Tap applies it as the real tag (the guess then disappears, since the email has a place tag).
       if (_isPaymentBox(m.box))
@@ -1045,9 +1046,10 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Invoice status first, property/community tags second, then members, others and Unassigned. Unread tabs count the tab's unread
   /// emails; All counts everything stored (server tally).
   Widget _tiles(ColorScheme cs) {
-    final tags = _tagsFor(_meta.keys);
+    final box = _box;
+    final tags = _tagsFor(box == null ? _meta.keys : ['${box.accountId}|${box.address}']);
     final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags) : tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
-    final secondary = tags.where((t) => _shopBox ? !_shopTags.contains(t.key) : !_invoiceStatuses.containsKey(t.key)).toList();
+    final secondary = tags;
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;
     final ids = _memberIds;
@@ -1076,7 +1078,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     final ready = !_all || _tally != null;
     Widget row(List<Widget> children) => SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 0, 6, 6), child: Row(children: children));
     Widget heading(String text) => Padding(padding: const EdgeInsets.fromLTRB(12, 1, 12, 4), child: Text(text, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.blueGrey)));
-    final secondaryLabel = _box == null ? 'Tags' : _norm(_box!.name) == 'z-invoice' ? 'Communities' : _norm(_box!.name) == 'invoice' ? 'Properties' : 'Tags';
+    const secondaryLabel = 'Zoho tags';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (statuses.isNotEmpty) ...[heading(_shopBox ? 'STATUS' : 'INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[_tileKey(t.key)] ?? 0}' : '…', color: t.color, on: _fTag == _tileKey(t.key), onTap: () => _pickTile(tag: _tileKey(t.key)))])],
       if (secondary.isNotEmpty) ...[heading(secondaryLabel.toUpperCase()), row([for (final t in secondary) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
@@ -1505,7 +1507,7 @@ class _SharedReaderState extends State<_SharedReader> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Wrap(spacing: 4, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Tag(m.box, icon: Icons.inbox_outlined),
-                  for (final t in m.tags.map(meta.tag).whereType<SharedTag>()) TagPill(t),
+                  for (final t in m.tags.map(meta.displayedTag)) TagPill(t),
                   if (m.assignees.isNotEmpty) Text('👤 ${widget.list.assigneeOf(m)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
                 ]),
               ),
