@@ -280,7 +280,8 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   const sender = (query.sender || '').toLowerCase();
   const from = query.from ? Date.parse(query.from) : NaN;
   const to = query.to ? Date.parse(query.to) + 86_399_999 : NaN;
-  const pageSize = Math.min(Math.max(Math.floor(query.pageSize || 50), 1), 200);
+  // The web list uses -1 for all matches within the user's scoped mailbox.
+  const pageSize = query.pageSize === -1 ? Math.max(1, rows.length) : Math.min(Math.max(Math.floor(query.pageSize || 50), 1), 500);
 
   // Counts reflect the whole (deduplicated) mailbox, narrowed only by account/provider scope.
   const scoped = rows.filter((r) => (!query.account || r.accountId === query.account) && (!query.provider || r.provider === query.provider) && (!query.folder || r.folders.includes(query.folder)));

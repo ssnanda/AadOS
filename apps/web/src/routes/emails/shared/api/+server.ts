@@ -68,7 +68,7 @@ export const POST = async ({ request, locals }) => {
         if (counts && shopBox) counts.unset = await store.countWithout(db, boxes, shopIds);
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
-          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : 50,
+          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
           ...(unreadOnly ? {} : { tags: tag && !unverified ? boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(tag)).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : unverified ? shopIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];

@@ -34,6 +34,22 @@
   const SHOP_VENDORS = [{ label: "Lowe's", sender: 'lowes' }, { label: 'HD', sender: 'homedepot' }, { label: 'F&D', sender: 'flooranddecor' }];
   let filter = $state({ ...NO_FILTER });
   const hasFilter = $derived(Boolean(filter.sender.trim() || filter.from || filter.to || filter.attachments || filter.junk));
+  const selectedYear = $derived(filter.from.endsWith('-01-01') && filter.to === filter.from.slice(0, 4) + '-12-31' ? filter.from.slice(0, 4) : '');
+  function searchMail(year = '') {
+    if (/^(19|20)\d{2}$/.test(q.trim())) {
+      year = q.trim();
+      q = '';
+    }
+    if (year) {
+      filter.from = year + '-01-01';
+      filter.to = year + '-12-31';
+      tab = 'all';
+      defaulted = false;
+      picked = [];
+    }
+    closeOpen();
+    void loadList();
+  }
 
   const api = async (op: string, payload: Record<string, unknown> = {}) => {
     const res = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) }).catch(() => null);
@@ -41,7 +57,7 @@
     if (!res?.ok || b.error) throw new Error(b.error || `HTTP ${res?.status}`);
     return b;
   };
-  const when = (ms: number) => { if (!ms) return ''; const d = new Date(ms); return Date.now() - ms < 86_400_000 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }); };
+  const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
   const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
@@ -134,7 +150,11 @@
   // Unread views: an email read here stays until 5 s after you move off it.
   let held = $state<Record<string, number>>({});
   const stays = (m: Msg) => history(tab) || m.unread || held[m.id] !== undefined || open?.id === m.id;
-  const visibleMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
+  let pageSize = $state('50');
+  let unreadLimit = $state(50);
+  const matchingMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
+  const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(0, unreadLimit));
+  const moreUnread = $derived(!history(tab) && visibleMsgs.length < matchingMsgs.length);
   const tally = $derived.by((): Tally => {
     const out: Tally = { who: {}, tag: {}, none: 0, rest: 0 };
     if (history(tab)) {
@@ -363,7 +383,15 @@
     const seq = ++listSeq, unreadOnly = !history(tab), term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const r = await api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', cursor: more ? next : null });
+      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', cursor: more ? next : null };
+      if (!more) { paged = false; unreadLimit = Number(pageSize) || 50; }
+      const r = await api('feed', request);
+      // Unread counts and filters need the full list before slicing it for display.
+      while (seq === listSeq && (unreadOnly || pageSize === 'all') && r.next) {
+        const chunk = await api('feed', { ...request, cursor: r.next });
+        r.messages.push(...chunk.messages);
+        r.next = chunk.next;
+      }
       if (seq !== listSeq) return;
       dayStart = r.dayStart; loaded = true;
       for (const b of r.boxes) meta[bk(b)] = { tags: b.tags, members: b.members, people: b.people };
@@ -557,9 +585,21 @@
     </aside>
     <section class="list">
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
-        <form class="search" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><button disabled={loading || q.trim().length < 2}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
+        <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview or year…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
+          const year = e.currentTarget.value;
+          if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
+          else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
+        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">{#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; filter.sender = ''; filter.junk = false; if (reset && t === tab && !fTag) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+      <nav class="tabs" aria-label="Message status">
+        <select aria-label="Emails per page" title="Emails per page" value={pageSize} onchange={(e) => {
+          pageSize = e.currentTarget.value;
+          picked = [];
+          void loadList();
+        }}>
+          {#each ['50', '100', '200', '500', 'all'] as size}<option value={size}>{size === 'all' ? 'All emails' : size + ' emails'}</option>{/each}
+        </select>
+        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; filter.sender = ''; filter.junk = false; if (reset && t === tab && !fTag) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
       {#if loaded}<div class="filterbar">
         {#if scopeTags.length}<label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}
@@ -578,10 +618,10 @@
       <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}{@const guesses = guessesFor(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}<time>{when(m.at)}</time></span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span>{#if m.purchase && (m.purchase.total || m.purchase.po || m.purchase.propertyAddress)}<span class="purchase">{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}</span>{/if}</button>
+        <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}</span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span>{#if m.purchase && (m.purchase.total || m.purchase.po || m.purchase.propertyAddress)}<span class="purchase">{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}</span>{/if}</button>
           <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
-      {#if next}<button class="more" onclick={() => { paged = true; loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
+      {#if next || moreUnread}<button class="more" onclick={() => { paged = true; if (moreUnread) unreadLimit += Number(pageSize); else void loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
@@ -618,6 +658,7 @@
   .boxes{padding:8px;gap:6px}.acct{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:7px 8px;margin-top:6px}.box.sub{padding-left:14px;flex:1 1 28px;min-height:28px;max-height:40px;font-size:14px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:10px 6px 4px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.list header{flex-wrap:wrap}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
+  .tabs select{font:inherit;font-weight:600;color:inherit;background:white;border:1px solid #d8dde8;border-radius:7px;padding:5px 8px}
   .tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:6px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs .on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
   .tabs .vsep{height:28px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
@@ -626,7 +667,7 @@
   ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .applied{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;overflow-wrap:anywhere}
-  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{margin-left:auto;flex:none}.r1 .meta{margin-left:auto;min-width:0;overflow-wrap:anywhere}.r1 .meta + time{margin-left:0}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#8a95a8;font-size:11px;flex:none}
+  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 .meta{margin-left:auto;min-width:0;overflow-wrap:anywhere}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:11px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
   .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}

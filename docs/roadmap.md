@@ -1,5 +1,10 @@
 # AadOS — email-first delivery roadmap
 
+## Web email page sizes
+1. [x] Regular mail supports 50, 100, 200, 500 and All across searches and pages.
+2. [x] SM NAC and SM Wozig support the same sizes and automatic loading for All.
+3. [ ] Verify filtered results, loading more and changing sizes in the browser.
+
 ## Speed
 1. [x] Reuse the stored state until it changes, and each email's classification until that email changes.
 2. [x] Web and database may use 2 CPU cores; health checks allow 5 seconds.

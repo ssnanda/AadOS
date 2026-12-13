@@ -4,7 +4,9 @@ import { emailList, markEmails } from '$lib/server/email-list';
 
 // List and mark logic live in $lib/server/email-list (shared with the mobile app API).
 export const load: PageServerLoad = async ({ url, locals }) => {
-  const { folders: _folders, ...data } = await emailList(url.searchParams, locals.user);
+  const size = url.searchParams.get('pageSize');
+  const pageSize = size === 'all' ? -1 : ['100', '200', '500'].includes(size ?? '') ? Number(size) : 50;
+  const { folders: _folders, ...data } = await emailList(url.searchParams, locals.user, { pageSize });
   // Shopping on the web is the view page (tiles only, no unread/all tabs).
   if (data.shop) throw redirect(302, `/pipelines/${encodeURIComponent(data.query.pipeline || '')}`);
   return data;

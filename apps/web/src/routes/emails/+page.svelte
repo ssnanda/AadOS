@@ -70,7 +70,24 @@
   let qInput: HTMLInputElement | undefined = $state();
   let qTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => { const q = data.query.q || ''; if (untrack(() => document.activeElement !== qInput || !qTimer)) qText = q; });
-  const runSearch = async (q: string) => { clearTimeout(qTimer); qTimer = undefined; if (q.trim() === (data.query.q || '')) return; await goto(href({ q: q.trim() }), { keepFocus: true, noScroll: true, replaceState: true }); };
+  const yearPattern = /^(19|20)\d{2}$/;
+  const receivedYear = $derived(data.query.from?.endsWith('-01-01') && data.query.to === data.query.from.slice(0, 4) + '-12-31' ? data.query.from.slice(0, 4) : '');
+  const setYear = (year: string, q = qText.trim()) => {
+    if (year && !yearPattern.test(year)) return;
+    clearTimeout(qTimer);
+    qTimer = undefined;
+    const allMail = year && data.query.view?.startsWith('unread');
+    return goto(href({ ...(allMail ? { view: 'all' } : {}), q, from: year ? year + '-01-01' : '', to: year ? year + '-12-31' : '' }), { keepFocus: true, noScroll: true, replaceState: true });
+  };
+  const runSearch = async (q: string) => {
+    clearTimeout(qTimer);
+    qTimer = undefined;
+    if (!data.query.searchScope && yearPattern.test(q.trim())) {
+      qText = '';
+      return setYear(q.trim(), '');
+    }
+    if (q.trim() !== (data.query.q || '')) await goto(href({ q: q.trim() }), { keepFocus: true, noScroll: true, replaceState: true });
+  };
   const onSearchInput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => runSearch(qText), 1000); };
   const onSearchKey = async (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
@@ -94,7 +111,10 @@
   const href = (over: Record<string, string | number>) => {
     const q = new URLSearchParams();
     const merged: Record<string, string | number | undefined> = { ...data.query, page: 1, ...over };
-    for (const [k, v] of Object.entries(merged)) if (v && !(k === 'view' && v === 'unread') && !(k === 'page' && v === 1) && k !== 'pageSize') q.set(k, String(v));
+    for (const [k, v] of Object.entries(merged)) {
+      if (!v || (k === 'view' && v === 'unread') || (k === 'page' && v === 1) || (k === 'pageSize' && Number(v) === 50)) continue;
+      q.set(k, k === 'pageSize' && v === -1 ? 'all' : String(v));
+    }
     const s = q.toString();
     return s ? `?${s}` : '?';
   };
@@ -103,7 +123,7 @@
   const unreadHref = (over: Record<string, string>) => href({ view: 'unread', sender: '', subject: '', body: '', mailbox: '', from: '', to: '', read: '', category: '', thread: '', ...over });
   const hasFilters = $derived(Boolean(data.query.account || data.query.provider || data.query.sender || data.query.subject || data.query.body || data.query.mailbox || data.query.from || data.query.to || data.query.read || data.query.category || data.query.pipeline || data.query.thread || data.query.q));
   // Row date on the left: always date + time of day ("Jul 9 · 3:42 PM"; year added when not this year).
-  const stamp = (iso: string) => { const d = new Date(iso); return `${d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })} · ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
+  const stamp = (iso: string) => { const d = new Date(iso); return `${d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })} · ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
   const name = (s: string) => s.replace(/<[^>]*>/g, '').replace(/["']/g, '').trim() || s;
   const bad = $derived(data.accounts.filter((a) => a.lastError));
   // Header: when each account was last checked, and a button per folder with unread mail (all accounts).
@@ -328,6 +348,7 @@
 
   {#if data.query.view === 'all' && showFilters}
   <form class="filters" method="GET">
+    <input type="hidden" name="pageSize" value={data.query.pageSize === -1 ? 'all' : data.query.pageSize}>
     <input type="hidden" name="view" value="all">{#if data.query.q}<input type="hidden" name="q" value={data.query.q}>{/if}{#if data.query.searchScope}<input type="hidden" name="searchScope" value={data.query.searchScope}>{/if}
     <label>Account<select name="account"><option value="">All</option>{#each data.accounts as a (a.id)}<option value={a.id} selected={data.query.account === a.id}>{a.provider === 'gmail' ? 'Gmail' : a.provider === 'outlook' ? 'Outlook' : 'Zoho'} · {a.email}</option>{/each}</select></label>
     <label>Category<select name="category"><option value="">All</option>{#each data.categories as c (c)}<option selected={data.query.category === c}>{c}</option>{/each}</select></label>
@@ -359,6 +380,12 @@
     {#if resBulk.phase === 'sending'}<p class="muted">Sending one at a time…</p>{/if}
   </div>{/if}
   {#if rows.length || colFiltered}<div class="colhead" role="search" aria-label="Filter the list by column">
+    {#if data.query.view !== 'recent'}
+      <select aria-label="Emails per page" title="Emails per page" value={data.query.pageSize === -1 ? 'all' : String(data.query.pageSize)} onchange={(e) => goto(href({ pageSize: e.currentTarget.value }))}>
+        {#each ['50', '100', '200', '500', 'all'] as size}<option value={size}>{size === 'all' ? 'All emails' : size + ' emails'}</option>{/each}
+      </select>
+    {/if}
+    <input type="search" placeholder="Year" aria-label="Received year" inputmode="numeric" maxlength="4" value={receivedYear} class:on={Boolean(receivedYear)} oninput={(e) => void setYear(e.currentTarget.value)}>
     <input type="search" placeholder="From" aria-label="Filter by sender" bind:value={col.sender} oninput={onColInput} onkeydown={(e) => onColKey(e, 'sender')} class:on={Boolean(data.query.sender)}>
     <input type="search" placeholder="Subject" aria-label="Filter by subject" bind:value={col.subject} oninput={onColInput} onkeydown={(e) => onColKey(e, 'subject')} class:on={Boolean(data.query.subject)}>
     <input type="search" placeholder="Body" aria-label="Filter by body text" title="Words in the email body (indexed mail)" bind:value={col.body} oninput={onColInput} onkeydown={(e) => onColKey(e, 'body')} class:on={Boolean(data.query.body)}>
@@ -441,10 +468,10 @@
   .bulk{display:flex;align-items:center;gap:12px;min-height:34px;margin:0;padding:7px 10px 7px 88px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#fff;color:#53607a;font-size:12px}.bulk label{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;cursor:pointer}.bulk label input{width:20px;height:20px;margin:0;accent-color:#3157de;cursor:pointer}.bulk strong{color:#3157de}.bulk label i{font-style:normal;color:#8a95a8;font-weight:600}.bulk label.dim{opacity:.5;cursor:default}.bulk-actions{display:flex;gap:5px;flex-wrap:wrap}.bulk button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 9px;color:#43516c;font-size:11px;font-weight:700;cursor:pointer}.bulk button:hover{border-color:#8da2f0;color:#3157de}.bulk button:disabled{opacity:.5}.bulk button.danger{color:#b53c50}.bulk-actions.end{margin-left:auto}.bulk button.post-main{margin-left:8px;padding:8px 18px;font-size:13px;background:#1f7a3a;border-color:#1f7a3a;color:#fff}.bulk button.post-main:hover{background:#17612d;color:#fff}
   .list{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e4e9f2;border-radius:12px;overflow:hidden}
   .bulk+.list,.colhead+.list{border-top:0;border-radius:0 0 12px 12px}
-  .colhead{display:flex;gap:8px;align-items:center;padding:6px 14px 6px 144px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#f8f9fc}.bulk+.colhead,.resbulk+.colhead{border-top:0;border-radius:0}
+  .colhead{display:flex;gap:8px;align-items:center;padding:6px 14px;border:1px solid #e4e9f2;border-radius:12px 12px 0 0;background:#f8f9fc}.bulk+.colhead,.resbulk+.colhead{border-top:0;border-radius:0}
   .colhead input,.colhead select{height:28px;border:1px solid #d9dfeb;border-radius:7px;background:#fff;padding:0 8px;font:inherit;font-size:12px;font-weight:600;color:#29344c;min-width:0}.colhead input::placeholder{color:#8a95a8;text-transform:uppercase;letter-spacing:.04em;font-size:11px}
   .colhead input:focus,.colhead select:focus{outline:none;border-color:#8da2f0;box-shadow:0 0 0 2px #e8eeff}.colhead .on{border-color:#3157de;background:#eef3ff}
-  .colhead input:nth-of-type(1){width:200px;flex:none}.colhead input:nth-of-type(2){flex:1}.colhead input:nth-of-type(3){width:180px;flex:none}.colhead input:nth-of-type(4){width:170px;flex:none}.colhead select{width:130px;flex:none;order:-1;margin-right:6px}
+  .colhead{flex-wrap:wrap}.colhead input:nth-of-type(1){width:158px;flex:none}.colhead input:nth-of-type(2){width:182px;flex:none}.colhead input:nth-of-type(3){flex:1 1 130px}.colhead input:nth-of-type(4),.colhead input:nth-of-type(5){flex:1 1 120px}.colhead select{width:130px;flex:none}
   .colhead .clear{color:#a5414d;font-weight:800;text-decoration:none;padding:0 4px}
   main.previewing .colhead{padding-left:14px;flex-wrap:wrap}main.previewing .colhead input:nth-of-type(n){width:auto;flex:1 1 40%}
   .lead{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:3px 0 0 96px;font-size:12px;color:#43516c}.lead a{color:#3157de;font-weight:700;text-decoration:none}.lead a:hover{text-decoration:underline}.lead .muted{color:#8a95a8}.lead .scam{background:#fff0f1;color:#a5414d;border:1px solid #f1c4ca;border-radius:6px;padding:1px 7px;font-weight:700;font-size:11px}.lead .link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-size:12px}.lead .ajops{border:1px solid #d9dfeb;background:#fff;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer;text-decoration:none}.lead .ajops.in{border-color:#bfe3cf;background:#e9f7ef;color:#1e7a47;cursor:default}.lead a.ajops.in{cursor:pointer}.bulk .setup{font-size:11px;font-weight:700;color:#3157de;text-decoration:none;align-self:center}
@@ -454,7 +481,7 @@
   .resbulk ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:240px;overflow:auto}.resbulk li{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr) minmax(0,.6fr) minmax(0,1.4fr);gap:8px;padding:3px 0;border:0}.resbulk li span,.resbulk li em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resbulk li em{color:#8a95a8}.resbulk li.hd{color:#8a95a8;font-weight:700;font-size:11px;text-transform:uppercase}.resbulk li.hd em{font-style:normal}.resbulk li .cc{color:#53607a}
   .resbulk li.ready b{color:#3157de}.resbulk li.sent b{color:#0f7f74}.resbulk li.skipped b{color:#8a95a8}.resbulk li.failed b,.resbulk .err{color:#a5414d}.resbulk .err,.resbulk .muted{margin:0}.resbulk .muted{color:#8a95a8}
   li{padding:10px 14px;border-top:1px solid #eef0f5}li:first-child{border-top:0}li.unread{background:#fbfcff}li.selected{background:#f3f6ff}.email-line{display:grid;grid-template-columns:44px 44px 24px minmax(0,1fr);gap:6px;align-items:center}.ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.pick{width:20px;height:20px;margin:0;accent-color:#3157de;cursor:pointer}
-  .row{display:grid;grid-template-columns:130px 200px minmax(0,1fr);gap:14px;align-items:baseline;width:100%;border:0;background:none;text-align:left;padding:0;cursor:pointer;font:inherit;color:#29344c}
+  .row{display:grid;grid-template-columns:176px 200px minmax(0,1fr);gap:14px;align-items:baseline;width:100%;border:0;background:none;text-align:left;padding:0;cursor:pointer;font:inherit;color:#29344c}
   .from{font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}li.unread .from,li.unread .subj strong{font-weight:800}.star{color:#e0a21b;margin-right:4px}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;line-height:1.35}.subj strong{font-weight:650}.subj em{font-style:normal;color:#7d899f;margin-left:8px;font-size:14px}time{font-size:13px;color:#7d899f;white-space:nowrap}
   .meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 0 89px}
