@@ -262,7 +262,7 @@
               {/if}
             </td>
             <td class="scope">{guide[j.id]?.scope ?? '—'}</td>
-            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:paused={j.state==='Paused'} class:ok={j.state==='Finished' && !j.backlog?.failures}>{j.state === 'Finished' && j.backlog?.failures ? 'Batch finished · errors remain' : j.state}{j.position ? " #" + j.position : ""}</span></td>
+            <td><span class:busy={j.state==='Running'} class:bad={j.state==='Error'} class:paused={j.state==='Paused'} class:ok={j.state==='Finished'}>{j.state === 'Finished' && j.backlog ? 'Batch finished' : j.state}{j.position ? " #" + j.position : ""}</span></td>
             <td>{when(j.started)}{#if j.started}<small>{Math.max(0,((j.ended || now)-j.started)/1000).toFixed(1)}s</small>{/if}</td>
             <td>{#if j.next}{when(j.next)}{/if}<small>{j.trigger}</small></td>
             <td>
@@ -273,7 +273,7 @@
                   <progress value={j.backlog.done} max={j.backlog.total} aria-label={j.name + ' backlog'}></progress>
                   <small>{j.backlog.done}/{j.backlog.total} {j.id === 'shop' ? 'handled' : 'attempted'} · {left} left</small>
                   {#if j.backlog.failures !== undefined && j.backlog.done}
-                    <small class:bad={j.backlog.failures > 0}>{j.backlog.failures}/{j.backlog.done} failed ({(100 * j.backlog.failures / j.backlog.done).toFixed(1)}%)</small>
+                    <small class:bad={j.backlog.failures > 0}>{j.backlog.failures}/{j.backlog.done} failed in {j.year} backlog ({(100 * j.backlog.failures / j.backlog.done).toFixed(1)}%)</small>
                   {/if}
                   {#if j.backlog.missing}<small>{j.backlog.missing} missing details · no matching fields or job PO</small>{/if}
                 {/if}

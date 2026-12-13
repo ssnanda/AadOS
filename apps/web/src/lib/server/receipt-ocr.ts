@@ -52,24 +52,55 @@ async function recognize(bytes: Buffer) {
   return (await pipe('tesseract', ['stdin','stdout','-l','eng','--psm','6'], image)).toString();
 }
 
-export async function floorReceiptText(html: string, inline: () => Promise<Uint8Array | undefined>) {
+// Read the largest first-page scan without passing a PDF to an external decoder.
+export async function scannedReceiptText(bytes: Uint8Array) {
+  const { getDocumentProxy, extractImages } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: 8_000_000 });
+  try {
+    const [scan] = (await extractImages(pdf, 1))
+      .filter(i => i.width >= 240 && i.height >= 240 && i.width * i.height <= 8_000_000)
+      .sort((a,b) => b.width * b.height - a.width * a.height);
+    if (!scan) return '';
+    const { width, height, data, channels } = scan;
+    if (data.length !== width * height * channels) return '';
+    const header = Buffer.from(`P5\n${width} ${height}\n255\n`);
+    const image = Buffer.alloc(header.length + width * height);
+    header.copy(image);
+    for (let i = 0, j = header.length; i < data.length; i += channels, j++) {
+      image[j] = channels === 1 ? data[i] : (data[i] + 2 * data[i+1] + data[i+2]) >> 2;
+    }
+    return (await pipe('tesseract', ['stdin','stdout','-l','eng','--psm','6'], image)).toString();
+  } finally { await pdf.destroy(); }
+}
+
+export async function floorReceiptText(html: string, inline: () => Promise<Uint8Array | undefined>, attached = false) {
   // Use the original signed JPEG, regardless of CSS width or the thumbnail in the email.
   // Do not log or store its query parameters.
   const original = html.match(/https:\/\/prodereceiptimages\.blob\.core\.windows\.net\/ereceipt-images\/\d+\.jpe?g(?:\?[^"'<>\s]*)?/i)?.[0];
   const sources = new Set<string>();
   if (original) sources.add(original.replace(/&amp;|&#38;/gi, '&'));
   for (const match of html.matchAll(/<img\b[^>]*?\ssrc\s*=\s*["']((?:cid:|data:image\/)[^"']+)["']/gi)) sources.add(match[1]);
+  if (attached) sources.add('cid:');
   let usedInline = false;
+  let problem = '';
   for (const src of [...sources].slice(0, 3)) {
     try {
       const cid = /^cid:/i.test(src);
       if (cid && usedInline) continue;
       if (cid) usedInline = true;
       const bytes = cid ? await inline() : await receiptBytes(src);
-      if (!bytes) continue;
+      if (!bytes) {
+        if (!cid) problem = 'Receipt image download unavailable';
+        continue;
+      }
       const text = await recognize(Buffer.from(bytes));
-      if (/grand\s*total|retail\s*total|pro\s*job\s*name/i.test(text)) return text;
-    } catch { /* A broken image need not prevent reading the next one. */ }
+      if (text.trim()) {
+        if (/grand\s*total|retail\s*total|pro\s*job\s*name|amount\s*paid|total\s*[:$]/i.test(text)) return text;
+      } else if (bytes.length >= 3000) problem = 'Receipt image OCR returned no text';
+    } catch (e) {
+      problem = (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'Receipt OCR tool unavailable' : 'Receipt image download or OCR failed';
+    }
   }
+  if (problem) throw new Error(problem);
   return '';
 }

@@ -11,7 +11,7 @@ import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-grou
 import { depotPdf, mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
-import { floorReceiptText } from './receipt-ocr';
+import { floorReceiptText, scannedReceiptText } from './receipt-ocr';
 import { registerClock, timerInfo, enrichmentYear } from './job-clock';
 import { rangeUtc } from '$lib/calendar/view';
 
@@ -196,7 +196,6 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
           }
           if (result.outcome === 'failed') {
             failed('purchases', failure);
-            if (!retry) return;
           }
         }
       }
@@ -256,7 +255,11 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
             }
             const extracted = await extractText(bytes, 'application/pdf');
             if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
-            else { report?.('PDF text unavailable'); incomplete = true; }
+            else if (extracted.status === 'unsupported') {
+              const scan = await scannedReceiptText(bytes);
+              if (scan.trim()) parts.push(parsePurchase(scan, vendor));
+              else { report?.('Scanned PDF · no readable first-page image'); incomplete = true; }
+            } else { report?.('PDF read failed · ' + extracted.error); incomplete = true; }
           } catch (e) {
             report?.(VENDOR_NAMES[vendor] + ' PDF: ' + text(e));
             incomplete = true;
@@ -266,14 +269,19 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       const receipt = vendor === 'floor-decor' && /e-receipt is enclosed/i.test(message.subject);
       const initial = mergePurchase(...parts);
       if (receipt && (!initial.total || !initial.propertyAddress)) {
-        const text = await floorReceiptText(body.html, async () => {
-          const { attachments } = await sharedAttachments(state, account, address, id, true);
-          const image = attachments.filter(a => a.id && a.size <= 5 * 1024 * 1024 && /^image\/(jpeg|png|gif)/i.test(a.mime))
-            .sort((a,b) => b.size - a.size)[0];
-          if (image) return sharedAttachmentBytes(state, account, address, id, image.id);
-        });
-        if (text) parts.push(parsePurchase(text, vendor));
-        else { report?.('Floor & Decor image unreadable'); incomplete = true; }
+        try {
+          const imageText = await floorReceiptText(body.html, async () => {
+            const { attachments, note } = await sharedAttachments(state, account, address, id, true);
+            if (note) throw new Error('Attachment list unavailable');
+            const image = attachments.filter(a => a.id && a.size <= 5 * 1024 * 1024 && /^image\/(jpeg|png|gif)/i.test(a.mime))
+              .sort((a,b) => b.size - a.size)[0];
+            if (image) return sharedAttachmentBytes(state, account, address, id, image.id);
+          }, message.attachments);
+          if (imageText) parts.push(parsePurchase(imageText, vendor));
+        } catch (e) {
+          report?.(text(e));
+          incomplete = true;
+        }
       }
       const fresh = mergePurchase(...parts);
       const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress;
