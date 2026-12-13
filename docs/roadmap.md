@@ -1,8 +1,13 @@
 # AadOS — email-first delivery roadmap
 
+## Speed
+1. [x] Reuse the stored state until it changes, and each email's classification until that email changes.
+2. [x] Web and database may use 2 CPU cores; health checks allow 5 seconds.
+3. [ ] Confirm page times and throttling after deployment.
+
 ## Shop tagging backlog
 1. [x] Tag Shop mail JUNK first, 100 per sync, in a worker separate from the mail sync; “All old mail” runs the whole backlog.
-2. [ ] Confirm the count reaches the end and the JUNK tile matches the Junk filter.
+2. [x] Backlog finished: 2,495 tagged, 48 JUNK.
 
 ## Background Jobs: Run all and iOS
 1. [x] Run all on web and app: starts at the next timer, then follows the sequence; waits for busy workers; Stop queue.

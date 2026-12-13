@@ -84,6 +84,23 @@ export function folderSummary(input: { pipelines: Pipeline[]; accounts: MailAcco
   return out;
 }
 
+// Classifying is ~20 regular expressions per message and was most of the time of every list load. The result depends only on
+// the fields below and today's date, so each message keeps its last result until one of them changes.
+type Judged = { from: unknown[]; categories: string[]; suggestion: ReturnType<typeof detectAction>; coupon: string; importance: 'high' | 'normal' };
+let judgedDay = '';
+const judged = new Map<string, Judged>();
+type Judgeable = Parameters<typeof classify>[0] & { savedValueDismissed?: boolean };
+function judge(key: string, item: Judgeable, ctx: NonNullable<Parameters<typeof classify>[1]>): Judged {
+  const reuse = !ctx.now && !ctx.familyNames;
+  const from = [item.subject, item.sender, item.summary, item.kind, item.categories?.join('\n'), item.importance, item.actionState, item.savedValueDismissed, ctx.accountEmail];
+  const known = reuse ? judged.get(key) : undefined;
+  if (known && known.from.every((v, i) => v === from[i])) return known;
+  const categories = classify(item, ctx);
+  const result = { from, categories, suggestion: detectAction(item, ctx), coupon: couponExpiry(item, ctx), importance: importance(item, categories, ctx) };
+  if (reuse) judged.set(key, result);
+  return result;
+}
+
 /** Collapse copies of the same source message (several views / labels) into one row. */
 export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[]; items: PipelineItem[]; familyNames?: string[]; now?: Date }): InboxRow[] {
   const byPipeline = new Map(input.pipelines.map((p) => [p.id, p]));
@@ -96,6 +113,9 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
     const list = groups.get(key);
     if (list) list.push(item); else groups.set(key, [item]);
   }
+  // "Due tomorrow" reads differently each day; the size check drops messages that were deleted meanwhile.
+  const day = new Date().toDateString();
+  if (day !== judgedDay || judged.size > groups.size + 20_000) { judged.clear(); judgedDay = day; }
   const rows: InboxRow[] = [];
   const threads = new Map<string, number>();
   for (const [key, copies] of groups) {
@@ -117,9 +137,7 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       savedValueDismissed: copies.some((c) => c.savedValueDismissed)
     };
     const ctx = { accountEmail: account?.email, familyNames: input.familyNames, now: input.now };
-    const categories = classify(merged, ctx);
-    const suggestion = detectAction(merged, ctx);
-    const automaticCouponExpiry = couponExpiry(merged, ctx);
+    const { categories, suggestion, coupon: automaticCouponExpiry, importance: level } = judge(key, merged, ctx);
     const threadId = copies.find((c) => c.threadId)?.threadId || '';
     if (threadId) threads.set(`${accountId}:${threadId}`, (threads.get(`${accountId}:${threadId}`) || 0) + 1);
     rows.push({
@@ -128,8 +146,8 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
       receivedAt: first.receivedAt, summary: first.summary,
       // Opened in AadOS on any copy counts as read; otherwise unread only if every synced copy says unread.
       unread: copies.every((c) => c.unread !== false),
-      accountId, accountEmail: account?.email || '', provider: account?.provider || '', categories,
-      importance: importance(merged, categories, ctx), action: suggestion?.kind || null, actionReason: suggestion?.reason || '', due: suggestion?.due || '',
+      accountId, accountEmail: account?.email || '', provider: account?.provider || '', categories: [...categories],
+      importance: level, action: suggestion?.kind || null, actionReason: suggestion?.reason || '', due: suggestion?.due || '',
       reviewed: merged.actionState === 'reviewed', followUp: merged.followUp || '', posted: merged.posted || '', disputed: merged.disputed, unsure: merged.unsure && !merged.disputed, achFailure: /rentec/i.test(first.sender) && isAchFailure(first.subject),
       savedKind: merged.savedValue?.kind || (automaticCouponExpiry ? 'coupon' : ''), savedExpiry: merged.savedValue?.expiresOn || automaticCouponExpiry,
       inInbox: copies.some((c) => byPipeline.get(c.pipelineId)?.system), threadId, threadCount: 1,
@@ -140,7 +158,8 @@ export function buildRows(input: { pipelines: Pipeline[]; accounts: MailAccount[
     });
   }
   for (const row of rows) if (row.threadId) row.threadCount = threads.get(`${row.accountId}:${row.threadId}`) || 1;
-  return rows.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || a.key.localeCompare(b.key));
+  // ISO times and keys: plain comparison gives the same order as localeCompare, much faster.
+  return rows.sort((a, b) => a.receivedAt < b.receivedAt ? 1 : a.receivedAt > b.receivedAt ? -1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 const needsReply = (row: InboxRow) => row.action === 'reply' && !row.reviewed;
@@ -270,7 +289,7 @@ export function queryInbox(rows: InboxRow[], query: InboxQuery, now = Date.now()
   // Last month = 8–30 days back; Month before = 31–60 days back. Each view is [start, end).
   const DAY = 86_400_000, day0 = query.dayStart ?? now - (now % DAY);
   const since: Record<string, [number, number]> = { 'unread-today': [day0, Infinity], 'unread-week': [day0 - 7 * DAY, day0], 'unread-month': [day0 - 30 * DAY, day0 - 7 * DAY], 'unread-older': [day0 - 60 * DAY, day0 - 30 * DAY] };
-  const recentUnread = (r: InboxRow, v: string) => { const t = Date.parse(r.receivedAt), [a, b] = since[v]; return r.unread && t >= a && t < b; };
+  const recentUnread = (r: InboxRow, v: string) => { if (!r.unread) return false; const t = Date.parse(r.receivedAt), [a, b] = since[v]; return t >= a && t < b; };
   for (const r of scoped) {
     if (r.inInbox) counts.inbox++;
     if (r.unread) counts.unread++;

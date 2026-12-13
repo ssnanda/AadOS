@@ -8,8 +8,11 @@ import { assembleState, canonical, countsOf, splitState, type Credentials } from
 export type Client = { query(text: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
 export type Pool = { connect(): Promise<Client> };
 type State = any;
+/** The stored document as last read or written. `key` = the row's version and xmin, which PostgreSQL changes on every write. */
+type Doc = { key: string; version: number; data: Record<string, any> };
 
 export class PgStorage {
+  private doc?: Doc; private loading?: { key: string; promise: Promise<Doc | null> };
   private pool: Pool; private keyring: Keyring; private normalize: (saved: any) => State;
   constructor(pool: Pool, keyring: Keyring, normalize: (saved: any) => State) { this.pool = pool; this.keyring = keyring; this.normalize = normalize; }
 
@@ -37,11 +40,30 @@ export class PgStorage {
     return { credentials, plain };
   }
 
+  /** The document is ~16 MB: it is fetched and parsed only when the row changed since the last read (by any process). */
+  private async document(client: Client, lock: boolean): Promise<Doc | null> {
+    const head = (await client.query(`SELECT version, xmin::text AS x FROM app_state WHERE id = 1${lock ? ' FOR UPDATE' : ''}`)).rows[0];
+    if (!head) return null;
+    const key = `${head.version}:${head.x}`;
+    if (this.doc?.key === key) return this.doc;
+    const fetch = async () => {
+      const row = (await client.query('SELECT data, version, xmin::text AS x FROM app_state WHERE id = 1')).rows[0];
+      return row ? (this.doc = { key: `${row.version}:${row.x}`, version: Number(row.version), data: row.data }) : null;
+    };
+    if (lock) return fetch(); // inside a transaction: never depend on another connection
+    // Pages that load together share one fetch.
+    if (this.loading?.key !== key) {
+      const promise = fetch().finally(() => { if (this.loading?.promise === promise) this.loading = undefined; });
+      this.loading = { key, promise };
+    }
+    return this.loading.promise;
+  }
+
   private async read(client: Client, lock: boolean) {
-    const row = (await client.query(`SELECT data, version FROM app_state WHERE id = 1${lock ? ' FOR UPDATE' : ''}`)).rows[0];
+    const row = await this.document(client, lock);
     if (!row) return null;
     const { credentials, plain } = await this.loadCredentials(client);
-    return { state: this.normalize(assembleState(row.data, credentials)), version: Number(row.version), plain };
+    return { state: this.normalize(assembleState(row.data, credentials)), version: row.version, plain };
   }
 
   /** null when nothing has been stored yet. */
@@ -50,13 +72,15 @@ export class PgStorage {
     try { return (await this.read(client, false))?.state ?? null; } finally { client.release?.(); }
   }
 
-  private async write(client: Client, state: State, previousPlain: Record<string, string>, version: number, meta?: { from: string }) {
+  private async write(client: Client, state: State, previousPlain: Record<string, string>, version: number, meta?: { from: string }): Promise<Doc | undefined> {
     const { doc, credentials } = splitState(state);
-    await client.query(
+    const raw = JSON.stringify(doc), json = raw.replace(/\\u0000/g, '');
+    const saved = await client.query(
       `INSERT INTO app_state (id, data, version, migrated_from, migrated_at, inserted_at, updated_at)
        VALUES (1, $1::jsonb, $2, $3::varchar, CASE WHEN $3::varchar IS NULL THEN NULL ELSE now() END, now(), now())
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, version = EXCLUDED.version, updated_at = now()`,
-      [JSON.stringify(doc).replace(/\\u0000/g, ''), version, meta?.from ?? null]
+       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, version = EXCLUDED.version, updated_at = now()
+       RETURNING xmin::text AS x`,
+      [json, version, meta?.from ?? null]
     );
     const wanted = new Set(Object.keys(credentials));
     for (const [scope, payload] of Object.entries(credentials)) {
@@ -71,6 +95,8 @@ export class PgStorage {
     }
     // A disconnected account's tokens must not linger.
     for (const scope of Object.keys(previousPlain)) if (!wanted.has(scope)) await client.query('DELETE FROM mail_credentials WHERE scope = $1', [scope]);
+    // `doc` is a private copy, so the next read can use it (unless NULs were stripped on the way in).
+    return raw === json && saved.rows[0]?.x ? { key: `${version}:${saved.rows[0].x}`, version, data: doc } : undefined;
   }
 
   /** One transaction: lock, read, apply `change`, write back. Rolls back (and rethrows) if `change` throws. */
@@ -81,8 +107,9 @@ export class PgStorage {
       const current = await this.read(client, true);
       const state = current?.state ?? empty();
       await change(state);
-      await this.write(client, state, current?.plain ?? {}, (current?.version ?? 0) + 1);
+      const written = await this.write(client, state, current?.plain ?? {}, (current?.version ?? 0) + 1);
       await client.query('COMMIT');
+      if (written) this.doc = written;
       return state;
     } catch (cause) {
       await client.query('ROLLBACK').catch(() => undefined);

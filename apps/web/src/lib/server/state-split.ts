@@ -19,8 +19,20 @@ export function splitState(state: AadOSState): { doc: Record<string, unknown>; c
   return { doc, credentials };
 }
 
+const isObject = (v: unknown) => typeof v === 'object' && v !== null;
+/** A private copy of one stored message. Most fields are text, so this is far cheaper than a JSON round trip. */
+function copyItem(item: any) {
+  if (!isObject(item)) return item;
+  const copy: Record<string, any> = { ...item };
+  for (const k in copy) if (isObject(copy[k])) copy[k] = clone(copy[k]);
+  return copy;
+}
+
+/** A state the caller may change freely: nothing in it is shared with `doc`, which storage keeps for the next read. */
 export function assembleState(doc: Record<string, any>, credentials: Credentials): Record<string, any> {
-  const state = clone(doc);
+  const { items, ...rest } = doc;
+  const state: Record<string, any> = clone(rest);
+  if (items !== undefined) state.items = Array.isArray(items) ? items.map(copyItem) : clone(items);
   for (const account of state.accounts || []) {
     const c = credentials[`account:${account.id}`];
     if (c) { account.accessToken = c.accessToken ?? ''; account.refreshToken = c.refreshToken ?? ''; account.expiresAt = c.expiresAt ?? 0; }

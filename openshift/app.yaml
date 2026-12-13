@@ -98,7 +98,7 @@ objects:
                   cpu: 50m
                   memory: 512Mi
                 limits:
-                  cpu: 500m
+                  cpu: '2'
                   memory: 2Gi
               readinessProbe:
                 exec:
@@ -261,7 +261,7 @@ objects:
               env:
                 - name: NODE_ENV
                   value: production
-                # Node otherwise caps its heap at ~half the container limit; keep headroom below the 1Gi limit.
+                # Node otherwise caps its heap at ~half the container limit; keep headroom below the 1.5Gi limit.
                 - name: NODE_OPTIONS
                   value: '--max-old-space-size=768'
                 - name: HOST
@@ -346,21 +346,24 @@ objects:
                 requests:
                   cpu: 50m
                   memory: 128Mi
+                # Half a core throttled every page load and starved /health until the pod was restarted (2026-12-12).
                 limits:
-                  cpu: 500m
-                  memory: 1Gi
+                  cpu: '2'
+                  memory: 1536Mi
               livenessProbe:
                 httpGet:
                   path: /health
                   port: http
                 initialDelaySeconds: 20
                 periodSeconds: 20
+                timeoutSeconds: 5
               readinessProbe:
                 httpGet:
                   path: /health
                   port: http
                 initialDelaySeconds: 5
                 periodSeconds: 10
+                timeoutSeconds: 5
           volumes:
             - name: web-data
               persistentVolumeClaim:
