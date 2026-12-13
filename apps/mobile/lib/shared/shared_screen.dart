@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -325,6 +326,23 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Shop mailbox: Unread and All, then [_shopViews] (each a filter over All; '' = none).
   bool get _shopBox => _box != null && _isShop(_box!.name);
   String _view = '';
+  /// All was opened because Unread was empty, not by a tap: the next mailbox starts on Unread again.
+  bool _autoAll = false;
+  /// The reader walks [_msgs], so the list must not switch under it.
+  bool _reading = false;
+  SharedBox? get _boxRow => _boxes.where((b) => b.accountId == _box?.accountId && b.address == _box?.address).firstOrNull;
+  void _bump(SharedMsg m, int by) {
+    for (final b in _boxes) {
+      if (b.accountId == m.accountId && b.address == m.address) b.unread = math.max(0, b.unread + by);
+    }
+  }
+
+  /// Shop's Unread hides at 0: once the last one is handled, All opens.
+  void _leaveEmptyUnread() {
+    if (!mounted || !_shopBox || _tab != 'unread' || _reading || _loading || _q.isNotEmpty || _picked.isNotEmpty || _unread.any((m) => m.unread)) return;
+    _setTab('all');
+    _autoAll = true;
+  }
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
   /// Invoice mailbox: emails with no invoice-status tag (server count over the whole history).
   int? _unlabeled;
@@ -472,6 +490,7 @@ class SharedListScreenState extends State<SharedListScreen> {
           if (r['tally'] is Map) _tally = mapOf(r['tally']);
         } else {
           _unread = list;
+          if (_q.isEmpty) _boxRow?.unread = list.length; // the count can be older than this list
         }
         _unlabeled = r['unlabeled'] == null ? null : numOf(r['unlabeled']).toInt();
         _waiting = numOf(r['waiting']).toInt();
@@ -488,17 +507,22 @@ class SharedListScreenState extends State<SharedListScreen> {
     } on ApiException catch (e) {
       if (mounted && seq == _seq) setState(() => _error = e.message);
     } finally {
-      if (mounted && seq == _seq) setState(() => _loading = _loadingMore = false);
+      if (mounted && seq == _seq) {
+        setState(() => _loading = _loadingMore = false);
+        if (_error.isEmpty) _leaveEmptyUnread();
+      }
     }
   }
 
   void _pick(SharedBox? b) {
     setState(() {
       _box = b;
-      if ((_tab == 'nolabel' && !_paymentBox) || (_shopBox && _tab != 'all')) _tab = 'unread';
+      if ((_tab == 'nolabel' && !_paymentBox) || _autoAll) _tab = 'unread';
+      _autoAll = _shopBox && _boxRow?.unread == 0;
+      if (_shopBox) _tab = _autoAll ? 'all' : 'unread';
       _view = '';
       _unlabeled = null;
-      _fTag = '';
+      _fTag = _shopBox ? _unsetKey : ''; // Shop opens on UNVERIFIED
       _fWho = '';
       _unread = [];
       _allMsgs.clear();
@@ -515,6 +539,8 @@ class SharedListScreenState extends State<SharedListScreen> {
     final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
       _tab = t;
+      if (_view == 'junk') _fTag = _unsetKey;
+      _autoAll = false;
       _view = '';
       _refilter();
     });
@@ -525,8 +551,10 @@ class SharedListScreenState extends State<SharedListScreen> {
     if (v == _view) return;
     setState(() {
       _tab = 'all';
+      _autoAll = false;
+      // A vendor keeps the status; Junk looks at every status.
+      _fTag = v == 'junk' ? '' : _view == 'junk' ? _unsetKey : _fTag;
       _view = v;
-      _fTag = '';
       _fWho = '';
       _allMsgs.clear();
       _next = null;
@@ -849,17 +877,20 @@ class SharedListScreenState extends State<SharedListScreen> {
     final was = m.unread;
     setState(() {
       m.unread = !read;
+      if (was == read) _bump(m, read ? -1 : 1);
       if (!read && !_unread.contains(m)) _unread = [..._unread, m]..sort((a, b) => b.atMs.compareTo(a.atMs));
       if (!_all && read && !keep) _msgs.remove(m);
     });
     try {
       await _api.op('read', {...m.ref, 'read': read});
       _changed();
+      _leaveEmptyUnread();
       return true;
     } on ApiException catch (e) {
       if (!mounted) return false;
       setState(() {
         m.unread = was;
+        if (was == read) _bump(m, read ? 1 : -1);
         if (!keep && !_msgs.contains(m)) _refilter();
       });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
@@ -870,6 +901,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   Future<bool> setReadMany(List<SharedMsg> list, bool read) async {
     final err = await _each(list.where((m) => m.unread == read).toList(), (m) async => await setRead(m, read) ? null : 'failed');
     if (mounted) setState(() => _picked.clear());
+    _leaveEmptyUnread();
     return err == null;
   }
 
@@ -879,23 +911,29 @@ class SharedListScreenState extends State<SharedListScreen> {
       _msgs.remove(m);
       _unread.remove(m);
       _allMsgs.remove(m);
+      if (m.unread) _bump(m, -1);
     });
     final ok = await guarded(context, () => _api.op('trash', m.ref));
     if (ok == null && mounted) {
       setState(() {
         _msgs.insert(i.clamp(0, _msgs.length), m);
+        if (m.unread) _bump(m, 1);
         if (m.unread) _unread = [..._unread, m]..sort((a, b) => b.atMs.compareTo(a.atMs));
       });
       return false;
     }
     _changed();
+    _leaveEmptyUnread();
     return true;
   }
 
   Future<void> _open(int index) async {
+    _reading = true;
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _SharedReader(list: this, start: index)));
+    _reading = false;
     // Unread tabs: what was read in the reader leaves the list now that you are back (like the web).
     if (mounted) setState(_refilter);
+    _leaveEmptyUnread();
   }
 
   /// Title tap: All of this side, each of its mailboxes, then mailboxes in neither side.
@@ -1113,9 +1151,11 @@ class SharedListScreenState extends State<SharedListScreen> {
     ]);
   }
 
-  /// Unread · Today · Last week · Last month · Month before · All (Shop: Unread · All · vendors · Junk). Age tabs show only when they would differ from Unread.
+  /// Unread · Today · Last week · Last month · Month before · All (Shop: Unread, hidden at 0 · All · vendors · Junk). Age tabs show only when they would differ from Unread.
   Widget _tabBar() {
     final n = {for (final (t, _) in _tabs) t: _unread.where((m) => m.unread && _inAge(m, t)).length};
+    // On All the unread list may not be loaded: the mailbox count stands in for it.
+    if (_shopBox) n['unread'] = math.max(n['unread']!, _boxRow?.unread ?? 0);
     return SizedBox(
       height: 46,
       child: ListView(
@@ -1123,7 +1163,7 @@ class SharedListScreenState extends State<SharedListScreen> {
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         children: [
           for (final (t, label) in _tabs)
-            if (_shopBox ? t == 'unread' || t == 'all' : t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
+            if (_shopBox ? t == 'all' || (t == 'unread' && (n['unread']! > 0 || _tab == 'unread')) : t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
@@ -1635,6 +1675,7 @@ class _SharedRelatedSheetState extends State<_SharedRelatedSheet> {
         widget.list._msgs.remove(m);
         widget.list._unread.remove(m);
         widget.list._allMsgs.remove(m);
+        if (m.unread) widget.list._bump(m, -1);
       });
       widget.list._changed();
       if (mounted) setState(() => _all.removeWhere((x) => x.key == m.key));

@@ -84,6 +84,8 @@
     if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
     // Invoice mailbox with nothing unread: open on every UNPAID email (read ones too).
     if (sel && isPaymentBox(sel.name) && !boxUnread) { defaulted = tab !== 'all'; tab = 'all'; fTag = 'unpaid'; }
+    // Shop: UNVERIFIED, in Unread when there is any, else in All mail.
+    else if (shop) { fTag = unsetKey; defaulted = !boxUnread; tab = boxUnread ? 'unread' : 'all'; }
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -113,14 +115,14 @@
   let defaulted = false; // the All mail tab was opened by choose(), not by a click: the next mailbox starts on Unread again
   // Invoice mailboxes hide Unread at 0 (kept while it is the open tab).
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
-  // Shop: Unread and All mail only, then its vendors and Junk.
+  // Shop: Unread (hidden at 0) and All mail only, then its vendors and Junk.
   const SHOP_TABS: Tab[] = ['unread', 'all'];
-  const tabs = $derived(TABS.filter(([t]) => shop ? SHOP_TABS.includes(t) : t === 'nolabel' ? Boolean(sel && isPaymentBox(sel.name)) : t === tab || (t === 'unread' && (unreadCount > 0 || !(sel && isPaymentBox(sel.name)))) || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
-  // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there).
+  const tabs = $derived(TABS.filter(([t]) => shop ? t === 'all' || (t === 'unread' && (unreadCount > 0 || tab === 'unread')) : t === 'nolabel' ? Boolean(sel && isPaymentBox(sel.name)) : t === tab || (t === 'unread' && (unreadCount > 0 || !(sel && isPaymentBox(sel.name)))) || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
+  // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
   const tileKey = (key: string) => key === SHOP_DEFAULT ? unsetKey : key;
-  function setTab(t: Tab) { unreadPage = 0; const unfilter = shop ? SHOP_STATUSES.some((s) => tileKey(s.key) === fTag) : Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
+  function setTab(t: Tab) { unreadPage = 0; const unfilter = Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
 
   // Tags and members per mailbox. Tags with the same name in different mailboxes count and filter as one.
   type Tag = { id: string; name: string; color: string };
@@ -158,6 +160,11 @@
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
   const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
+  // Shop, last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
+  $effect(() => {
+    if (!shop || tab !== 'unread' || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
+    untrack(() => { setTab('all'); defaulted = true; });
+  });
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
   function changePage(direction: -1 | 1) {
     if (loading || (direction === 1 ? !hasNextPage : !pageIndex)) return;
@@ -419,6 +426,7 @@
         const ids = new Set(msgs.map((m) => m.id));
         unreadList = [...unreadList.filter((m) => !inScope(m) && !ids.has(m.id)), ...msgs];
         unreadKnown[scopeKey()] = true;
+        for (const a of accounts) for (const b of a.boxes) if (sel && b.address === sel.address) b.unread = msgs.length; // the count can be older than this list
       }
       if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
       // First start: mailboxes appear as the server finishes loading them.
@@ -493,7 +501,8 @@
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
   function shopVendor(sender: string, junk = false) {
-    q = ''; filter = { ...NO_FILTER, sender, junk }; fWho = ''; fTag = ''; tab = 'all'; picked = []; closeOpen(); next = null;
+    const status = junk ? '' : filter.junk ? unsetKey : fTag; // a vendor keeps the status; Junk looks at every status
+    q = ''; filter = { ...NO_FILTER, sender, junk }; fWho = ''; fTag = status; tab = 'all'; picked = []; closeOpen(); next = null;
     void loadList();
   }
   function drop(ids: string[]) { const keep = (m: Msg) => !ids.includes(m.id); msgs = msgs.filter(keep); unreadList = unreadList.filter(keep); picked = picked.filter((id) => !ids.includes(id)); }
@@ -621,7 +630,7 @@
           <small aria-live="polite">Page {pageIndex + 1}</small>
           <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
         {/if}
-        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; filter.sender = ''; filter.junk = false; if (reset && t === tab && !fTag) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
+        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = unsetKey; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
       {#if loaded}<div class="filterbar">
         {#if scopeTags.length}<label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}

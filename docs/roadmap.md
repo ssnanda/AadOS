@@ -49,7 +49,7 @@ Browser verification pending.
 1. [x] Add Shop defaults and status filters.
 2. [x] Save Zoho status tags and counts. Auto-tag JUNK only; UNVERIFIED is the default (no tag).
 3. [ ] Verify status changes and automatic tagging in the browser and Zoho.
-4. [x] Shop on web and iOS: Unread, All mail, Lowe's, HD, F&D, Junk; statuses VERIFIED, UNVERIFIED, JUNK.
+4. [x] Shop on web and iOS: Unread, All mail, Lowe's, HD, F&D, Junk; statuses VERIFIED, UNVERIFIED, JUNK. Opens on UNVERIFIED in Unread, or in All mail when nothing is unread (Unread then hides).
 5. [x] Keep existing Zoho tags visible. Shop status is UNVERIFIED only when neither VERIFIED nor JUNK is present.
 
 ## M0 — Initial GitHub bootstrap (v0.1.0)
