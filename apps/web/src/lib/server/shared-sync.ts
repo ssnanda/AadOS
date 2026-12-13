@@ -156,7 +156,7 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
 
 const isShop = (name: string) => name.trim().toLowerCase() === 'shop';
 /**
- * Tag Shop marketing JUNK in Zoho. Nothing else is written: VERIFIED is manual, and UNVERIFIED just means neither tag.
+ * Tag Shop marketing JUNK in Zoho. VERIFIED and OLD are manual. UNVERIFIED is computed.
  * Runs beside the mail sync, not inside it. TAG_BATCH emails after each sync; `all` = the whole backlog
  * now. An email that has had a status is never tagged again, so a JUNK tag taken off by hand stays off.
  */

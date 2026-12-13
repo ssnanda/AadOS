@@ -61,7 +61,7 @@ export const POST = async ({ request, locals }) => {
         const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(tagKey(t.name))).map((t) => t.id);
         const payBox = boxes.length === 1 && isPaymentBox(boxes[0].name), unlabeled = payBox && b.unlabeled === true;
         const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
-        // Shop: UNVERIFIED is not a tag but every email with neither VERIFIED nor JUNK.
+        // Shop's UNVERIFIED tile excludes every explicit status, including OLD.
         const shopBox = boxes.length === 1 && isShopBox(boxes[0].name), shopIds = shopBox ? boxes[0].tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id) : [];
         // Older clients send only the status name. Explicit tag filters always use Zoho IDs.
         const unverified = shopBox && b.tagOnly !== true && tagKey(tag) === SHOP_DEFAULT;

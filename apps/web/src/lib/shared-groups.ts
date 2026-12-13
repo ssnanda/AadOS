@@ -59,9 +59,10 @@ export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);
 export const SHOP_STATUSES = [
   { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
   { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
-  { key: 'junk', name: 'JUNK', color: '#6b7280' }
+  { key: 'junk', name: 'JUNK', color: '#6b7280' },
+  { key: 'old', name: 'OLD', color: '#6753b8' }
 ];
-/** An email with neither Shop tag. Never a Zoho tag: it is computed, not written. */
+/** Computed when no Shop status tag is present, independent of any legacy UNVERIFIED tag. */
 export const SHOP_DEFAULT = 'unverified';
 /** The Shop statuses that are real Zoho tags. */
 export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key).filter((k) => k !== SHOP_DEFAULT);

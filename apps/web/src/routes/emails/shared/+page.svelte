@@ -143,7 +143,7 @@
   const memberIds = $derived(new Set(members.map((x) => x.id || x.email)));
   const mailboxTag = (m: Msg, id: string) => meta[bk(m)]?.tags.find(t => t.id === id);
   const tagKeys = (m: Msg) => new Set(m.tags.map((t) => mailboxTag(m, t)).filter((t): t is Tag => Boolean(t)).map((t) => norm(t.name)));
-  /** The email has this status. Shop's UNVERIFIED is no tag: it means neither VERIFIED nor JUNK. */
+  /** Shop's UNVERIFIED status means no explicit Shop status tag is present. */
   const hasStatus = (m: Msg, key: string) => { const keys = tagKeys(m); return key === SHOP_DEFAULT && norm(m.box) === 'shop' ? !SHOP_TAGS.some((k) => keys.has(k)) : keys.has(key); };
   const other = (m: Msg) => m.assignees.length > 0 && !m.assignees.some((a) => memberIds.has(a));
   const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || (fTag === unsetKey ? hasStatus(m, SHOP_DEFAULT) : tagKeys(m).has(fTag)));
