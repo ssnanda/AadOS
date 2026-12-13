@@ -18,7 +18,7 @@ const queue: string[] = [];
 let current = '', waiting = false, stopped = false, allShop = false;
 const triggers: Record<string,string> = {
   labels: 'Mail 2 · New mail or 30 min elapsed', purchases: 'Mail 3 · Per eligible mailbox',
-  shop: 'Mail 4 · After sync, until all are tagged', history: 'Mail 5 · After sync, if due',
+  shop: 'Mail 4 · After sync', history: 'Mail 5 · After sync, if due',
   finance: 'Cycle 2 · After calendar, if due', asana: 'Cycle 3 · After price check',
   digest: 'Cycle 4 · After Asana, if due', live: 'Folder opens or refreshes',
   full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
@@ -34,7 +34,7 @@ function jobs() {
     const next = clock === shared && shared.from && now < shared.from + 20000 ? shared.from + 20000 : clock?.from ? clock.from + (Math.floor((now - clock.from) / clock.every) + 1) * clock.every : 0;
     list.push({ id, name, cadence, unit, run, next, group });
   }
-  add('shop','Tag Shop emails in Zoho','After sync · JUNK first · batch of 100','tagged', async () => {
+  add('shop','Tag Shop JUNK in Zoho','After sync · JUNK only · batch of 100','tagged', async () => {
     const all = allShop; allShop = false;
     await syncShared('shop'); await runShop(all);
   }, shared,'shared');

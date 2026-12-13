@@ -8,6 +8,7 @@
 // - Body: V2 "Get a message" returns the shared message directly. Fallback for older Zoho responses: request explicit
 //   content fields, then try the member's own delivered copy (v1 search by subject + nearest time).
 import type { AadOSState, MailAccount } from './aados-store';
+import { isShopBox, SHOP_DEFAULT, tagKey } from '$lib/shared-groups';
 import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from './zoho';
 
 type Raw = Record<string, any>;
@@ -204,7 +205,8 @@ export async function sharedTags(state: AadOSState, account: MailAccount, addres
   const d = r.data;
   const list: Raw[] = Array.isArray(d) ? d : Array.isArray(d?.tags) ? d.tags : Array.isArray(d?.labels) ? d.labels : [];
   return list.map((t) => ({ id: String(t.tagId ?? t.labelId ?? t.id ?? ''), name: entities(String(t.tagName ?? t.labelName ?? t.displayName ?? t.name ?? '')), color: String(t.tagColor || t.labelColor || t.color || '#8a95a8') }))
-    .filter((t) => /^\d+$/.test(t.id) && t.name).sort((a, b) => a.name.localeCompare(b.name));
+    // Older versions wrote UNVERIFIED as a Shop tag; it is the default state, so a leftover one is not shown.
+    .filter((t) => /^\d+$/.test(t.id) && t.name && !(isShopBox(address.split('@')[0]) && tagKey(t.name) === SHOP_DEFAULT)).sort((a, b) => a.name.localeCompare(b.name));
 }
 /** Live tags and assignees of one message (opening a message re-reads them, so the list can't show stale ones). */
 export async function sharedMeta(state: AadOSState, account: MailAccount, address: string, id: string): Promise<{ tags: string[] | null; assignees: string[] | null; people: Record<string, string> }> {

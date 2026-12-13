@@ -61,7 +61,11 @@ export const SHOP_STATUSES = [
   { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
   { key: 'junk', name: 'JUNK', color: '#6b7280' }
 ];
-export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key);
+/** An email with neither Shop tag. Never a Zoho tag: it is computed, not written. */
+export const SHOP_DEFAULT = 'unverified';
+/** The Shop statuses that are real Zoho tags. */
+export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key).filter((k) => k !== SHOP_DEFAULT);
+export const isShopBox = (boxName: string) => key(boxName) === 'shop';
 /** A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores. */
 export function tagKey(name: string) {
   const k = name.trim().toLowerCase(), spaced = k.replace(/[\s_-]+/g, ' ');

@@ -153,9 +153,9 @@ async function enrichPurchases(state: AadOSState, account: MailAccount, address:
 
 const isShop = (name: string) => name.trim().toLowerCase() === 'shop';
 /**
- * Give every Shop email a status tag in Zoho: JUNK for marketing, UNVERIFIED for the rest (VERIFIED stays manual).
- * Runs beside the mail sync, not inside it. Marketing goes first, TAG_BATCH emails after each sync; `all` = the whole
- * backlog now. Each label refresh re-reads the tags from Zoho, so a tag Zoho did not keep is found and applied again.
+ * Tag Shop marketing JUNK in Zoho. Nothing else is written: VERIFIED is manual, and UNVERIFIED just means neither tag.
+ * Runs beside the mail sync, not inside it. TAG_BATCH emails after each sync; `all` = the whole backlog
+ * now. An email that has had a status is never tagged again, so a JUNK tag taken off by hand stays off.
  */
 export async function runShop(all = false): Promise<void> {
   const r = run();
@@ -176,9 +176,10 @@ async function tagShop(all: boolean) {
         // An old copy of the labels would make tagged emails look untagged.
         if (Date.now() - b.tagsAt > 2 * LABELS_EVERY) { skip('shop', 'Waiting for a label refresh'); continue; }
         const tags = [...b.tags], statusIds = tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id);
+        await store.markStatusSeen(db, account.id, b.address, statusIds);
         const waiting = await store.shopCandidates(db, account.id, b.address, statusIds);
         const candidates = all ? waiting : waiting.slice(0, TAG_BATCH);
-        if (!candidates.length) { skip('shop', 'All emails tagged'); continue; }
+        if (!candidates.length) { skip('shop', 'No new JUNK'); continue; }
         await track('shop', async (job) => {
           job.total += candidates.length;
           if (waiting.length > candidates.length) job.detail = (waiting.length - candidates.length) + ' more in later batches';
@@ -192,7 +193,7 @@ async function tagShop(all: boolean) {
                 await store.changeMessage(db, account.id, b.address, row.id, { tags: live.tags });
                 job.total--;
               } else {
-                const spec = SHOP_STATUSES.find((t) => t.key === (row.junk ? 'junk' : 'unverified'))!;
+                const spec = SHOP_STATUSES.find((t) => t.key === 'junk')!;
                 let tag = tags.find((t) => tagKey(t.name) === spec.key);
                 if (!tag) {
                   tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
@@ -204,7 +205,7 @@ async function tagShop(all: boolean) {
                 await tagShared(state, account, b.address, row.id, [tag.id], true);
                 await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
                 job.done++;
-                if (row.junk) job.junk++;
+                job.junk++;
                 if (job.done % 100 === 0) recordJob('shop', job.done + '/' + job.total + ' tagged · ' + job.junk + ' JUNK');
               }
               failures = 0;
@@ -215,6 +216,7 @@ async function tagShop(all: boolean) {
             }
             await new Promise((done) => setTimeout(done, 100));
           }
+          await store.markStatusSeen(db, account.id, b.address, statusIds);
         });
       }
     });

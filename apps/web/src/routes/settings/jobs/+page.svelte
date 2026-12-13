@@ -74,7 +74,7 @@
     if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
   }
   async function tagAll() {
-    if (pending || !confirm('Tag every old Shop email in Zoho now?\n\nJUNK first, then UNVERIFIED for the rest. The first run can take 10–20 minutes; emails that already have a status are skipped.')) return;
+    if (pending || !confirm('Tag JUNK in all old Shop email now?\n\nEmails that have or had a status are skipped.')) return;
     await send({ids:['shop'], full:true});
   }
   async function runAll() {

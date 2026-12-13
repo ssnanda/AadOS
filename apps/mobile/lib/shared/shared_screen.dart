@@ -50,6 +50,19 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
 };
 
+/// Shop: VERIFIED and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
+bool _isShop(String boxName) => _norm(boxName) == 'shop';
+const _shopDefault = 'unverified';
+const _shopStatuses = <String, ({String label, String hex})>{
+  'verified': (label: 'VERIFIED', hex: '#2a9d5c'),
+  _shopDefault: (label: 'UNVERIFIED', hex: '#e8862a'),
+  'junk': (label: 'JUNK', hex: '#6b7280'),
+};
+final _shopTags = [for (final k in _shopStatuses.keys) if (k != _shopDefault) k];
+
+/// Shop's views after Unread and All: one vendor's email, or marketing subjects.
+const _shopViews = [('lowes', "Lowe's"), ('homedepot', 'HD'), ('flooranddecor', 'F&D'), ('junk', 'Junk')];
+
 /// A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores (tagKey on the web).
 String _tagKey(String name) {
   final k = name.trim().toLowerCase(), spaced = k.replaceAll(RegExp(r'[\s_-]+'), ' ');
@@ -57,8 +70,8 @@ String _tagKey(String name) {
 }
 
 /// Every invoice status in menu order: the mailbox's own tag, or one that is created when first used.
-List<SharedTag> _allStatuses(List<SharedTag> tags) => [
-      for (final e in _invoiceStatuses.entries)
+List<SharedTag> _allStatuses(List<SharedTag> tags, [Map<String, ({String label, String hex})> of = _invoiceStatuses]) => [
+      for (final e in of.entries)
         tags.where((t) => t.key == e.key).firstOrNull ?? SharedTag({'name': e.value.label, 'color': e.value.hex}),
     ];
 
@@ -306,6 +319,9 @@ class SharedListScreenState extends State<SharedListScreen> {
   String _tab = 'unread';
   /// All and No Status page through the stored copy (read and unread).
   bool get _all => _tab == 'all' || _tab == 'nolabel';
+  /// Shop mailbox: Unread and All, then [_shopViews] (each a filter over All; '' = none).
+  bool get _shopBox => _box != null && _isShop(_box!.name);
+  String _view = '';
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
   /// Invoice mailbox: emails with no invoice-status tag (server count over the whole history).
   int? _unlabeled;
@@ -345,7 +361,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   bool get _filtered => _fTag.isNotEmpty || _fWho.isNotEmpty;
   Set<String> get _memberIds => {for (final x in _members) x.id};
   bool _match(SharedMsg m) {
-    if (_fTag.isNotEmpty && !m.tags.any((id) => metaOf(m).tag(id)?.key == _fTag)) return false;
+    if (_fTag.isNotEmpty && !hasStatus(m, _fTag)) return false;
     if (_fWho.isEmpty) return true;
     if (_fWho == 'none') return m.assignees.isEmpty;
     if (_fWho == '?') return m.assignees.isNotEmpty && !m.assignees.any(_memberIds.contains);
@@ -434,6 +450,7 @@ class SharedListScreenState extends State<SharedListScreen> {
         'unreadOnly': !all,
         if (_tab == 'nolabel') 'unlabeled': true,
         if (_q.length > 1) 'q': _q,
+        if (_view.isNotEmpty) 'filter': _view == 'junk' ? {'junk': true} : {'sender': _view},
         if (all && _fTag.isNotEmpty) 'tag': _fTag,
         if (all && _fWho.isNotEmpty) 'who': _fWho,
         if (more) 'cursor': _next,
@@ -474,7 +491,8 @@ class SharedListScreenState extends State<SharedListScreen> {
   void _pick(SharedBox? b) {
     setState(() {
       _box = b;
-      if (_tab == 'nolabel' && !_paymentBox) _tab = 'unread';
+      if ((_tab == 'nolabel' && !_paymentBox) || (_shopBox && _tab != 'all')) _tab = 'unread';
+      _view = '';
       _unlabeled = null;
       _fTag = '';
       _fWho = '';
@@ -489,18 +507,34 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 
   void _setTab(String t) {
-    if (t == _tab) return;
+    if (t == _tab && _view.isEmpty) return;
     final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
       _tab = t;
+      _view = '';
       _refilter();
     });
     if (reload) _load();
   }
 
+  void _setView(String v) {
+    if (v == _view) return;
+    setState(() {
+      _tab = 'all';
+      _view = v;
+      _fTag = '';
+      _fWho = '';
+      _allMsgs.clear();
+      _next = null;
+      _refilter();
+    });
+    _load();
+  }
+
   void _pickTile({String? tag, String? who}) {
     setState(() {
       if (tag != null) _fTag = _fTag == tag ? '' : tag;
+      if (tag != null && _view == 'junk') _view = ''; // a status looks through all Shop mail
       if (who != null) _fWho = _fWho == who ? '' : who;
       _refilter();
     });
@@ -527,6 +561,18 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 
   bool _hasTag(SharedMsg m, String key) => m.tags.any((id) => metaOf(m).tag(id)?.key == key);
+
+  /// The email has this tag; Shop's UNVERIFIED means neither VERIFIED nor JUNK.
+  bool hasStatus(SharedMsg m, String key) => key == _shopDefault && _isShop(m.box) ? !_shopTags.any((k) => _hasTag(m, k)) : _hasTag(m, key);
+
+  /// Back to UNVERIFIED: takes VERIFIED and JUNK off.
+  Future<String?> clearShopStatus(SharedMsg m) async {
+    for (final k in _shopTags.where((k) => _hasTag(m, k)).toList()) {
+      final error = await _setTag(m, metaOf(m).named(k)!, false);
+      if (error != null) return error;
+    }
+    return null;
+  }
 
   /// Tag names across these emails' mailboxes, one entry per name.
   List<SharedTag> _tagsFor(Iterable<String> boxKeys) {
@@ -559,23 +605,28 @@ class SharedListScreenState extends State<SharedListScreen> {
       }
     }
     final error = await _each(todo, (m) => _setTag(m, metaOf(m).named(key)!, add));
-    if (error != null || !invoiceStatus || !add) return error;
-    for (final other in _invoiceStatuses.keys.where((x) => x != key)) {
-      final remove = list.where((m) => _isPaymentBox(m.box) && _hasTag(m, other)).toList();
+    final shopStatus = _shopTags.contains(key);
+    if (error != null || !(invoiceStatus || shopStatus) || !add) return error;
+    for (final other in (shopStatus ? _shopTags : _invoiceStatuses.keys).where((x) => x != key)) {
+      final remove = list.where((m) => (shopStatus ? _isShop(m.box) : _isPaymentBox(m.box)) && _hasTag(m, other)).toList();
       final removeError = await _each(remove, (m) => _setTag(m, metaOf(m).named(other)!, false));
       if (removeError != null) return removeError;
     }
     return null;
   }
 
-  /// The No Status count after tags changed (once per burst of changes).
+  /// The No Status count and Shop's status counts after tags changed (once per burst of changes).
   void _refreshUnlabeled() {
-    if (_unlabeled == null) return;
+    if (_unlabeled == null && !(_shopBox && _all)) return;
     _unlabeledTimer?.cancel();
     _unlabeledTimer = Timer(const Duration(milliseconds: 600), () async {
       try {
         final r = await _api.op('feed', {..._scope, 'tallyOnly': true});
-        if (mounted && r['unlabeled'] != null) setState(() => _unlabeled = numOf(r['unlabeled']).toInt());
+        if (!mounted) return;
+        setState(() {
+          if (r['unlabeled'] != null) _unlabeled = numOf(r['unlabeled']).toInt();
+          if (_shopBox && _all && r['tally'] is Map) _tally = mapOf(r['tally']);
+        });
       } on ApiException {/* keep the last count */}
     });
   }
@@ -616,7 +667,8 @@ class SharedListScreenState extends State<SharedListScreen> {
       showDragHandle: true,
       builder: (c) => StatefulBuilder(builder: (c, set) {
         final made = _tagsFor({for (final m in list) m.boxKey});
-        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))] : made;
+        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))]
+            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [..._allStatuses(made, _shopStatuses), ...made].where((t) => t.key != _shopDefault).fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
         final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
@@ -991,8 +1043,8 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// emails; All counts everything stored (server tally).
   Widget _tiles(ColorScheme cs) {
     final tags = _tagsFor(_meta.keys);
-    final statuses = _paymentBox ? _allStatuses(tags) : tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
-    final secondary = tags.where((t) => !_invoiceStatuses.containsKey(t.key)).toList();
+    final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags) : tags.where((t) => _invoiceStatuses.containsKey(t.key)).toList();
+    final secondary = tags.where((t) => _shopBox ? !_shopStatuses.containsKey(t.key) : !_invoiceStatuses.containsKey(t.key)).toList();
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;
     final ids = _memberIds;
@@ -1003,6 +1055,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       mapOf(tally['who']).forEach((id, n) => whoN[id] = numOf(n).toInt());
       none = numOf(tally['none']).toInt();
       rest = numOf(tally['rest']).toInt();
+      if (_shopBox) tagN[_shopDefault] = numOf(tally['unset']).toInt();
     } else {
       for (final m in _unread) {
         if (!m.unread || !_inAge(m, _tab)) continue;
@@ -1012,8 +1065,9 @@ class SharedListScreenState extends State<SharedListScreen> {
           whoN[a] = (whoN[a] ?? 0) + 1;
         }
         for (final k in {for (final id in m.tags) metaOf(m).tag(id)?.key}.whereType<String>()) {
-          tagN[k] = (tagN[k] ?? 0) + 1;
+          if (!_shopBox || k != _shopDefault) tagN[k] = (tagN[k] ?? 0) + 1;
         }
+        if (_shopBox && hasStatus(m, _shopDefault)) tagN[_shopDefault] = (tagN[_shopDefault] ?? 0) + 1;
       }
     }
     final ready = !_all || _tally != null;
@@ -1021,7 +1075,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     Widget heading(String text) => Padding(padding: const EdgeInsets.fromLTRB(12, 1, 12, 4), child: Text(text, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.blueGrey)));
     final secondaryLabel = _box == null ? 'Tags' : _norm(_box!.name) == 'z-invoice' ? 'Communities' : _norm(_box!.name) == 'invoice' ? 'Properties' : 'Tags';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (statuses.isNotEmpty) ...[heading('INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
+      if (statuses.isNotEmpty) ...[heading(_shopBox ? 'STATUS' : 'INVOICE STATUS'), row([for (final t in statuses) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
       if (secondary.isNotEmpty) ...[heading(secondaryLabel.toUpperCase()), row([for (final t in secondary) _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[t.key] ?? 0}' : '…', color: t.color, on: _fTag == t.key, onTap: () => _pickTile(tag: t.key))])],
       if (ready)
         row([
@@ -1054,7 +1108,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     ]);
   }
 
-  /// Unread · Today · Last week · Last month · Month before · All. Age tabs show only when they would differ from Unread.
+  /// Unread · Today · Last week · Last month · Month before · All (Shop: Unread · All · vendors · Junk). Age tabs show only when they would differ from Unread.
   Widget _tabBar() {
     final n = {for (final (t, _) in _tabs) t: _unread.where((m) => m.unread && _inAge(m, t)).length};
     return SizedBox(
@@ -1064,15 +1118,21 @@ class SharedListScreenState extends State<SharedListScreen> {
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         children: [
           for (final (t, label) in _tabs)
-            if (t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
+            if (_shopBox ? t == 'unread' || t == 'all' : t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
                   avatar: t == 'unread' ? const Icon(Icons.mark_email_unread_outlined, size: 16) : t == 'all' ? const Icon(Icons.all_inbox_outlined, size: 16) : null,
                   label: Text(t == 'all' ? label : t == 'nolabel' ? '$label ${_unlabeled ?? '…'}' : '$label ${n[t]}'),
-                  selected: _tab == t,
+                  selected: _tab == t && _view.isEmpty,
                   onSelected: (_) => _setTab(t),
                 ),
+              ),
+          if (_shopBox)
+            for (final (v, label) in _shopViews)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(label: Text(label), selected: _view == v, onSelected: (_) => _setView(v)),
               ),
         ],
       ),
@@ -1289,10 +1349,10 @@ class _SharedReaderState extends State<_SharedReader> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _setInvoiceStatus(SharedMsg m, String key) async {
-    final status = _invoiceStatuses[key];
-    if (status == null) return;
-    final error = await widget.list.tagMany([m], status.label, hex: status.hex);
+  Future<void> _setStatus(SharedMsg m, String key) async {
+    final shop = _isShop(m.box), status = (shop ? _shopStatuses : _invoiceStatuses)[key];
+    if (status == null || (shop && widget.list.hasStatus(m, key))) return;
+    final error = shop && key == _shopDefault ? await widget.list.clearShopStatus(m) : await widget.list.tagMany([m], status.label, hex: status.hex);
     if (!mounted) return;
     setState(() {});
     if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
@@ -1450,19 +1510,19 @@ class _SharedReaderState extends State<_SharedReader> {
             ]),
           ),
           const Divider(height: 1),
-          // Invoice mailboxes: exactly one status, between the header and the body.
-          if (_isPaymentBox(m.box))
+          // Invoice and Shop mailboxes: exactly one status, between the header and the body.
+          if (_isPaymentBox(m.box) || _isShop(m.box))
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
               child: Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final e in _invoiceStatuses.entries)
+                  for (final e in (_isShop(m.box) ? _shopStatuses : _invoiceStatuses).entries)
                     ChoiceChip(
                       label: Text(e.value.label),
-                      selected: _hasTag(m, e.key),
-                      onSelected: (_) => _setInvoiceStatus(m, e.key),
+                      selected: _isShop(m.box) ? widget.list.hasStatus(m, e.key) : _hasTag(m, e.key),
+                      onSelected: (_) => _setStatus(m, e.key),
                     ),
                 ],
               ),

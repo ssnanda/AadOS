@@ -41,8 +41,10 @@ Browser verification pending.
 
 ## Shop email statuses
 1. [x] Add Shop defaults and status filters.
-2. [x] Save Zoho status tags and counts. Auto-tag JUNK or UNVERIFIED during sync.
+2. [x] Save Zoho status tags and counts. Auto-tag JUNK only; UNVERIFIED is the default (no tag).
 3. [ ] Verify status changes and automatic tagging in the browser and Zoho.
+4. [x] Shop on web and iOS: Unread, All mail, Lowe's, HD, F&D, Junk; statuses VERIFIED, UNVERIFIED, JUNK.
+5. [ ] Deploy, then delete the old UNVERIFIED tag in Zoho (Sandip).
 
 ## M0 — Initial GitHub bootstrap (v0.1.0)
 - [x] Separate AadOS monorepo, API, and web app skeleton
