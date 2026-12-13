@@ -183,7 +183,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
             job.detail = 'Batch stopped · ' + (reason || 'time limit reached');
             return;
           }
-          const result = await checkReceipt('purchases', !job.error, state, account, b.address, message.id, pressure);
+          const { result, failure } = await checkReceipt('purchases', !!retry || !job.error, state, account, b.address, message.id, pressure);
           remaining--;
           job.done++;
           if (retry) {
@@ -195,7 +195,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
             }
           }
           if (result.outcome === 'failed') {
-            failed('purchases', new Error('Receipt extraction failed'));
+            failed('purchases', failure);
             if (!retry) return;
           }
         }
@@ -205,7 +205,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
   });
 }
 
-// Retry once per message until the first persistent failure in this pass.
+// Explicit retries give each receipt a second chance, subject to memory pressure.
 async function checkReceipt(key: string, retry: boolean, state: AadOSState, account: MailAccount, address: string, id: string, pressure: () => string, exclude?: string[]) {
   const problems: string[] = [];
   const read = () => parseSharedReceipt(state, account, address, id, exclude, reason => problems.push(reason));
@@ -216,8 +216,11 @@ async function checkReceipt(key: string, retry: boolean, state: AadOSState, acco
     problems.length = 0;
     result = await read();
   }
-  if (result.outcome === 'failed') recordJob(key, `${result.vendor} #${id} · ${problems.join(', ')}`);
-  return result;
+  const failure = result.outcome === 'failed'
+    ? `${result.vendor} #${id} · ${problems.join(', ') || 'No extraction details available'}`
+    : '';
+  if (failure) recordJob(key, failure);
+  return { result, failure };
 }
 
 /** Explicit requests bypass the backlog and retry even previously processed messages. */
@@ -349,7 +352,7 @@ export async function parseUnverifiedShop() {
           try {
             if (!scope) counts.skipped++;
             else {
-              const result = await checkReceipt(key, counts.failed === 0, state, scope.account, address, id, busyReason, scope.exclude);
+              const { result } = await checkReceipt(key, counts.failed === 0, state, scope.account, address, id, busyReason, scope.exclude);
               counts[result.outcome ?? 'missing']++;
             }
           } catch (e) {

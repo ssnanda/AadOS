@@ -11,16 +11,17 @@ export function status(id: string) {
 declare global { var __aadosJobLogs: Map<string, string[]> | undefined; }
 const logs = globalThis.__aadosJobLogs ??= new Map<string, string[]>();
 export const jobLog = (id: string) => logs.get(id) ?? [];
+const cleanMessage = (message: string) => message.replace(/https?:\/\/\S+|(?:bearer|token|password|api[_-]?key|secret)["' :=]+[^,\s]+|[\w.+-]+@[\w.-]+/gi, '[redacted]').replace(/[\r\n]+/g, ' ');
 export function recordJob(id: string, message: string) {
   const lines = jobLog(id);
-  const clean = message.replace(/https?:\/\/\S+|(?:bearer|token|password|api[_-]?key|secret)["' :=]+[^,\s]+|[\w.+-]+@[\w.-]+/gi, '[redacted]').replace(/[\r\n]+/g, ' ');
+  const clean = cleanMessage(message);
   lines.push(new Date().toISOString() + '  ' + clean.slice(0, 500));
   if (lines.length > 100) lines.shift();
   logs.set(id, lines);
 }
 export function failed(id: string, e: unknown) {
   const previous = status(id).error;
-  status(id).error = (e instanceof Error ? e.message : String(e)).replace(/https?:\/\/\S+|(?:bearer|token|password)[ :=]+\S+/gi, '[redacted]').slice(0, 240);
+  status(id).error = cleanMessage(e instanceof Error ? e.message : String(e)).slice(0, 240);
   if (previous !== status(id).error) recordJob(id, "Error · " + status(id).error);
 }
 export async function track<T>(id: string, work: (run: Run) => Promise<T>): Promise<T> {
