@@ -77,7 +77,7 @@
   }
   async function choose(b: (Ref & { name: string }) | null, g = group) {
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
-    q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; paged = false;
+    q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
     if (defaulted) { tab = 'unread'; defaulted = false; }
     unlabeled = null; if (tab === 'nolabel' && !(sel && isPaymentBox(sel.name))) tab = 'unread';
     if (shop && !SHOP_TABS.includes(tab)) tab = 'unread';
@@ -120,7 +120,7 @@
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
   const tileKey = (key: string) => key === SHOP_DEFAULT ? unsetKey : key;
-  function setTab(t: Tab) { const unfilter = shop ? SHOP_STATUSES.some((s) => tileKey(s.key) === fTag) : Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
+  function setTab(t: Tab) { unreadPage = 0; const unfilter = shop ? SHOP_STATUSES.some((s) => tileKey(s.key) === fTag) : Boolean(sel && isPaymentBox(sel.name)) && PAYMENT_TAGS.includes(fTag), reload = (t !== tab || unfilter) && (history(t) || history(tab)); if (unfilter) fTag = ''; defaulted = false; tab = t; picked = []; if (reload) { if (!history(t) && !searchInfo) msgs = unreadList.filter((m) => inScope(m) && m.unread); void loadList(); } }
 
   // Tags and members per mailbox. Tags with the same name in different mailboxes count and filter as one.
   type Tag = { id: string; name: string; color: string };
@@ -135,7 +135,7 @@
   type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number };
   let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
   let fWho = $state(''), fTag = $state(''); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
-  function setFilter(who: string, tag: string) { fWho = who; fTag = tag; picked = []; if (history(tab)) void loadList(); }
+  function setFilter(who: string, tag: string) { unreadPage = 0; fWho = who; fTag = tag; picked = []; if (history(tab)) void loadList(); }
   /** Status tile: click to filter, again to clear. No Status emails carry none, so from there it opens All mail. */
   function pickStatus(key: string) { if (shop && filter.junk) filter.junk = false; const tag = fTag === key ? '' : key; if (tag && tab === 'nolabel') tab = 'all'; setFilter(fWho, tag); }
   const scopeMeta = $derived(Object.entries(meta).filter(([k]) => (sel ? k === bk(sel) : groupOf(allBoxes.find((b) => bk(b) === k)?.name ?? '') === group)).map(([, v]) => v));
@@ -151,10 +151,22 @@
   let held = $state<Record<string, number>>({});
   const stays = (m: Msg) => history(tab) || m.unread || held[m.id] !== undefined || open?.id === m.id;
   let pageSize = $state('50');
-  let unreadLimit = $state(50);
+  type Cursor = { at: number; id: string };
+  let cursors = $state<Cursor[]>([]);
+  let unreadPage = $state(0);
   const matchingMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
-  const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(0, unreadLimit));
-  const moreUnread = $derived(!history(tab) && visibleMsgs.length < matchingMsgs.length);
+  const sizeLimit = $derived(Number(pageSize) || Infinity);
+  const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
+  const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
+  const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
+  function changePage(direction: -1 | 1) {
+    if (loading || (direction === 1 ? !hasNextPage : !pageIndex)) return;
+    closeOpen();
+    picked = [];
+    if (!history(tab)) unreadPage = pageIndex + direction;
+    else if (direction === -1) void loadList(cursors.slice(0, -1));
+    else if (next) void loadList([...cursors, next]);
+  }
   const tally = $derived.by((): Tally => {
     const out: Tally = { who: {}, tag: {}, none: 0, rest: 0 };
     if (history(tab)) {
@@ -379,12 +391,12 @@
   const assignee = (m: Msg) => m.assignees.map((id) => people[id] || members.find((x) => (x.id || x.email) === id)?.name || 'Assigned').join(', ');
 
   let listSeq = 0, again: ReturnType<typeof setTimeout> | undefined;
-  async function loadList(more = false) {
+  async function loadList(pageCursors: Cursor[] = []) {
     const seq = ++listSeq, unreadOnly = !history(tab), term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', cursor: more ? next : null };
-      if (!more) { paged = false; unreadLimit = Number(pageSize) || 50; }
+      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', cursor: pageCursors.at(-1) ?? null };
+
       const r = await api('feed', request);
       // Unread counts and filters need the full list before slicing it for display.
       while (seq === listSeq && (unreadOnly || pageSize === 'all') && r.next) {
@@ -397,10 +409,12 @@
       for (const b of r.boxes) meta[bk(b)] = { tags: b.tags, members: b.members, people: b.people };
       if (r.tally) allTally = r.tally;
       unlabeled = r.unlabeled ?? null;
-      const list = adopt(r.messages), had = new Set(more ? msgs.map((m) => m.id) : []);
-      msgs = more ? [...msgs, ...list.filter((m) => !had.has(m.id))] : list;
+      cursors = pageCursors;
+      unreadPage = 0;
+      msgs = adopt(r.messages);
+
       next = r.next;
-      searchInfo = searching ? `${msgs.length}${next ? '+' : ''} match${msgs.length === 1 && !next ? '' : 'es'}` : '';
+      searchInfo = searching && pageIndex && history(tab) ? `${msgs.length} on this page` : searching ? `${msgs.length}${next ? '+' : ''} match${msgs.length === 1 && !next ? '' : 'es'}` : '';
       if (unreadOnly && !searching) {
         const ids = new Set(msgs.map((m) => m.id));
         unreadList = [...unreadList.filter((m) => !inScope(m) && !ids.has(m.id)), ...msgs];
@@ -409,8 +423,8 @@
       if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
       // First start: mailboxes appear as the server finishes loading them.
       status = r.waiting ? (r.waiting < 0 ? 'Loading your shared mailboxes for the first time…' : `${r.waiting} mailbox${r.waiting === 1 ? '' : 'es'} still loading for the first time…`) : !r.history && (history(tab) || searching) ? 'Older emails are still loading in the background.' : '';
-      if (r.waiting) again = setTimeout(() => { if (!open && !menu && !picked.length) { void loadBoxes(); void loadList(); } }, 5000);
-      if (!more) void prefetch(msgs.slice(0, 6));
+      if (r.waiting) again = setTimeout(() => { if (!open && !menu && !picked.length && !pageIndex) { void loadBoxes(); void loadList(); } }, 5000);
+      void prefetch(msgs.slice(0, 6));
     } catch (e) { if (seq === listSeq) notice = (e as Error).message; } finally { if (seq === listSeq) loading = false; }
   }
   // Bodies are fetched ahead (first messages of the list, then the next few after the one opened) so opening one is
@@ -539,11 +553,11 @@
   }
   // The stored copy shows at once; the server then checks Zoho, and anything new appears. Again every 2 minutes while
   // visible (the list is left alone while reading, searching, selecting or paging, which a reload would disturb).
-  let paged = false;
+
   async function refresh() {
     await api('sync').catch(() => undefined);
     await loadBoxes();
-    if (!open && !menu && !picked.length && !searchInfo && !hasFilter && !paged) await loadList();
+    if (!open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
   }
   onMount(() => {
     void loadBoxes().then(refresh);
@@ -589,16 +603,24 @@
           const year = e.currentTarget.value;
           if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
           else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
-        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form></header>
-      {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">
+        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
+      <label class="page-size">Emails per page
         <select aria-label="Emails per page" title="Emails per page" value={pageSize} onchange={(e) => {
           pageSize = e.currentTarget.value;
           picked = [];
           void loadList();
         }}>
-          {#each ['50', '100', '200', '500', 'all'] as size}<option value={size}>{size === 'all' ? 'All emails' : size + ' emails'}</option>{/each}
+          {#each ['50', '100', '200', '500', 'all'] as size}<option value={size}>{size === 'all' ? 'All' : size}</option>{/each}
         </select>
+      </label>
+      </header>
+      {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
+      <nav class="tabs" aria-label="Message status">
+        {#if pageSize !== 'all' && (pageIndex > 0 || hasNextPage)}
+          <button disabled={loading || !pageIndex} onclick={() => changePage(-1)}>← Previous</button>
+          <small aria-live="polite">Page {pageIndex + 1}</small>
+          <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
+        {/if}
         {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; filter.sender = ''; filter.junk = false; if (reset && t === tab && !fTag) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
       {#if loaded}<div class="filterbar">
@@ -621,7 +643,7 @@
         <div class="cell"><button class="row" onclick={() => show(m)}><span class="r1"><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}</span><span class="subj">{m.subject}{m.attachments ? ' 📎' : ''}</span><span class="sum">{m.summary}</span>{#if m.purchase && (m.purchase.total || m.purchase.po || m.purchase.propertyAddress)}<span class="purchase">{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}</span>{/if}</button>
           <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if to}<span class="chip" title={m.to}>{to}</span>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}<span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span></div></div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
-      {#if next || moreUnread}<button class="more" onclick={() => { paged = true; if (moreUnread) unreadLimit += Number(pageSize); else void loadList(true); }} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
+
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
@@ -658,7 +680,7 @@
   .boxes{padding:8px;gap:6px}.acct{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:7px 8px;margin-top:6px}.box.sub{padding-left:14px;flex:1 1 28px;min-height:28px;max-height:40px;font-size:14px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:10px 6px 4px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.sp{flex:1}.list header{flex-wrap:wrap}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
-  .tabs select{font:inherit;font-weight:600;color:inherit;background:white;border:1px solid #d8dde8;border-radius:7px;padding:5px 8px}
+  .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:76px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:7px 9px;cursor:pointer}
   .tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:6px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs .on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
   .tabs .vsep{height:28px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
@@ -670,7 +692,7 @@
   .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 .meta{margin-left:auto;min-width:0;overflow-wrap:anywhere}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:11px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
-  .more{margin:10px auto}li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
+  li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
   .pane header{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}.pane header>div:not(.acts){min-width:0}.pane h3{margin:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pane header>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8a95a8}.acts{grid-column:1/-1;display:flex;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;align-items:center;gap:6px 10px;padding-top:7px;scrollbar-width:thin}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
   .grp{display:flex;gap:4px;align-items:center;flex:none}.grp+.grp{padding-left:10px;border-left:1px solid #e4e9f2}.grp.status{justify-content:flex-start}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px 0 0 7px}.pair .alt{border-radius:0 7px 7px 0;border-left-width:0;font-size:12px;opacity:.85}.pair .alt:hover{opacity:1}
