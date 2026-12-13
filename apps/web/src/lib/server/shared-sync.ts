@@ -170,6 +170,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
     const db = await sharedDb(), deadline = Date.now() + BUDGET;
     await withAccounts(async (state, accounts) => {
       const range = yearWindow(state);
+      const counts = { parsed: 0, missing: 0, failed: 0, skipped: 0 };
       let remaining = 12;
       for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
         if (!remaining || Date.now() >= deadline) return;
@@ -185,6 +186,14 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
           const result = await checkReceipt('purchases', !job.error, state, account, b.address, message.id, pressure);
           remaining--;
           job.done++;
+          if (retry) {
+            counts[result.outcome ?? 'skipped']++;
+            job.detail = `Retry · ${counts.parsed} recovered · ${counts.missing} missing · ${counts.failed} failed · ${counts.skipped} skipped`;
+            if (result.outcome === 'missing') {
+              const reason = result.vendor === 'Home Depot' && message.attachments ? 'No job PO found' : 'No matching receipt fields';
+              recordJob('purchases', `${result.vendor} #${message.id} · ${reason}`);
+            }
+          }
           if (result.outcome === 'failed') {
             failed('purchases', new Error('Receipt extraction failed'));
             if (!retry) return;
@@ -230,21 +239,25 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       if (depot) { parts[0].po = ''; parts[0].propertyAddress = ''; }
       let incomplete = Boolean(body.note || (!body.html && !body.text));
       if (incomplete) report?.('Body unavailable');
-      if (vendor !== 'lowes' && message.attachments) {
+      if (message.attachments && (vendor !== 'lowes' || !parts[0].total && !parts[0].po && !parts[0].propertyAddress)) {
         const { attachments, note } = await sharedAttachments(state, account, address, id);
         if (note) report?.('Attachment list unavailable');
         incomplete ||= Boolean(note);
         for (const attachment of attachments.filter((a) => /\.pdf$/i.test(a.name) || /pdf/i.test(a.mime)).slice(0, 4)) {
           if (!attachment.id || attachment.size > 15 * 1024 * 1024) { report?.('PDF missing ID or over 15 MB'); incomplete = true; continue; }
-          const bytes = await sharedAttachmentBytes(state, account, address, id, attachment.id);
-          if (depot) {
-            try { parts.unshift(await depotPdf(bytes)); }
-            catch (e) { report?.('Home Depot PDF: ' + text(e)); incomplete = true; }
-            continue;
+          try {
+            const bytes = await sharedAttachmentBytes(state, account, address, id, attachment.id);
+            if (depot) {
+              parts.unshift(await depotPdf(bytes));
+              continue;
+            }
+            const extracted = await extractText(bytes, 'application/pdf');
+            if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
+            else { report?.('PDF text unavailable'); incomplete = true; }
+          } catch (e) {
+            report?.(VENDOR_NAMES[vendor] + ' PDF: ' + text(e));
+            incomplete = true;
           }
-          const extracted = await extractText(bytes, 'application/pdf');
-          if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor));
-          else { report?.('PDF text unavailable'); incomplete = true; }
         }
       }
       const receipt = vendor === 'floor-decor' && /e-receipt is enclosed/i.test(message.subject);

@@ -166,11 +166,8 @@
     if (await send({ids:batch.map(j=>j.id)})) checked = checked.filter(id => !batch.some(j => j.id === id));
   }
   async function retryFailed(j: Job, missing = false) {
-    const limit = j.id === 'docs' ? 3 : 12;
     if (!(missing ? j.backlog?.missing : j.backlog?.failures) || pending || j.blocked) return;
-    if (confirm(`Retry up to ${limit} ${j.year} extractions with ${missing ? 'missing details' : 'errors'}? Successful results will be left alone.`)) {
-      await send({ ids: [j.id], retryFailed: !missing, retryMissing: missing });
-    }
+    await send({ ids: [j.id], retryFailed: !missing, retryMissing: missing });
   }
   async function saveClock(j: Job) {
     const minutes = drafts[j.id];
@@ -290,7 +287,7 @@
               {/if}
               {#if j.error}<small class="bad">{j.error}</small>{/if}
             </td>
-            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>{j.state === 'Paused' ? (j.ended ? 'Resume' : 'Waiting') : 'Run now'}</button>{#if j.backlog?.failures}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j)}>Retry failed ({j.backlog.failures})</button>{/if}{#if j.backlog?.missing}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j, true)}>Retry missing ({j.backlog.missing})</button>{/if}{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All years</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
+            <td><div class="actions"><button aria-pressed={opened === j.id} aria-label={'Log for ' + j.name} onclick={() => toggleLog(j.id)}>Log</button>{#if j.manual}<button disabled={j.blocked || !!pending || !!problem} onclick={() => start([j])}>{j.state === 'Paused' ? (j.ended ? 'Resume' : 'Waiting') : 'Run now'}</button>{#if j.backlog?.failures}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j)}>Retry failed ({Math.min(j.id === 'docs' ? 3 : 12, j.backlog.failures)})</button>{/if}{#if j.backlog?.missing}<button disabled={j.blocked || !!pending || !!problem} onclick={() => retryFailed(j, true)}>Retry missing ({Math.min(12, j.backlog.missing)})</button>{/if}{#if j.id === 'shop'}<button disabled={j.blocked || !!pending || !!problem} onclick={tagAll}>All years</button>{/if}{:else}<a href="/documents">Documents</a>{/if}</div></td>
           </tr>
           {/each}
         {/each}
