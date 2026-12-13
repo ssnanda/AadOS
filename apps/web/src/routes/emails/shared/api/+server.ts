@@ -110,7 +110,6 @@ export const POST = async ({ request, locals }) => {
       case 'newTag': {
         const name = s(b.name, 200).trim(), color = /^#[0-9a-f]{6}$/i.test(s(b.color, 7)) ? s(b.color, 7) : '#3157de';
         if (!name) throw new Error('Name the tag.');
-        if (isShopBox(address.split('@')[0]) && tagKey(name) === SHOP_DEFAULT) throw new Error('UNVERIFIED is the default, not a tag.');
         // A tag made in Zoho since the last sync is used as it is, not created twice.
         const tag = await withAccount(accountId, async (st, a) => (await sharedTags(st, a, address).catch(() => [])).find((t) => tagKey(t.name) === tagKey(name)) ?? createSharedTag(st, a, address, name, color));
         if (hasDatabase()) await sharedDb().then(async (db) => { const x = (await store.boxes(db, [accountId])).find((v) => v.address === address); if (x) await store.saveBox(db, accountId, address, { tags: [...x.tags.filter((t) => t.id !== tag.id), tag] }); }).catch((e) => console.warn('[aados] new tag not stored:', e instanceof Error ? e.message : e));

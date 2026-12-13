@@ -80,6 +80,7 @@ async function latest(force: boolean | "shop" | "purchases") {
   }
 }
 
+const workerStartedAt = Date.now();
 async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, known: store.StoredBox, force: boolean) {
   const db = await sharedDb(), start = Date.now();
   // Newest emails, until a page holds one we already have (the first time, the history walk loads the rest).
@@ -101,7 +102,9 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     }
     if (from === null) await store.markOthersRead(db, account.id, b.address, ids, start);
   }
-  if (force || added || start - known.tagsAt > LABELS_EVERY) {
+  // A previous worker may have excluded tags from the stored memberships.
+  // Refreshing the catalog alone cannot restore those message links.
+  if (force || added || start - known.tagsAt > LABELS_EVERY || (isShop(b.name) && known.tagsAt < workerStartedAt)) {
     try {
       const l = await track('labels', async job => {
         const result = await sharedLabels(state, account, b.address);
