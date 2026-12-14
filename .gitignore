@@ -40,3 +40,7 @@ coverage/
 
 # Local build and deployment logs
 build/
+
+# Private shared mailbox parser samples
+/parser-reports/*
+!/parser-reports/.aados-reports

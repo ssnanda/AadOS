@@ -2,6 +2,7 @@ import { receiptField, sameField, inSellerBlock } from '$lib/receipt-property';
 
 type Mail = {
   id: string; accountId: string; address: string; subject: string; from: string; summary: string; at: number;
+  manualTotal?: string;
   purchase?: { total: string; po: string; propertyAddress: string; vendor: string };
 };
 
@@ -18,7 +19,7 @@ export function receiptInfo(m: Mail) {
   const pickup = /\b(?:order|pick\s*up)\b/i.test(m.subject) ? m.subject.match(/#([a-z0-9-]*\d{5,})\b/i) : null;
   const number = (explicit || pickup)?.[1].toUpperCase() || '';
   const receipt = /\b(?:receipts?|e-?receipt|invoice)\b/i.test(m.subject) && !/\b(?:pending|ready for pickup|reminder)\b/i.test(m.subject);
-  const total = cleanField(m.purchase?.total);
+  const total = m.manualTotal || cleanField(m.purchase?.total);
   const amount = total ? Number(total.replace(/[$,\s]/g, '')) : NaN;
   const po = receiptField(cleanField(m.purchase?.po));
   const extracted = receiptField(cleanField(m.purchase?.propertyAddress));
@@ -28,10 +29,11 @@ export function receiptInfo(m: Mail) {
   const combined = sameField(po,property);
   const scope = JSON.stringify([m.accountId, m.address, brand || domain || vendor]);
   const key = number ? scope + ':' + number : '';
+  const correctionKey = key || JSON.stringify([m.accountId,m.address,'message',m.id]);
   // Equal amounts alone are weak evidence. Require the same order or a property and calendar day.
   const fingerprint = receipt && (key || (property && Number.isFinite(amount))) ?
     key || JSON.stringify([scope, property.toLowerCase(), amount, new Date(m.at).toDateString()]) : '';
-  return { vendor, uncertain, number, key, receipt, total, amount, property, po, combined, fingerprint };
+  return { correctionKey, vendor, uncertain, number, key, receipt, total, amount, property, po, combined, fingerprint };
 }
 
 export function propertySuggestions<T extends { name: string; id: string }>(m: Mail, tags: T[], applied: string[]) {

@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Shop status and parser corrections (owner verification pending)
+1. [x] All status restores the complete paginated Shop mailbox.
+2. [x] Store a manual total per vendor order or individual ungrouped message, independently of Parse.
+3. [x] Queue email samples on save and export automatically to a connected parser-reports folder.
+4. [x] Document the parser feedback workflow and check the changed source.
+
 ## Shop verification and preview (browser verification pending)
 1. [x] Put receipt labels beside subjects.
 2. [x] Wrap recipient addresses.

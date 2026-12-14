@@ -1,4 +1,6 @@
-import { json } from '@sveltejs/kit';
+import { randomUUID } from 'node:crypto';
+import { receiptInfo } from '../receipts';
+import { json, type RequestHandler } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
 import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
@@ -14,7 +16,7 @@ import { groupIn, isPaymentBox, isShopBox, layoutOf, PAYMENT_TAGS, SHOP_DEFAULT,
 // and changes are written to the stored copy as soon as Zoho accepted them.
 const s = (v: unknown, max = 300) => String(v ?? '').slice(0, max);
 
-export const POST = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request, locals }) => {
   const b = await request.json().catch(() => ({}));
   const op = s(b.op, 20), accountId = s(b.accountId), address = s(b.address).toLowerCase(), id = s(b.id);
   const fullState = await readState(), visible = scopeState(fullState, locals.user).accounts.filter((a) => a.provider === 'zoho' && !a.paused);
@@ -72,9 +74,16 @@ export const POST = async ({ request, locals }) => {
           boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
           ...(unreadOnly ? {} : { tags: tag && !unverified ? boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(tag)).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : unverified ? shopIds : undefined, who: s(b.who, 320) || undefined, members })
         });
+        const corrections = new Map<string,string>();
+        if (rows.length && boxes.some(x => isShopBox(x.name))) {
+          const keys = rows.map(row => receiptInfo(row).correctionKey);
+          const overrides = await db.query<{scope_key:string;total:string}>(`SELECT DISTINCT ON (scope_key) scope_key,total
+            FROM receipt_corrections WHERE scope_key = ANY($1::text[]) ORDER BY scope_key,id DESC`, [keys]);
+          for (const row of overrides.rows) corrections.set(row.scope_key,row.total);
+        }
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
         return json({
-          messages: rows.map((m) => ({ ...m, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
+          messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) : undefined, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
           waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
           dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)
@@ -82,6 +91,59 @@ export const POST = async ({ request, locals }) => {
       }
       case 'list': return json(await withAccount(accountId, (st, a) => sharedMessages(st, a, address, b.unreadOnly === true, Number(b.start) || 0, Math.min(200, Math.max(1, Number(b.limit) || 50)))));
       case 'search': { const q = s(b.q, 200).trim(); if (q.length < 2) throw new Error('Type at least 2 characters.'); return json(await withAccount(accountId, (st, a) => searchShared(st, a, address, q, b.unreadOnly === true))); }
+      case 'correctTotal':
+      case 'getReport':
+      case 'nextReport':
+      case 'reportWritten': {
+        if (!locals.user?.owner || !visible.some(a => a.id === accountId)) return json({error:'Owner access required.'},{status:403});
+        const db = await sharedDb();
+        const box = (await store.boxes(db,[accountId])).find(x => x.address === address && isShopBox(x.name));
+        if (!box) throw new Error('Select a Shop mailbox.');
+        if (op === 'getReport') {
+          const result = await db.query('SELECT report_id,report FROM receipt_corrections WHERE account_id=$1 AND address=$2 AND report_id=$3',[accountId,address,s(b.reportId)]);
+          return json({item:result.rows[0] ?? null},{headers:{'cache-control':'no-store'}});
+        }
+        if (op === 'nextReport') {
+          const result = await db.query('SELECT report_id,report FROM receipt_corrections WHERE account_id=$1 AND address=$2 AND NOT exported ORDER BY id LIMIT 1',[accountId,address]);
+          return json({item:result.rows[0] ?? null},{headers:{'cache-control':'no-store'}});
+        }
+        if (op === 'reportWritten') {
+          await db.query('UPDATE receipt_corrections SET exported=true WHERE account_id=$1 AND address=$2 AND report_id=$3',[accountId,address,s(b.reportId)]);
+          return json({ok:true});
+        }
+        if (typeof b.amount !== 'string' || !/^\d{1,9}(?:\.\d{1,2})?$/.test(b.amount)) throw new Error('Enter a valid dollar amount.');
+        const total = Number(b.amount).toLocaleString('en-US',{style:'currency',currency:'USD'});
+        const original = await store.message(db,accountId,address,id);
+        if (!original) throw new Error('Message unavailable. Refresh and retry.');
+        const source = {...original,accountId,address};
+        const order = receiptInfo(source);
+        if (order.correctionKey !== b.key) throw new Error('Order changed. Refresh before correcting the total.');
+        // Reconstruct membership from stored mail, never from client-supplied email content.
+        const rows = [source];
+        if (order.number) {
+          const result = await store.feed(db,{boxes:[box],text:order.number,limit:100});
+          if (result.more) throw new Error('Too many order matches to report safely.');
+          rows.push(...result.rows.filter(m => m.id !== id && receiptInfo(m).key === order.key));
+        }
+        const messages = await withAccount(accountId,async (state,account) => {
+          const samples = [];
+          for (const m of rows) {
+            let body;
+            try { body = await sharedBody(state,account,address,m.id,m); }
+            catch { body = {html:'',text:'',note:'Body unavailable'}; }
+            samples.push({id:m.id,subject:m.subject,from:m.from,to:m.to,at:m.at,summary:m.summary,parsed:m.purchase ?? null,body});
+          }
+          return samples;
+        });
+        const reportId = randomUUID();
+        const missing = messages.filter(m => !m.body.html && !m.body.text).length;
+        const report = JSON.stringify({version:1,reportId,created:new Date().toISOString(),address,sourceId:id,
+          order:order.number || null,correctedTotal:total,messages},null,2);
+        // One immutable record stores both the override and its pending export.
+        await db.query('INSERT INTO receipt_corrections (account_id,address,scope_key,total,report_id,report) VALUES ($1,$2,$3,$4,$5,$6)',
+          [accountId,address,order.correctionKey,total,reportId,report]);
+        return json({total,missing,count:messages.length,reportId});
+      }
       case 'parseReceipt': {
         if (!visible.some(a => a.id === accountId)) throw new Error('Account not found.');
         const box = (await store.boxes(await sharedDb(), [accountId])).find(x => x.address === address);

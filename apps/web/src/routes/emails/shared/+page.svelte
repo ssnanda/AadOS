@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { connectReports, reportWriter } from './report-folder';
   import { inSellerBlock } from '$lib/receipt-property';
   import { filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
   import { onMount, untrack, tick } from 'svelte';
@@ -10,6 +11,7 @@
   import { asanaApi } from '$lib/asana-client';
   import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
+  const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
   let { data }: { data: PageData } = $props();
 
   // Every email carries its own mailbox, so one list can hold one mailbox or all of them. `id` is unique across
@@ -30,7 +32,7 @@
     if (p) return p.total || p.po || p.propertyAddress ? receiptStates.parsed : receiptStates.missing;
     return m.supportedReceipt ? receiptStates.pending : receiptStates.skipped;
   }
-  type Raw = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; supportedReceipt?: boolean; purchase?: Purchase };
+  type Raw = { manualTotal?: string; id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; supportedReceipt?: boolean; purchase?: Purchase };
   type Msg = Raw & Ref & { mid: string; box: string };
   const bk = (r: Ref) => `${r.accountId}|${r.address}`;
   const call = (m: Msg) => ({ accountId: m.accountId, address: m.address, id: m.mid });
@@ -131,7 +133,7 @@
     remember();
   });
   function keyAction(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || compose || asanaFor || filesDialog?.open || suggestionDialog?.open) return;
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || compose || asanaFor || filesDialog?.open || suggestionDialog?.open || correctionDialog?.open) return;
     if (e.key === 'Escape') {
       if (menu) menu = '';
       else if (preview) preview = null;
@@ -287,10 +289,12 @@
     && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
   let review = $state(emptyReview());
   let expanded = $state<string[]>([]);
-  const info = $derived(new Map(msgs.map(m => [m.id, receiptInfo(m)])));
+  // The server keys ungrouped corrections by Zoho message id, not the composite UI id.
+  const rowInfo = (m: Msg) => receiptInfo({...m,id:m.mid});
+  const info = $derived(new Map(msgs.map(m => [m.id, rowInfo(m)])));
   const sellerAddresses = $state<Record<string,string>>({});
   function detailsOf(m: Msg) {
-    const d = info.get(m.id) ?? receiptInfo(m);
+    const d = info.get(m.id) ?? rowInfo(m);
     return d.property && !d.po && sellerAddresses[m.id] === d.property
       ? {...d, property:'', uncertain:true, fingerprint:d.key ? d.fingerprint : ''} : d;
   }
@@ -364,13 +368,118 @@
       return (review.ascending ? diff : -diff) || b.at - a.at;
     });
   });
-  function clearFilters() {
+  function clearFilters(allStatus = false) {
     review = emptyReview(); q = dateFilter = subjectFilter = '';
+    if (allStatus) { tab = 'all'; defaulted = false; review.grouped = false; expanded = []; }
     filter = {...NO_FILTER}; closeOpen(); resetSelection();
     fWho = fTag = ''; void loadList();
   }
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
+  let correctionDialog: HTMLDialogElement | undefined;
+  let editing = $state<Msg | null>(null), amountDraft = $state(''), correctionError = $state('');
+  let latestReport = $state(''), reportNote = $state(''), needsFolder = $state(false);
+  let syncingReports = $state(false);
+  function editTotal(m: Msg) {
+    editing = m;
+    correctionError = '';
+    const amount = detailsOf(m).amount;
+    amountDraft = Number.isFinite(amount) ? amount.toFixed(2) : '';
+    correctionDialog?.showModal();
+    void tick().then(() => {
+      const input = correctionDialog?.querySelector('input');
+      input?.focus(); input?.select();
+    });
+  }
+  type Report = { report_id: string; report: string };
+  async function downloadReport() {
+    if (!sel || !latestReport) return;
+    try {
+      const {item} = await api('getReport',{...sel,reportId:latestReport}) as {item:Report|null};
+      if (!item) throw new Error('Report unavailable.');
+      const url = URL.createObjectURL(new Blob([item.report],{type:'application/json'}));
+      const link = document.createElement('a');
+      link.href = url; link.download = 'receipt-' + item.report_id + '.json'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url),30000);
+    } catch (e) { notice = (e as Error).message; }
+  }
+  let exportChain = Promise.resolve();
+  function syncReports(box: Ref) {
+    const key = bk(box);
+    exportChain = exportChain.then(async () => {
+      if (scopeKey() !== key) return;
+      syncingReports = true;
+      try {
+        let writer: Awaited<ReturnType<typeof reportWriter>> | undefined;
+        let saved = 0;
+        while (scopeKey() === key) {
+          const {item} = await api('nextReport',box) as {item:Report|null};
+          if (scopeKey() !== key || !item) break;
+          if (!latestReport) latestReport = item.report_id;
+          writer ??= await reportWriter();
+          if (!writer) {
+            needsFolder = true;
+            reportNote = 'Report queued';
+            return;
+          }
+          await writer(item.report_id,item.report);
+          await api('reportWritten',{...box,reportId:item.report_id});
+          saved++;
+        }
+        if (saved && scopeKey() === key) {
+          reportNote = 'Saved to parser-reports';
+          needsFolder = false;
+        }
+      } catch {
+        if (scopeKey() === key) {
+          needsFolder = true;
+          reportNote = 'Local export pending';
+        }
+      } finally { syncingReports = false; }
+    });
+    return exportChain;
+  }
+  async function linkFolder() {
+    if (!sel) return;
+    const box = sel;
+    try {
+      await connectReports();
+      needsFolder = false;
+      reportNote = 'Folder connected';
+      await syncReports(box);
+    } catch (e) { if ((e as Error).name !== 'AbortError') notice = (e as Error).message; }
+  }
+  $effect(() => {
+    if (!shop || !sel || !canCorrect) return;
+    const box = {accountId:sel.accountId,address:sel.address};
+    untrack(() => {
+      latestReport = ''; reportNote = ''; needsFolder = false;
+      void syncReports(box);
+    });
+  });
+  async function correctTotal() {
+    const m = editing;
+    if (!m || busy) return;
+    const amount = amountDraft.trim().replace(/^\$\s*/,'');
+    if (!/^(?:\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?$/.test(amount)) {
+      correctionError = 'Use dollars and up to two decimal places.';
+      return;
+    }
+    const key = detailsOf(m).correctionKey;
+    busy = true; correctionError = '';
+    try {
+      const result = await api('correctTotal',{...call(m),key,amount:amount.replace(/,/g,'')});
+      for (const row of new Set([...msgs,...unreadList,m,...(open ? [open] : [])])) {
+        if (rowInfo(row).correctionKey === key) row.manualTotal = result.total;
+      }
+      correctionDialog?.close();
+      latestReport = result.reportId;
+      reportNote = 'Report saved';
+      if (result.missing) notice = result.missing + ' of ' + result.count + ' email bodies unavailable. Report includes their summaries.';
+      void syncReports({accountId:m.accountId,address:m.address});
+    } catch (e) { correctionError = (e as Error).message; }
+    finally { busy = false; }
+  }
   const subtotal = $derived(filteredTotal(matchingMsgs.map(detailsOf)));
   const pageMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
   // Group only rows the current filters and page expose. Hidden children are never selected implicitly.
@@ -444,7 +553,7 @@
   // Reuse the object we already have for an email, so every list shows the same tags and read state.
   function adopt(raw: (Raw & Ref & { box: string })[]): Msg[] {
     const known = new Map([...unreadList, ...msgs, ...(open ? [open] : [])].map((m) => [m.id, m])), out = new Map<string, Msg>();
-    for (const r of raw) { const id = `${bk(r)}|${r.id}`, x = known.get(id); if (x) { x.unread = r.unread; x.purchase = r.purchase; x.supportedReceipt = r.supportedReceipt; if (r.tags) { x.tags = r.tags; x.assignees = r.assignees; } } out.set(id, x ?? { ...r, mid: r.id, id }); }
+    for (const r of raw) { const id = `${bk(r)}|${r.id}`, x = known.get(id); if (x) { x.unread = r.unread; x.purchase = r.purchase; x.manualTotal = r.manualTotal; x.supportedReceipt = r.supportedReceipt; if (r.tags) { x.tags = r.tags; x.assignees = r.assignees; } } out.set(id, x ?? { ...r, mid: r.id, id }); }
     return [...out.values()];
   }
   // Bulk: tick emails, then act on them all (one Zoho call per email, four at a time).
@@ -923,7 +1032,7 @@
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
   function shopVendor(sender: string, junk = false) {
-    const status = junk ? '' : filter.junk ? unsetKey : fTag; // a vendor keeps the status; Junk looks at every status
+    const status = junk ? '' : fTag; // a vendor keeps the status; Junk looks at every status
     q = ''; filter = { ...NO_FILTER, sender, junk }; fWho = ''; fTag = status; tab = 'all'; picked = []; closeOpen(); next = null;
     void loadList();
   }
@@ -1073,6 +1182,19 @@
 <svelte:head><title>Shared mailboxes · AadOS</title></svelte:head>
 <AppShell title="Shared mailboxes">
 <main>
+  <dialog class="suggestions correction" bind:this={correctionDialog} oncancel={(event) => { if (busy) event.preventDefault(); }}>
+    {#if editing}
+      {@const d = detailsOf(editing)}
+      <form onsubmit={(e) => { e.preventDefault(); void correctTotal(); }}>
+        <h3>{d.number ? 'Order #' + d.number : editing.subject}</h3>
+        <label>Correct total ($)<input inputmode="decimal" required bind:value={amountDraft} placeholder="0.00"></label>
+        <small>{d.number ? 'Applies to matching emails for this order.' : 'Applies to this email.'} Saves a private parser report.</small>
+        {#if correctionError}<p class="warning" role="alert">{correctionError}</p>{/if}
+        <footer><button type="button" disabled={busy} onclick={() => correctionDialog?.close()}>Cancel</button>
+          <button class="verify" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></footer>
+      </form>
+    {/if}
+  </dialog>
   <dialog bind:this={suggestionDialog} class="suggestions">
     <h3>Review property tags</h3>
     {#each proposals as p (p.m.id + ':' + p.tag.id)}
@@ -1127,18 +1249,20 @@
           <small aria-live="polite">Page {pageIndex + 1}</small>
           <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
         {/if}
-        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = unsetKey; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
-        {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
+        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
+        {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">
+          {#if shop}<button class="tile" style="--c:#3157de" class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title="Clear all filters and show individual emails" onclick={() => clearFilters(true)}><span>All status</span></button>{/if}
+          {#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
         {#if review.query}<button class="chip" onclick={() => { review.query = ''; resetSelection(); }}>{review.query} ×</button>{/if}
-        {#if fWho || fTag || dateFilter || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={clearFilters}>Clear filters</button>{/if}
+        {#if fWho || fTag || dateFilter || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
       </nav>
       {#if shop}
         <div class="review">
           <small>{history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded'} · {matchingMsgs.length}</small>
-          <strong class="subtotal" title="One amount per identified order. Receipts take priority. Unlinked messages count separately.">Total {subtotal.value}</strong>
+          <strong class="subtotal" title="One amount per identified order. Receipts take priority. Unlinked messages count separately.">{subtotal.conflicts && !subtotal.counted ? 'Total unresolved' : 'Total ' + subtotal.value}</strong>
           {#if subtotal.conflicts}<small class="warning">{subtotal.conflicts} conflicting totals excluded</small>{/if}
           {#if subtotal.missing}<small class="muted">{subtotal.missing} without amounts</small>{/if}
           {#each quickKeys as key (key)}
@@ -1151,6 +1275,11 @@
           <button aria-label="Reverse sort" onclick={() => { review.ascending = !review.ascending; resetSelection(); }}>{review.ascending ? '↑' : '↓'}</button>
           <button title="J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close" aria-label="Keyboard shortcuts" onclick={() => (notice = 'J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close')}>⌨</button>
           <button onclick={() => suggest(picked.length ? pickedMsgs : visibleMsgs)} disabled={busy}>Review suggestions</button>
+          {#if canCorrect && (reportNote || latestReport)}
+            <small aria-live="polite">{syncingReports ? 'Saving report…' : reportNote}</small>
+            {#if needsFolder}<button onclick={linkFolder} disabled={syncingReports} title="Choose /Users/sandip/Projects/aados/parser-reports">Save to project</button>{/if}
+            {#if latestReport}<button class="link" onclick={downloadReport}>Download report</button>{/if}
+          {/if}
           {#if pdfProgress}<small>{pdfProgress}</small>{/if}
         </div>
       {/if}
@@ -1162,6 +1291,7 @@
               <input class="amount" type="number" step="0.01" aria-label={bound + ' amount'} placeholder={bound === 'min' ? 'Min $' : 'Max $'} value={review[bound]} oninput={(e) => { review[bound] = e.currentTarget.value; resetSelection(); }}>
             {/each}
           {/if}
+          {#if shop && canCorrect}<button onclick={linkFolder} disabled={syncingReports}>Connect parser-reports folder</button>{/if}
           <button onclick={saveView}>Save view</button>
           {#each saved as item (item.name)}
             <button onclick={() => { closeOpen(); resetSelection(); restore(item.view); void loadList(); }}>{item.name}</button>
@@ -1228,7 +1358,9 @@
             {@const indicator = receiptIndicator(m)}
             <div class="purchase">
               {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
-              {#if d.total}<i class="total" title="Total">{d.total}</i>{/if}
+              {#if shop && canCorrect}
+                <button class="total" title={'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'} {m.manualTotal ? '· Manual' : '✎'}</button>
+              {:else if d.total}<i class="total" title="Total">{d.total}</i>{/if}
               {#if d.po && !d.combined}<i><b>PO</b> {d.po}</i>{/if}
               {#if d.property}
                 <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>{d.combined ? 'PO / Property' : 'Property'}</b> {d.property}</button>
@@ -1298,7 +1430,10 @@
           <div class="purchase">
             <strong>{r.vendor}</strong>
             {#if r.number}<i><b>Order</b> #{r.number}</i>{/if}
-            {#if r.total}<i class="total">Total {r.total}</i>{:else}<strong class="warning">Missing total</strong>{/if}
+            {#if shop && canCorrect}
+              <button class="total" disabled={busy} onclick={() => editTotal(o)}>{r.total ? 'Total ' + r.total : 'Add total'} ✎</button>
+              {#if o.manualTotal}<small>Manual · Parsed {o.purchase?.total || 'missing'}</small>{/if}
+            {:else if r.total}<i class="total">Total {r.total}</i>{:else}<strong class="warning">Missing total</strong>{/if}
             {#if r.po && !r.combined}<i><b>PO</b> {r.po}</i>{:else if !r.po}<small class="muted">No PO</small>{/if}
             {#if r.property}<i><b>{r.combined ? 'PO / Property' : 'Property'}</b> {r.property}</i>
             {:else}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
@@ -1384,7 +1519,9 @@
   .tag:hover .remove,.tag:focus-within .remove{opacity:1}
   @media(hover:none){.remove{opacity:1}}
   .purchase{align-items:center}
-  .purchase i.total{color:#11633c;background:#effaf3;border-color:#bde3cb;min-width:76px;text-align:right;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums}
+  .correction{max-width:420px}
+  .correction input{font-size:18px;min-width:0;width:150px;padding:6px;border:1px solid #bcc9df;border-radius:6px}
+  .purchase i.total,.purchase button.total{color:#11633c;background:#effaf3;border-color:#bde3cb;min-width:76px;text-align:right;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums}
   .purchase button{color:#43516c;background:#eef3ff;border-color:#bdccee;padding:2px 7px;overflow-wrap:anywhere}
   .purchase button b{color:#3157de}
   .columns.filterbar .select-all span:last-child{display:flex;gap:5px;align-items:center;height:30px;color:#53607a;text-transform:none}
