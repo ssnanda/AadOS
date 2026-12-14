@@ -1,9 +1,15 @@
 # AadOS — email-first delivery roadmap
 
+## Shared email list and reader (browser verification pending)
+1. [x] Right-align Zoho tags above bordered Total, PO and Property values.
+2. [x] Enlarge the Tag action and move it left.
+3. [x] Remove the one-line body preview.
+4. [x] Add filterable Date, Subject and Zoho Tags columns.
+5. [x] Keep tag search results visible outside the reader toolbar.
+
 ## Shared email header (browser verification pending)
-1. [x] Align Tag at the right edge.
-2. [x] Show Preview in bold red on the sender line.
-3. [x] Show the recipient beside the sender.
+1. [x] Show Preview in bold red on the sender line.
+2. [x] Show the recipient beside the sender.
 
 ## Jobs and iOS mail follow-up
 1. [x] Run individual jobs without confirmation. Keep bulk prompts.

@@ -89,6 +89,7 @@
     if (first) { const want = data.box ? accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => x.address === data.box && (!data.account || x.accountId === data.account)) : undefined; void choose(want ?? null, SHARED_GROUPS.some((g) => g.id === data.group) ? data.group : group); }
   }
   async function choose(b: (Ref & { name: string }) | null, g = group) {
+    dateFilter = subjectFilter = '';
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
     if (defaulted) { tab = 'unread'; defaulted = false; }
@@ -169,7 +170,14 @@
   type Cursor = { at: number; id: string };
   let cursors = $state<Cursor[]>([]);
   let unreadPage = $state(0);
-  const matchingMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)));
+  let dateFilter = $state('');
+  let subjectFilter = $state('');
+  function resetSelection() { unreadPage = 0; picked = []; }
+  const dateNeedle = $derived(dateFilter.trim().toLowerCase());
+  const subjectNeedle = $derived(subjectFilter.trim().toLowerCase());
+  const matchingMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)
+    && (!dateNeedle || when(m.at).toLowerCase().includes(dateNeedle))
+    && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
   const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
@@ -720,9 +728,8 @@
         {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = unsetKey; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}</nav>
       {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">{#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
       {#if loaded}<div class="filterbar">
-        {#if scopeTags.length}<label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>{/if}
         <label><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
-        {#if fWho || fTag}<button class="link" onclick={() => setFilter('', '')}>Clear</button>{/if}
+        {#if fWho || fTag || dateFilter || subjectFilter}<button class="link" onclick={() => { dateFilter = subjectFilter = ''; setFilter('', ''); }}>Clear</button>{/if}
       </div>{/if}
       {#if status}<small class="muted cnote">{status}</small>{/if}
       {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
@@ -736,36 +743,58 @@
           <button class="link" onclick={() => (picked = [])}>Clear</button>{#if busy}<small class="muted">Updating…</small>{/if}
         {:else}<small class="muted">Select all shown</small>{/if}</div>{/if}
       {#if (loading || loadingBoxes) && !visibleMsgs.length}<p class="muted pad">Loading…</p>{/if}
+      {#if loaded}
+        <div class="columns filterbar">
+          <span>Actions</span>
+          <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
+          <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
+          <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
+        </div>
+      {/if}
       <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}{@const guesses = guessesFor(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
+        <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
+            <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
+        </div>
+        <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
         <div class="cell">
+          <button class="row subj" onclick={() => show(m)}>{m.subject}</button>
           <div class="r1">
-            <button class="row sender" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time><b>{m.from || '—'}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+            <button class="row sender" onclick={() => show(m)}><b>{m.from || '—'}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
             {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
-            {#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}
-            <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(false)}{/if}</span>
           </div>
-          <button class="row" onclick={() => show(m)}><span class="subj">{m.subject}</span><span class="sum">{m.summary}</span>{#if canParse(m) || m.purchase}
-            {@const indicator = receiptIndicator(m)}
-            <span class="purchase">{#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>{/if}
-            {#if m.purchase}{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}{/if}</span>{/if}</button>
           {#if !sel || m.threadCount > 1}
             <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}</div>
           {/if}
         </div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+        <div class="details">
+            {#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}
+          {#if canParse(m) || m.purchase}
+            {@const indicator = receiptIndicator(m)}
+            <button class="row" onclick={() => show(m)}>
+            <span class="purchase">{#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>{/if}
+            {#if m.purchase}{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}{/if}</span></button>
+          {/if}
+        </div>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || dateFilter || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
         <div class="acts">
           <div class="grp"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>&amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>&amp; close</button></div></div>
-          <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.length} ({o.tags.length}){/if}</button>{#if menu === 'tag'}{@render tagMenu(false)}{/if}</span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button>{#if menu === 'assign'}{@render assignMenu(false)}{/if}</span></div>
+          <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.length} ({o.tags.length}){/if}</button></span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button></span></div>
           <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
           <div class="grp"><button class:on={findOpen} onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button></div>
           {#if statusesFor(o.box).length}<div class="grp status">{#each statusesFor(o.box) as { key, name: label } (key)}<button class:active={hasStatus(o, key)} disabled={busy} onclick={() => setMailboxStatus(o, key)}>{label}</button>{/each}</div>{/if}
-        </div></header>
+        </div>
+        {#if menu === 'tag' || menu === 'assign'}
+          <div class="rel pane-menu">
+            {#if menu === 'tag'}{@render tagMenu(true)}{:else}{@render assignMenu(true)}{/if}
+          </div>
+        {/if}
+      </header>
       {#if o.tags.length}<div class="applied" aria-label="Zoho tags">{#each o.tags as id (id)}{@const tag = mailboxTag(o, id)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + id}</i>{/each}</div>{/if}
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>
@@ -806,14 +835,36 @@
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
   .cell{min-width:0;display:grid;gap:4px}.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.box-chip{background:#eef1ff;color:#3157de}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
-  ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 44px 44px minmax(0,1fr);gap:4px;align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
+  ul{list-style:none;margin:0;padding:0}li{align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .applied{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;overflow-wrap:anywhere}
   .row.sender{display:flex;align-items:center;gap:8px;max-width:100%}
   .sender .chip{min-width:0;max-width:min(45%,280px)}
-  .r1>.rel{margin-left:auto}
-  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 .meta{min-width:0;overflow-wrap:anywhere}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
-  .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}.sum{color:#8a95a8;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .list{container-type:inline-size}
+  li,.columns.filterbar{display:grid;grid-template-columns:190px 106px minmax(0,1fr) minmax(0,40%);gap:10px;padding-inline:10px}
+  .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
+  .columns input,.columns.filterbar select{width:100%;min-width:0;max-width:none;box-sizing:border-box;height:30px;border:1px solid #d9dfeb;border-radius:7px;padding:4px 8px;font-size:12px}
+  .columns>span{align-self:center;font-size:11px;color:#53607a;font-weight:700}
+  .actions{display:flex;align-items:center;gap:4px}
+  .actions .pick{margin:0}
+  .actions .addtag{font-size:14px;padding:7px 10px;background:#eef3ff;border:1px solid #b9caf5;color:#264bc3}
+  .actions .rel{position:static}
+  .actions{position:relative}
+  .details{display:grid;gap:4px;overflow-wrap:anywhere}
+  .details .meta,.purchase{justify-content:flex-end}
+  .purchase i{border:1px solid #bdccee}
+  @container (max-width:760px){
+    li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+    .cell,.details,.columns.filterbar label:last-child{grid-column:1/-1}
+    .columns.filterbar{grid-template-columns:1fr 1fr}
+    .columns>span{display:none}
+  }
+  @container (max-width:330px){
+    li{grid-template-columns:minmax(0,1fr)}
+    .actions{flex-wrap:wrap}
+  }
+  .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.date time{color:#485879;font-size:12px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
+  .subj{overflow-wrap:anywhere;text-align:left;display:block;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}
   .receipt-dot{display:inline-block;width:11px;height:11px;border-radius:50%;align-self:center;cursor:help;margin:3px 2px;flex:none}
   .bulk{flex-wrap:wrap}.bulk .parse{background:#3157de;color:white;border-color:#3157de}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:11px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
@@ -823,6 +874,7 @@
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px 0 0 7px}.pair .alt{border-radius:0 7px 7px 0;border-left-width:0;font-size:12px;opacity:.85}.pair .alt:hover{opacity:1}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.messageBody.compact>iframe.emailBody{flex:0 0 140px;min-height:80px}.messageBody.empty>.atts{border-bottom:0}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;color:var(--c);border:1px dashed color-mix(in srgb,var(--c) 55%,#fff);background:color-mix(in srgb,var(--c) 7%,#fff);white-space:nowrap;cursor:pointer}.guess:hover{background:color-mix(in srgb,var(--c) 18%,#fff)}
+  .pane-menu{grid-column:1/-1;height:0;justify-self:start;width:100%}.pane-menu .menu{max-width:100%;box-sizing:border-box;max-height:min(360px,55vh)}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
   .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:7px;padding:8px 12px;border-bottom:1px solid #eef0f5;flex:none}.tile{display:grid;gap:1px;text-align:left;padding:7px 10px;border-radius:10px;border-left:4px solid var(--c);min-width:0}.tile b{font-size:19px;line-height:1.15;color:var(--c)}.tile span{font-size:10px;font-weight:800;letter-spacing:.3px;color:#5b6a86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile:hover{background:color-mix(in srgb,var(--c) 6%,#fff)}.tile.on{background:color-mix(in srgb,var(--c) 14%,#fff);border-color:var(--c)}
