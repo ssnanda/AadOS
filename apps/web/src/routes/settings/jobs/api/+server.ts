@@ -23,10 +23,11 @@ const triggers: Record<string,string> = {
   labels: 'On new mail or every 30 min during sync', history: 'Daily · resumes after sync',
   finance: 'Cycle 2 · After calendar, if due', asana: 'Cycle 3 · After price check',
   digest: 'Cycle 4 · After Asana, if due', live: 'Folder opens or refreshes',
+  invoice: 'Message opened', insurance: 'Message opened', leads: 'Message opened',
   unverifiedReceipts: 'On demand', full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
   contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
 };
-const order = ['shared','labels','history','live','full','purchases','shop','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','mirror'];
+const order = ['shared','labels','history','live','full','invoice','insurance','leads','purchases','shop','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','mirror'];
 function jobs() {
   const list: { id: string; name: string; cadence: string; unit: string; run: (() => Promise<unknown> | void) | null; next: number; group: string }[] = [];
   function add(id: string, name: string, cadence: string, unit: string, run: (() => Promise<unknown> | void) | null, group = id) {
@@ -41,7 +42,10 @@ function jobs() {
   }, 'shared');
   add('shared','Download new Zoho shared mail','Includes read status','mailboxes', () => syncShared(true), 'shared');
   add('labels','Refresh Zoho tags and assignees','During shared mail sync','labeled', () => syncShared(true), 'shared');
-  add('purchases','Extract receipt totals, POs and property addresses',enrichmentYear + ' · up to 12','checked', () => runEnrichment('purchases', true, false, retryOnly.get('purchases')), 'shared');
+  add('invoice','Invoice · Parse invoice number, balance and due date','Invoice · Z-Invoice','parsed', null);
+  add('insurance','Insurance · Identify coverage and insured property','Insurance · Z-Insurance','parsed', null);
+  add('leads','Leads · Extract prospect contact details','Shared Leads','parsed', null);
+  add('purchases','Shop & Invoice · Extract vendor receipt totals, POs and addresses',enrichmentYear + ' · up to 12','checked', () => runEnrichment('purchases', true, false, retryOnly.get('purchases')), 'shared');
   add('unverifiedReceipts','Recheck all UNVERIFIED Shop receipts','All years · includes previous attempts','processed', parseUnverifiedShop, 'shared');
   add('history','Reconcile stored mail with Zoho history','Shared mailboxes','rows', () => runHistory(true), 'shared');
   add('live','Download new regular inbox mail','Open folder · Run now checks inboxes','', async () => {

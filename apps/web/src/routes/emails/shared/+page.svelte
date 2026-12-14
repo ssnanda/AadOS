@@ -10,7 +10,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
   let { data }: { data: PageData } = $props();
@@ -49,7 +49,7 @@
   let msgs = $state<Msg[]>([]), next = $state<{ at: number; id: string } | null>(null), loading = $state(false), notice = $state('');
   let open = $state<Msg | null>(null), body = $state<{ html: string; text: string; note: string } | null>(null);
   let asanaFor = $state<{ name: string; notes: string; day: string } | null>(null);
-  let compose = $state<(Ref & { name: string; mine: string; to: string; subject: string; text: string; from: string }) | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
+  let compose = $state<(Ref & { name: string; mine: string; residential?: boolean; to: string; subject: string; text: string; from: string }) | null>(null), findOpen = $state(false), findTerm = $state(''), moreOpen = $state(false);
   let q = $state(''), searchInfo = $state(''), showFilters = $state(false);
   const NO_FILTER = { sender: '', from: '', to: '', attachments: false, junk: false };
   const SHOP_VENDORS = [{ label: "Lowe's", sender: 'lowes' }, { label: 'HD', sender: 'homedepot' }, { label: 'F&D', sender: 'flooranddecor' }];
@@ -545,7 +545,7 @@
   const tagTiles = $derived(scopeTags);
   const shop = $derived(sel && norm(sel.name) === 'shop');
   const statusesFor = (box: string) => norm(box) === 'shop' ? SHOP_STATUSES : isPaymentBox(box) ? PAYMENT_STATUSES : [];
-  const visibleStatusTags = $derived(shop ? SHOP_STATUSES : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  const visibleStatusTags = $derived(shop ? SHOP_STATUSES : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : sel && mailboxParser(sel.name) ? [] : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
   const secondaryTagLabel = 'Zoho tags';
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
@@ -956,11 +956,24 @@
     const todo = list.filter((m) => !ready.has(m.id) && !pending.has(m.id));
     for (let i = 0; i < todo.length; i += 2) await Promise.allSettled(todo.slice(i, i + 2).map(fetchBody));
   }
+  let parsedMail = $state<Record<string, string[][]>>({});
+  const parsingMail = new Set<string>();
+  async function loadMailboxDetails(m: Msg) {
+    if (!mailboxParser(m.box) || parsedMail[m.id] || parsingMail.has(m.id)) return;
+    parsingMail.add(m.id);
+    try {
+      const content = await fetchBody(m).catch(() => null);
+      parsedMail[m.id] = await api('mailboxDetails', { ...call(m), text: content?.text || bodyText(content) || m.summary });
+    } catch {
+      if (open?.id === m.id) notice = 'Could not read mailbox details.';
+    } finally { parsingMail.delete(m.id); }
+  }
   async function show(m: Msg) {
     focusId = m.id;
     if (open && held[open.id] !== undefined) held[open.id] = Date.now();
     open = m; menu = '';
     void loadAtts(m);
+    void loadMailboxDetails(m);
     void loadMeta(m);
     const cached = ready.get(m.id);
     body = cached ?? null;
@@ -1106,6 +1119,19 @@
   }
   async function bulkRead(read: boolean) { const list = pickedMsgs.filter((m) => m.unread === read); picked = []; await each(list, (m) => setRead(m, read)); }
   async function unread(m: Msg, closeAfter = false) { const after = closeAfter ? null : nextMessage(m); if (after) void show(after); else closeOpen(); await mark(m, false); }
+  let preparingResidential = $state(false);
+  const residentialBox = (m: Msg) => ['leads', 'invoice'].includes(norm(m.box));
+  async function residentialReply(m: Msg) {
+    preparingResidential = true;
+    try {
+      const draft = await api('residential', { accountId: m.accountId, address: m.address, sender: senderAddress(m), text: bodyText(body) });
+      if (open?.id !== m.id || compose) return;
+      compose = { accountId: m.accountId, address: m.address, name: m.box, mine: emailOf(m),
+        from: m.address, to: draft.to, subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
+        text: draft.template, residential: true };
+    } catch (e) { notice = (e as Error).message; }
+    finally { preparingResidential = false; }
+  }
   async function sendReply() {
     const c = compose; if (!c) return;
     try { await api('send', { accountId: c.accountId, address: c.address, from: c.from, to: c.to, subject: c.subject, text: c.text }); compose = null; notice = `Reply sent from ${c.from}.`; }
@@ -1355,7 +1381,12 @@
             {/each}
             {#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}
           </div>
-          {#if canParse(m) || m.purchase}
+          {#if mailboxParser(m.box) === 'insurance'}
+            {#if parsedMail[m.id]?.length}<div class="purchase">
+              {#each parsedMail[m.id] as [label, value]}{#if label === 'Coverage' || label === 'Property'}<i>{value}</i>{/if}{/each}
+            </div>{/if}
+          {/if}
+          {#if canParse(m)}
             {@const indicator = receiptIndicator(m)}
             <div class="purchase">
               {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
@@ -1402,7 +1433,11 @@
           {#if shop}<button class="verify" disabled={busy} onclick={() => verify(o,true)}>✓ Verify &amp; Next</button>{/if}
           <div class="grp"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>&amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>&amp; close</button></div></div>
           <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.length} ({o.tags.length}){/if}</button></span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button></span></div>
-          <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
+          <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>
+            {#if residentialBox(o) && emailOf(o).toLowerCase().endsWith('@intlord.com')}
+              <button disabled={preparingResidential || !body} onclick={() => residentialReply(o)}>{preparingResidential ? 'Loading…' : 'Reply with Residential'}</button>
+            {/if}
+            {#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
           <div class="grp"><button class:on={findOpen} onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button></div>
           {#if statusesFor(o.box).length}<div class="grp status">{#each statusesFor(o.box) as { key, name: label } (key)}<button class:active={hasStatus(o, key)} disabled={busy} onclick={() => setMailboxStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div>
@@ -1427,18 +1462,24 @@
             {/each}
           {/if}
         </div>
-        {#if readerInfo && (canParse(o) || o.purchase)}
+        {#if parsedMail[o.id]?.length}
+          <div class="purchase">
+            {#each parsedMail[o.id] as [label, value]}<i><b>{label}</b> {value}</i>{/each}
+          </div>
+        {/if}
+        {#if readerInfo && canParse(o)}
           {@const r = readerInfo}
+          {@const warn = !isPaymentBox(o.box)}
           <div class="purchase">
             <strong>{r.vendor}</strong>
             {#if r.number}<i><b>Order</b> #{r.number}</i>{/if}
             {#if shop && canCorrect}
               <button class="total" disabled={busy} onclick={() => editTotal(o)}>{r.total ? 'Total ' + r.total : 'Add total'} ✎</button>
               {#if o.manualTotal}<small>Manual · Parsed {o.purchase?.total || 'missing'}</small>{/if}
-            {:else if r.total}<i class="total">Total {r.total}</i>{:else}<strong class="warning">Missing total</strong>{/if}
-            {#if r.po && !r.combined}<i><b>PO</b> {r.po}</i>{:else if !r.po}<small class="muted">No PO</small>{/if}
+            {:else if r.total}<i class="total">Total {r.total}</i>{:else if warn}<strong class="warning">Missing total</strong>{/if}
+            {#if r.po && !r.combined}<i><b>PO</b> {r.po}</i>{:else if warn && !r.po}<small class="muted">No PO</small>{/if}
             {#if r.property}<i><b>{r.combined ? 'PO / Property' : 'Property'}</b> {r.property}</i>
-            {:else}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
+            {:else if warn}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
             {#if duplicateIds.has(o.id)}<strong class="warning">Possible duplicate</strong>{/if}
             {#if o.purchase?.outcome === 'failed'}<strong class="warning">Extraction failed</strong>{/if}
           </div>
@@ -1457,7 +1498,7 @@
     </section>{/if}
   </div>
   {#if asanaFor}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) asanaFor = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); createAsana(); }}><h3>Create Asana task</h3><input bind:value={asanaFor.name} aria-label="Title"><label class="rowl">Due <input type="date" bind:value={asanaFor.day}></label><textarea rows="8" bind:value={asanaFor.notes}></textarea><small class="muted">The message is marked read after the task is created.</small><div class="end"><button type="button" onclick={() => (asanaFor = null)}>Cancel</button><button class="primary">Create task</button></div></form></div>{/if}
-  {#if compose}{@const c = compose}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) compose = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); sendReply(); }}><h3>Reply</h3><label>From<select bind:value={compose.from}><option value={c.address}>{c.name} &lt;{c.address}&gt;</option>{#if c.mine && c.mine.toLowerCase() !== c.address}<option value={c.mine}>{c.mine} (you)</option>{/if}</select></label><label>To<input bind:value={compose.to}></label><label>Subject<input bind:value={compose.subject}></label><textarea rows="10" bind:value={compose.text} placeholder="Write your reply…"></textarea><div class="end"><button type="button" onclick={() => (compose = null)}>Discard</button><button class="send">Send</button></div></form></div>{/if}
+  {#if compose}{@const c = compose}<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) compose = null; }}><form class="sheet" onsubmit={(e) => { e.preventDefault(); sendReply(); }}><h3>{c.residential ? 'Reply with Residential' : 'Reply'}</h3><label>From<select bind:value={compose.from}><option value={c.address}>{c.name} &lt;{c.address}&gt;</option>{#if c.mine && c.mine.toLowerCase() !== c.address}<option value={c.mine}>{c.mine} (you)</option>{/if}</select></label><label>To<input required={c.residential} bind:value={compose.to}></label><label>Subject<input bind:value={compose.subject}></label><textarea rows="10" bind:value={compose.text} placeholder="Write your reply…"></textarea><div class="end"><button type="button" onclick={() => (compose = null)}>Discard</button><button class="send">Send</button></div></form></div>{/if}
 </main>
 </AppShell>
 

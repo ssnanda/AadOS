@@ -1,9 +1,12 @@
+import { parseMailbox } from '$lib/server/shared-mail-parser';
 import { randomUUID } from 'node:crypto';
 import { receiptInfo } from '../receipts';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
 import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
+import { residentialTemplateForAccount } from '$lib/server/mail-tools';
+import { extractContact } from '$lib/server/lead-contacts';
 import { sendZoho } from '$lib/server/zoho';
 import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { purchaseVendor } from '$lib/server/shared-purchase-parser';
@@ -150,6 +153,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (!box || !(isShopBox(box.name) || isPaymentBox(box.name))) throw new Error('Select a Shop or invoice message.');
         return json({ purchase: await withAccount(accountId, (st, a) => parseSharedReceipt(st, a, address, id)) });
       }
+      case 'mailboxDetails': {
+        return json(await withAccount(accountId, async (st, a) => {
+          const db = await sharedDb();
+          const box = (await store.boxes(db, [accountId])).find(x => x.address === address);
+          const message = await store.message(db, accountId, address, id);
+          if (!box || !message) throw new Error('Message unavailable.');
+          return parseMailbox(st, a, address, box.name, message, s(b.text, 100_000));
+        }));
+      }
       case 'body': {
         const stored = hasDatabase() ? await sharedDb().then((db) => store.message(db, accountId, address, id)).catch(() => null) : null;
         return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id, stored)));
@@ -191,6 +203,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         await withAccount(accountId, (st, a) => assignShared(st, a, address, id, { assigneeId, assigneeEmail: assigneeId ? undefined : email || undefined }));
         const known = email && hasDatabase() ? await sharedDb().then((db) => store.boxes(db, [accountId])).then((l) => l.find((x) => x.address === address)?.members.find((x) => x.email === email.toLowerCase())).catch(() => undefined) : undefined;
         await noteShared(accountId, address, id, { assignees: assigneeId ? [assigneeId] : email ? [known?.id || known?.email || '?'] : [] }); return json({ ok: true });
+      }
+      case 'residential': {
+        return json(await withAccount(accountId, async (st, a) => {
+          const box = (await sharedBoxes(st, a)).find((x) => x.address === address);
+          if (!box || !['leads', 'invoice'].includes(box.name.trim().toLowerCase())) throw new Error('Shared mailbox not found.');
+          const sender = s(b.sender, 320);
+          const to = /@([\w-]+\.)*rent\.com$/i.test(sender)
+            ? extractContact('', s(b.text, 100_000), sender).email || '' : sender;
+          return { to, template: await residentialTemplateForAccount(st, a) };
+        }));
       }
       case 'send': {
         if (!visible.find((a) => a.id === accountId)?.canSend) throw new Error('Allow changes for this Zoho account in Settings → Emails.');

@@ -24,6 +24,9 @@
       'Refresh each view using its connected mail account.',
       'Track scanned and added messages across views.'
     ] },
+    invoice: { scope: 'Invoice · Z-Invoice', steps: ['Read invoice references, amounts due and due dates from the message and PDFs.'] },
+    insurance: { scope: 'Insurance · Z-Insurance', steps: ['Check renters and property coverage, insured location, policy number and expiration.', 'Flag ambiguous certificates and unreadable PDFs for review.'] },
+    leads: { scope: 'Shared Leads', steps: ['Extract prospect name, email and phone from the message.'] },
     purchases: { scope: ['Shop', ...PAYMENT_BOXES.map(name => name.replace(/(^|-)[a-z]/g, part => part.toUpperCase()))].join(' · '), steps: [
       'Check unprocessed Lowe’s, Home Depot and Floor & Decor emails across all statuses.',
       'Read email bodies, supported PDFs and Floor & Decor receipt images.',
@@ -83,6 +86,7 @@
   };
   const blocks = [
     { title: 'Mail sync & history', ids: ['shared','labels','history','live','full'] },
+    { title: 'Shared mailbox parsers · on open', ids: ['invoice','insurance','leads'] },
     { title: 'Email enrichment · receipts & Shop tags', ids: ['purchases','shop','unverifiedReceipts'] },
     { title: 'Inbox rules & AI reviews', ids: ['rules','triage','digest'] },
     { title: 'Calendar, contacts & Asana', ids: ['calendar','contacts','asana'] },

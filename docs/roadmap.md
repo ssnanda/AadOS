@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Shared mailbox parsing (owner verification pending)
+1. [x] Preserve Shop receipt processing and warnings.
+2. [x] Separate Invoice and Leads reader fields and offer the existing Intlord Residential draft.
+3. [x] Parse Insurance and Z-Insurance coverage and insured property from mail and text PDFs.
+4. [x] Track Invoice/Z-Invoice, Insurance/Z-Insurance and Leads separately in Jobs on message open.
+
 ## Shop totals and email hover (owner verification pending)
 1. [x] Review report e92f931b-5312-4962-9d96-f51c4d297618 and prefer explicit Lowe’s totals over fees and card digits.
 2. [x] Preview View email on hover and keyboard focus without marking mail read.

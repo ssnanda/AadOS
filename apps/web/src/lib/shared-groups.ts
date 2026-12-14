@@ -113,3 +113,11 @@ export function guessPlaces<T extends { id: string; name: string }>(msg: { subje
   }
   return [...hits.values()].sort((a, b) => b.len - a.len).slice(0, 2).map((h) => h.tag);
 }
+
+export function mailboxParser(name: string) {
+  const box = key(name);
+  if (isPaymentBox(box)) return 'invoice';
+  if (['insurance', 'z-insurance', 'z-insurnace'].includes(box)) return 'insurance';
+  if (box === 'leads') return 'leads';
+  return null;
+}

@@ -123,19 +123,24 @@ async function loadResidentialTemplate(key: string) {
   let template = '';
   await updateStateDetached(async (s) => {
     const { account } = locate(s, key);
-    if (account.provider !== 'zoho') throw new Error('Residential templates are available for Zoho email.');
-    if (!account.email.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord mailboxes.');
-    const folder = account.folders.find((f) => f.name.toLowerCase() === 'templates' || f.type.toLowerCase() === 'templates');
-    if (!folder) throw new Error('No Zoho Templates folder was found for this account.');
-    const q = new URLSearchParams({ folderId: folder.id, start: '1', limit: '200' });
-    const page = await zohoRequest(s, account, 'GET', `/accounts/${encodeURIComponent(account.remoteId)}/messages/view?${q}`);
-    const row = (Array.isArray(page.data) ? page.data : []).find((m: Record<string, unknown>) => String(m.subject || '').localeCompare(RESIDENTIAL_TEMPLATE, undefined, { sensitivity: 'accent' }) === 0);
-    if (!row) throw new Error(`Couldn't find the saved Zoho template “${RESIDENTIAL_TEMPLATE}”.`);
-    const messageId = String(row.messageId || '');
-    const body = await zohoRequest(s, account, 'GET', `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folder.id)}/messages/${encodeURIComponent(messageId)}/content`);
-    template = htmlToText(String(body.data?.content || body.data?.htmlContent || '')).trim();
-    if (!template) throw new Error(`The saved Zoho template “${RESIDENTIAL_TEMPLATE}” is empty.`);
+    template = await residentialTemplateForAccount(s, account);
   });
+  return template;
+}
+
+export async function residentialTemplateForAccount(s: AadOSState, account: MailAccount) {
+  if (account.provider !== 'zoho') throw new Error('Residential templates are available for Zoho email.');
+  if (!account.email.toLowerCase().endsWith('@intlord.com')) throw new Error('Residential templates are available for Intlord mailboxes.');
+  const folder = account.folders.find((f) => f.name.toLowerCase() === 'templates' || f.type.toLowerCase() === 'templates');
+  if (!folder) throw new Error('No Zoho Templates folder was found for this account.');
+  const q = new URLSearchParams({ folderId: folder.id, start: '1', limit: '200' });
+  const page = await zohoRequest(s, account, 'GET', `/accounts/${encodeURIComponent(account.remoteId)}/messages/view?${q}`);
+  const row = (Array.isArray(page.data) ? page.data : []).find((m: Record<string, unknown>) => String(m.subject || '').localeCompare(RESIDENTIAL_TEMPLATE, undefined, { sensitivity: 'accent' }) === 0);
+  if (!row) throw new Error(`Couldn't find the saved Zoho template “${RESIDENTIAL_TEMPLATE}”.`);
+  const messageId = String(row.messageId || '');
+  const body = await zohoRequest(s, account, 'GET', `/accounts/${encodeURIComponent(account.remoteId)}/folders/${encodeURIComponent(folder.id)}/messages/${encodeURIComponent(messageId)}/content`);
+  const template = htmlToText(String(body.data?.content || body.data?.htmlContent || '')).trim();
+  if (!template) throw new Error(`The saved Zoho template “${RESIDENTIAL_TEMPLATE}” is empty.`);
   return template;
 }
 
