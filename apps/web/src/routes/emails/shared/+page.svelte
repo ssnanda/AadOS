@@ -290,7 +290,7 @@
   const subjectNeedle = $derived(subjectFilter.trim().toLowerCase());
   const baseMsgs = $derived(msgs.filter((m) => !queuedIds.includes(m.id) && stays(m) && inAge(m) && matches(m)
     && (!dateNeedle || when(m.at).toLowerCase().includes(dateNeedle))
-    && (!senderNeedle || m.from.toLowerCase().includes(senderNeedle))
+    && (!senderNeedle || [m.from, m.to || m.address].some(value => value.toLowerCase().includes(senderNeedle)))
     && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
   let review = $state(emptyReview());
   let expanded = $state<string[]>([]);
@@ -1370,7 +1370,7 @@
           <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
           <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
           <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
-          {#if invoiceList}<label><span>Sender</span><input type="search" placeholder="Filter loaded senders" bind:value={senderFilter} oninput={resetSelection}></label>{/if}
+          {#if invoiceList}<label><span>Sender : Inbox</span><input type="search" placeholder="Filter sender or recipient" bind:value={senderFilter} oninput={resetSelection}></label>{/if}
           <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
         </div>
       {/if}
@@ -1432,7 +1432,8 @@
         </div>
         {#if invoiceList}
           <button class="row sender invoiceSender" onclick={() => show(m)} title={m.from}>
-            <b>{m.from}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}
+            <b>{m.from}</b>
+            <span>{m.to ? 'To' : 'Inbox'} · {m.to || m.address}</span>
           </button>
         {/if}
         <div class="cell">
@@ -1447,12 +1448,20 @@
               {#if duplicateIds.has(m.id)}<small class="warning">Possible duplicate</small>{/if}
             </div>
           {/if}
-          <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
-          <div class="r1">
-            {#if !invoiceList}<button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>{/if}
-            <ViewEmail summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
-            {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
-          </div>
+          {#if invoiceList}
+            <ViewEmail subject={m.subject || '(No subject)'} unread={m.unread} summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
+          {:else}
+            <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
+          {/if}
+          {#if !invoiceList || m.attachments}
+            <div class="r1">
+              {#if !invoiceList}
+                <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+                <ViewEmail summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
+              {/if}
+              {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
+            </div>
+          {/if}
           {#if !sel || m.threadCount > 1}
             <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}</div>
           {/if}
@@ -1615,7 +1624,9 @@
   .details .meta,.purchase{justify-content:flex-start}
   .purchase i{border:1px solid #bdccee}
   .invoiceSender{align-self:start;overflow-wrap:anywhere;color:#455372}
-  .invoiceSender b{min-width:0}
+  .row.invoiceSender{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+  .invoiceSender span{font-size:12px;color:#596987}
+  .invoiceList .cell{align-self:stretch;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr}
   @container (min-width:761px){
     .invoiceList li,.invoiceList .columns.filterbar{grid-template-columns:88px 106px minmax(0,30fr) minmax(0,27fr) minmax(0,43fr)}
   }
