@@ -1,5 +1,13 @@
 # AadOS — email-first delivery roadmap
 
+## Shop receipt review (browser and Zoho verification pending)
+1. [x] Compact navigation, sticky headers, Date → Actions → Zoho Tags → Subject.
+2. [x] Show vendor names, receipt amounts, property filters and clickable tags.
+3. [x] Review suggested tags, verify and advance, show recent tags and support undo.
+4. [x] Filter and sort loaded receipts, save views and restore mailbox position.
+5. [x] Group orders, flag possible duplicate receipts and tag groups explicitly.
+6. [x] Add keyboard shortcuts and review the source.
+
 ## Shared mailbox layout (browser verification pending)
 1. [x] Narrow the mailbox sidebar and use SM NAC.
 2. [x] Remove the Assignment filter from Shop.

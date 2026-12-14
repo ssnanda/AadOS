@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
-  import { afterNavigate, replaceState } from '$app/navigation';
+  import { receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
+  import { onMount, untrack, tick } from 'svelte';
+  import { beforeNavigate, afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import AppShell from '$lib/components/AppShell.svelte';
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
@@ -73,7 +74,7 @@
     if (!res?.ok || b.error) throw new Error(b.error || `HTTP ${res?.status}`);
     return b;
   };
-  const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
   const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
@@ -86,12 +87,96 @@
   // has its own menu entry.
   const sides = $derived([...SHARED_GROUPS.filter((g) => g.id === (sel ? groupOf(sel.name) || group : group)).map((g) => ({ id: g.id as string, name: g.name as string })), { id: '', name: 'Other' }].map((g) => ({ ...g, boxes: sortBoxes(data.layout, allBoxes.filter((b) => groupOf(b.name) === g.id)) })).filter((g) => g.id || g.boxes.length));
   const inScope = (r: Ref & { box?: string }) => (sel ? bk(r) === bk(sel) : groupOf(r.box ?? allBoxes.find((b) => bk(b) === bk(r))?.name ?? '') === group);
+  let listPane = $state<HTMLElement>();
+  let toolsHeight = $state(0);
+  let focusId = $state(''), viewReady = $state(false);
+  const storageKey = (key: string) => JSON.stringify(['shared-v1',page.data.shell?.user?.name, key]);
+  function readLocal<T>(key: string, fallback: T): T {
+    try { return JSON.parse(localStorage.getItem(storageKey(key)) || 'null') ?? fallback; }
+    catch { return fallback; }
+  }
+  function storeLocal(key: string, value: unknown) {
+    try { localStorage.setItem(storageKey(key),JSON.stringify(value)); }
+    catch { notice = 'Browser storage unavailable.'; }
+  }
+  function viewState() {
+    return { tab, q, filter, fWho, fTag, dateFilter, subjectFilter, pageSize, review };
+  }
+  type View = ReturnType<typeof viewState>;
+  let saved = $state<{ name:string; view:View }[]>([]);
+  function restore(v: View) {
+    tab = v.tab; q = v.q; filter = {...v.filter}; fWho = shop ? '' : v.fWho; fTag = v.fTag;
+    dateFilter = v.dateFilter; subjectFilter = v.subjectFilter; pageSize = v.pageSize;
+    review = {...emptyReview(),...v.review,flags:[...v.review.flags]};
+    defaulted = false;
+  }
+  function saveView() {
+    const name = prompt('Save filters as')?.trim();
+    if (!name) return;
+    saved = [...saved.filter(v => v.name !== name),{ name, view:$state.snapshot(viewState()) }];
+    storeLocal('views:'+scopeKey(),saved);
+  }
+  function remember() {
+    if (!viewReady || loading) return;
+    storeLocal('position:'+scopeKey(),{view:viewState(),top:listPane?.scrollTop || 0,cursors,unreadPage,expanded});
+    storeLocal('last:'+(sel && groupOf(sel.name) || group),sel ? bk(sel) : '');
+  }
+  type Position = {view:View; top:number; cursors:Cursor[]; unreadPage:number; expanded:string[]};
+  beforeNavigate(({cancel}) => {
+    if (trashQueue.length) {
+      if (!confirm('Cancel pending moves to Trash and leave?')) { cancel(); return; }
+      for (const job of trashQueue) cancelTrash(job);
+    }
+    remember();
+  });
+  function keyAction(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || compose || asanaFor || filesDialog?.open || suggestionDialog?.open) return;
+    if (e.key === 'Escape') {
+      if (menu) menu = '';
+      else if (preview) preview = null;
+      else if (findOpen) findOpen = false;
+      else if (moreOpen) moreOpen = false;
+      else if (open) closeOpen();
+      else showFilters = false;
+      return;
+    }
+    if (busy || loading || menu || (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable],dialog'))) return;
+    const k = e.key.toLowerCase();
+    if (!['j','k','x','p','t','v'].includes(k) || e.repeat && !['j','k'].includes(k)) return;
+    const i = visibleMsgs.findIndex(m => m.id === (open?.id || focusId));
+    if (k === 'j' || k === 'k') {
+      const row = visibleMsgs[i < 0 ? 0 : i + (k === 'j' ? 1 : -1)];
+      if (!row) return;
+      focusId = row.id;
+      if (open) void show(row);
+      void tick().then(() => listPane?.querySelector('li.focused')?.scrollIntoView({block:'nearest'}));
+      return;
+    }
+    const m = open || visibleMsgs[i];
+    if (!m) return;
+    if (k === 'x') picked = picked.includes(m.id) ? picked.filter(id => id !== m.id) : [...picked,m.id];
+    if (k === 'p' && m.attachments) void previewFiles(m);
+    if (k === 't') toggleMenu(open ? 'tag' : 'row:'+m.id,[m]);
+    if (k === 'v' && shop) void verify(m,e.shiftKey);
+  }
+  function lastBox(g: string) {
+    const last = readLocal('last:'+g,'');
+    return allBoxes.find(x => bk(x) === last && groupOf(x.name) === g);
+  }
   async function loadBoxes() {
     const first = loadingBoxes;
     try { accounts = (await api('boxes')).accounts; } catch (e) { notice = (e as Error).message; } finally { loadingBoxes = false; }
-    if (first) { const want = data.box ? accounts.flatMap((a) => a.boxes.map((x) => ({ accountId: a.accountId, ...x }))).find((x) => x.address === data.box && (!data.account || x.accountId === data.account)) : undefined; void choose(want ?? null, SHARED_GROUPS.some((g) => g.id === data.group) ? data.group : group); }
+    if (first) {
+      const g = SHARED_GROUPS.some(x => x.id === data.group) ? data.group : group;
+      const want = data.box
+        ? allBoxes.find(x => x.address === data.box && (!data.account || x.accountId === data.account))
+        : lastBox(g);
+      await choose(want ?? null,g);
+    }
   }
   async function choose(b: (Ref & { name: string }) | null, g = group) {
+    remember();
+    viewReady = false; review = emptyReview(); expanded = []; focusId = ''; lastTags = [];
     dateFilter = subjectFilter = '';
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
@@ -103,6 +188,10 @@
     if (sel && isPaymentBox(sel.name) && !boxUnread) { defaulted = tab !== 'all'; tab = 'all'; fTag = 'unpaid'; }
     // Shop: UNVERIFIED, in Unread when there is any, else in All mail.
     else if (shop) { fTag = unsetKey; defaulted = !boxUnread; tab = boxUnread ? 'unread' : 'all'; }
+    const pos = readLocal<Position|null>('position:'+scopeKey(),null);
+    saved = readLocal('views:'+scopeKey(),[]);
+    recent = readLocal('recent',[]);
+    if (pos) restore(pos.view);
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -110,10 +199,21 @@
     if (sel) { u.searchParams.set('account', sel.accountId); u.searchParams.set('box', sel.address); }
     u.searchParams.set('group', (sel && groupOf(sel.name)) || group);
     if (u.search !== page.url.search) replaceState(u, {});
-    await loadList();
+    const key = scopeKey();
+    await loadList(pos?.cursors || []);
+    if (scopeKey() !== key) return;
+    unreadPage = pos?.unreadPage || 0;
+    expanded = pos?.expanded || [];
+    await tick();
+    if (listPane) listPane.scrollTop = pos?.top || 0;
+    viewReady = true;
   }
-  // The menu's SM NAC / SM Wozig entries land on that side's All list.
-  afterNavigate(({ to }) => { if (loadingBoxes || !to || to.url.searchParams.get('box')) return; const g = to.url.searchParams.get('group'); void choose(null, SHARED_GROUPS.some((x) => x.id === g) ? g! : SHARED_GROUPS[0].id); });
+  // Explicit mailbox URLs take priority. The group heading still opens all mailboxes.
+  afterNavigate(({ to }) => {
+    if (loadingBoxes || !to || to.url.searchParams.get('box')) return;
+    const g = SHARED_GROUPS.find(x => x.id === to.url.searchParams.get('group'))?.id ?? SHARED_GROUPS[0].id;
+    void choose(lastBox(g) ?? null,g);
+  });
 
   // Tabs: unread by age, non-overlapping, same windows as Emails (from the AadOS day start).
   type Tab = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
@@ -154,7 +254,7 @@
   type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number };
   let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
   let fWho = $state(''), fTag = $state(''); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
-  function setFilter(who: string, tag: string) { unreadPage = 0; fWho = who; fTag = tag; picked = []; if (history(tab)) void loadList(); }
+  function setFilter(who: string, tag: string) { resetSelection(); fWho = who; fTag = tag; if (history(tab)) void loadList(); }
   /** Status tile: click to filter, again to clear. No Status emails carry none, so from there it opens All mail. */
   function pickStatus(key: string) { if (shop && filter.junk) filter.junk = false; const tag = fTag === key ? '' : key; if (tag && tab === 'nolabel') tab = 'all'; setFilter(fWho, tag); }
   const scopeMeta = $derived(Object.entries(meta).filter(([k]) => (sel ? k === bk(sel) : groupOf(allBoxes.find((b) => bk(b) === k)?.name ?? '') === group)).map(([, v]) => v));
@@ -175,15 +275,122 @@
   let unreadPage = $state(0);
   let dateFilter = $state('');
   let subjectFilter = $state('');
-  function resetSelection() { unreadPage = 0; picked = []; }
+  function resetSelection() {
+    unreadPage = 0; picked = []; menu = ''; focusId = '';
+    if (listPane) listPane.scrollTop = 0;
+  }
   const dateNeedle = $derived(dateFilter.trim().toLowerCase());
   const subjectNeedle = $derived(subjectFilter.trim().toLowerCase());
-  const matchingMsgs = $derived(msgs.filter((m) => stays(m) && inAge(m) && matches(m)
+  const baseMsgs = $derived(msgs.filter((m) => !queuedIds.includes(m.id) && stays(m) && inAge(m) && matches(m)
     && (!dateNeedle || when(m.at).toLowerCase().includes(dateNeedle))
     && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
+  let review = $state(emptyReview());
+  let expanded = $state<string[]>([]);
+  const info = $derived(new Map(msgs.map(m => [m.id, receiptInfo(m)])));
+  const detailsOf = (m: Msg) => info.get(m.id) ?? receiptInfo(m);
+  const duplicateIds = $derived.by(() => {
+    const seen = new Map<string,string>(), ids = new Set<string>();
+    for (const m of msgs) {
+      const { fingerprint } = detailsOf(m);
+      if (!fingerprint || queuedIds.includes(m.id)) continue;
+      const other = seen.get(fingerprint);
+      if (other) { ids.add(other); ids.add(m.id); }
+      seen.set(fingerprint, m.id);
+    }
+    return ids;
+  });
+  let pdf = $state<Record<string, boolean>>({}), pdfProgress = $state('');
+  $effect(() => {
+    if (!review.flags.includes('pdf') || loading) { pdfProgress = ''; return; }
+    const controller = new AbortController();
+    const targets = msgs.filter(m => m.attachments && untrack(() => pdf[m.id] === undefined));
+    async function scan() {
+      let failed = 0;
+      for (let i = 0; i < targets.length && !controller.signal.aborted; i += 2) {
+        pdfProgress = `Checking PDFs ${i}/${targets.length}`;
+        await Promise.all(targets.slice(i,i+2).map(async m => {
+          try {
+            const response = await fetch('/emails/shared/attachment?' + new URLSearchParams(call(m)), { signal: controller.signal });
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            if (result.note && !result.attachments?.length) throw new Error();
+            pdf[m.id] = result.attachments.some((a: Att) => kindOf(a) === 'pdf');
+          } catch { failed++; }
+        }));
+      }
+      if (!controller.signal.aborted) pdfProgress = failed ? `${failed} PDF checks failed` : '';
+    }
+    void scan();
+    return () => controller.abort();
+  });
+  const quickKeys = Object.keys(quickFilters) as Quick[];
+  function qualifies(m: Msg, flag: Quick) {
+    const d = detailsOf(m);
+    switch (flag) {
+      case 'untagged': return !m.tags.length;
+      case 'property': return !d.property;
+      case 'total': return !d.total;
+      case 'duplicate': return duplicateIds.has(m.id);
+      case 'receipt': return d.receipt;
+      case 'pdf': return pdf[m.id] === true;
+    }
+  }
+  function chooseFlag(key: Quick) {
+    review.flags = review.flags.includes(key) ? review.flags.filter(x => x !== key) : [...review.flags,key];
+    resetSelection();
+  }
+  const activeReview = $derived(Boolean(review.flags.length || review.query || review.min || review.max));
+  const receiptQuery = $derived(review.query.trim().toLowerCase());
+  const matchingMsgs = $derived.by(() => {
+    if (!shop) return receiptQuery ? baseMsgs.filter(m => detailsOf(m).property.toLowerCase().includes(receiptQuery)) : baseMsgs;
+    const rows = baseMsgs.filter(m => {
+      const d = detailsOf(m);
+      return review.flags.every(k => qualifies(m,k)) &&
+        (!receiptQuery || [d.property,d.po,d.number].some(v => v.toLowerCase().includes(receiptQuery))) &&
+        (!review.min || d.amount >= Number(review.min)) && (!review.max || d.amount <= Number(review.max));
+    });
+    return rows.sort((a,b) => {
+      const x = detailsOf(a), y = detailsOf(b);
+      if (review.sort === 'amount' && (!Number.isFinite(x.amount) || !Number.isFinite(y.amount)))
+        return Number.isFinite(y.amount) ? 1 : Number.isFinite(x.amount) ? -1 : b.at - a.at;
+      const diff = review.sort === 'amount' ? x.amount - y.amount : review.sort === 'vendor' ? x.vendor.localeCompare(y.vendor) :
+        review.sort === 'property' ? x.property.localeCompare(y.property, 'en', { numeric:true }) : a.at - b.at;
+      return (review.ascending ? diff : -diff) || b.at - a.at;
+    });
+  });
+  function clearFilters() {
+    review = emptyReview(); q = dateFilter = subjectFilter = '';
+    filter = {...NO_FILTER}; closeOpen(); resetSelection();
+    fWho = fTag = ''; void loadList();
+  }
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
-  const visibleMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
+  const pageMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
+  // Group only rows the current filters and page expose. Hidden children are never selected implicitly.
+  const orders = $derived.by(() => {
+    const out = new Map<string,Msg[]>();
+    if (shop && review.grouped) for (const m of pageMsgs) {
+      const { key } = detailsOf(m);
+      if (!key) continue;
+      if (!out.has(key)) out.set(key, []);
+      out.get(key)!.push(m);
+    }
+    for (const group of out.values()) group.sort((a,b) => Number(detailsOf(b).receipt) - Number(detailsOf(a).receipt));
+    return out;
+  });
+  const visibleMsgs = $derived.by(() => {
+    const seen = new Set<string>(), out: Msg[] = [];
+    for (const m of pageMsgs) {
+      const key = detailsOf(m).key, batch = orders.get(key);
+      if (!batch) out.push(m);
+      else if (!seen.has(key)) {
+        seen.add(key);
+        if (expanded.includes(key)) out.push(...batch);
+        else out.push(batch[0]);
+      }
+    }
+    return out;
+  });
   // Shop, last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
     if (!shop || tab !== 'unread' || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
@@ -193,6 +400,7 @@
   function changePage(direction: -1 | 1) {
     if (loading || (direction === 1 ? !hasNextPage : !pageIndex)) return;
     closeOpen();
+    if (listPane) listPane.scrollTop = 0;
     picked = [];
     if (!history(tab)) unreadPage = pageIndex + direction;
     else if (direction === -1) void loadList(cursors.slice(0, -1));
@@ -276,7 +484,7 @@
   const bulkKeys = $derived(target.length && target.every(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS);
   function toggleMenu(kind: string, list: Msg[]) {
     if (menu === kind) { menu = ''; return; }
-    menu = kind; target = list;
+    menuRecent = [...recent]; menu = kind; target = list;
     if (!kind.includes('assign')) void freshTags(list); // tag, bulk-tag and each row's own menu
   }
   // The stored tag list can be a few minutes old: opening a tag menu re-reads it, so a tag just made in Zoho is there.
@@ -305,7 +513,8 @@
   let onTop = $state<string[]>([]);
   const tagList = $derived.by(() => {
     const all = groupTags([...(menu === 'bulk-tag' ? unmade : []), ...targetMeta.flatMap((x) => x.tags)]).filter((t) => squash(t.name).includes(squash(tagQuery)));
-    return tagQuery.trim() ? all : [...all.filter((t) => onTop.includes(t.key)), ...all.filter((t) => !onTop.includes(t.key))];
+    return tagQuery.trim() ? all : [...all.filter((t) => onTop.includes(t.key)), ...all.filter(t => !onTop.includes(t.key)).sort((a,b) =>
+      (menuRecent.includes(a.key) ? menuRecent.indexOf(a.key) : 10) - (menuRecent.includes(b.key) ? menuRecent.indexOf(b.key) : 10))];
   });
   const topCount = $derived(tagQuery.trim() ? 0 : tagList.filter((t) => onTop.includes(t.key)).length);
   $effect(() => { if (menu) untrack(() => { tagQuery = ''; newTag = ''; draft = {}; newTags = []; onTop = [...new Set(target.flatMap((m) => [...tagKeys(m)]))]; tagHi = topCount < tagList.length ? topCount : 0; queueMicrotask(() => tagInput?.focus()); }); });
@@ -320,7 +529,48 @@
   const tagIn = (m: Msg, key: string) => meta[bk(m)]?.tags.find((t) => norm(t.name) === key)?.id || '';
   const tagged = (list: Msg[], key: string) => list.filter((m) => m.tags.includes(tagIn(m, key))).length;
   // Ticks a normal tag. Invoice-status tags are radio-like: adding one removes every other status.
+  let recent = $state<string[]>([]), menuRecent = $state<string[]>([]);
+  type TagDelta = { m: Msg; added: string[]; removed: string[] };
+  let lastTags = $state.raw<TagDelta[]>([]);
+  function recordTags(list: Msg[]) {
+    const before = list.map(m => ({ m, tags: [...m.tags] }));
+    return () => {
+      const delta = before.map(({m,tags}) => ({
+        m, added: m.tags.filter(id => !tags.includes(id)), removed: tags.filter(id => !m.tags.includes(id))
+      })).filter(d => d.added.length || d.removed.length);
+      if (!delta.length) return;
+      lastTags = delta;
+      const used = delta.flatMap(d => d.added.map(id => mailboxTag(d.m,id)?.name)).filter((x): x is string => !!x).map(norm);
+      recent = [...new Set([...used,...recent])].slice(0,10);
+      storeLocal('recent', recent);
+    };
+  }
+  async function undoTags() {
+    if (busy) return;
+    const batch = lastTags;
+    lastTags = [];
+    await each(batch.map(d => d.m), async m => {
+      const d = batch.find(x => x.m.id === m.id)!;
+      const current = msgs.find(x => x.id === m.id) ?? m;
+      for (const [add, tagIds] of [[true,d.removed],[false,d.added]] as const) {
+        if (!tagIds.length) continue;
+        await api('tag',{...call(m),add,tagIds});
+        current.tags = add ? [...new Set([...current.tags,...tagIds])] : current.tags.filter(id => !tagIds.includes(id));
+      }
+    });
+    if (history(tab)) await loadList(cursors);
+  }
+  async function removeTag(m: Msg,id: string) {
+    if (busy) return;
+    const done = recordTags([m]);
+    await each([m], async row => {
+      await api('tag',{...call(row),add:false,tagIds:[id]});
+      row.tags = row.tags.filter(t => t !== id);
+    });
+    done();
+  }
   async function applyTag(list: Msg[], key: string, force = false) {
+    const done = recordTags(list);
     const keys = SHOP_TAGS.includes(key) && list.some(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS;
     const can = list.filter((m) => tagIn(m, key)), add = keys.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
     await each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
@@ -334,9 +584,10 @@
         if (remove.length) await each(remove, async (m) => { const id = tagIn(m, otherKey); await api('tag', { ...call(m), tagIds: [id], add: false }); m.tags = m.tags.filter((x) => x !== id); });
       }
     }
+    done();
   }
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
-  const guessesFor = (m: Msg) => (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
+  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags) : (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
   const applyGuess = (m: Msg, t: Tag) => applyTag([m], norm(t.name), true);
   const colorFor = (key: string) => scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
   /** Create the tag in each of the emails' mailboxes that lacks it. */
@@ -388,12 +639,14 @@
     menu = '';
     const ids = (m: Msg, add: boolean) => todo.filter((c) => c.add === add && (!c.by || tagIn(m, c.by))).map((c) => tagIn(m, c.key)).filter((id) => id && m.tags.includes(id) !== add);
     const missing = list.filter((m) => todo.some((c) => c.add && !tagIn(m, c.key))).length;
+    const done = recordTags(list);
     // One add call and one remove call per email, however many tags changed.
     await each(list.filter((m) => ids(m, true).length || ids(m, false).length), async (m) => {
       const add = ids(m, true), remove = ids(m, false);
       if (add.length) { await api('tag', { ...call(m), tagIds: add, add: true }); m.tags = [...m.tags, ...add]; }
       if (remove.length) { await api('tag', { ...call(m), tagIds: remove, add: false }); m.tags = m.tags.filter((x) => !remove.includes(x)); }
     }, missing ? `${missing} skipped for a tag their mailbox doesn't have (add it as a new tag to create it there).` : '');
+    done();
   }
   /** Create the tag where it is missing, then put it on the emails. */
   async function createTag(typed: string) {
@@ -414,14 +667,65 @@
       const spec = statusesFor(m.box).find((t) => t.key === key);
       if (!spec) throw new Error('Unknown mailbox status.');
       if (key === SHOP_DEFAULT) { // no tag to add: take the others off
+        const done = recordTags([m]);
         const off = SHOP_TAGS.map((k) => tagIn(m, k)).filter((id) => id && m.tags.includes(id));
         if (off.length) { await api('tag', { ...call(m), tagIds: off, add: false }); m.tags = m.tags.filter((x) => !off.includes(x)); }
+        done();
         return;
       }
       if (!x.tags.some((t) => norm(t.name) === key)) x.tags = [...x.tags, (await api('newTag', { accountId: m.accountId, address: m.address, name: spec.name, color: spec.color })).tag];
       await applyTag([m], key, true);
     } catch (e) { notice = (e as Error).message; }
     finally { busy = false; refreshTally(); }
+  }
+  let suggestionDialog: HTMLDialogElement | undefined;
+  let proposals = $state.raw<{ m: Msg; tag: Tag }[]>([]);
+  let approved = $state<string[]>([]);
+  function suggest(rows: Msg[]) {
+    proposals = rows.flatMap(m => guessesFor(m).map(tag => ({m,tag})));
+    approved = [];
+    suggestionDialog?.showModal();
+  }
+  async function approveSuggestions() {
+    const selected = proposals.filter(p => approved.includes(p.m.id + ':' + p.tag.id));
+    suggestionDialog?.close();
+    const rows = [...new Set(selected.map(p => p.m))];
+    const done = recordTags(rows);
+    await each(rows,async m => {
+      const tagIds = selected.filter(p => p.m === m && !m.tags.includes(p.tag.id)).map(p => p.tag.id);
+      if (!tagIds.length) return;
+      await api('tag',{...call(m),tagIds,add:true});
+      m.tags = [...m.tags,...tagIds];
+    });
+    done();
+  }
+  function groupTag(rows: Msg[]) {
+    picked = rows.map(m => m.id);
+    menu = '';
+    void tick().then(() => toggleMenu('bulk-tag',rows));
+  }
+  async function verify(m: Msg, advance = false) {
+    if (busy || norm(m.box) !== 'shop') return;
+    const scope = scopeKey();
+    const index = pageMsgs.findIndex(x => x.id === m.id);
+    const remaining = [...pageMsgs.slice(index+1),...pageMsgs.slice(0,Math.max(0,index))];
+    if (!hasStatus(m,'verified')) await setMailboxStatus(m,'verified');
+    if (!advance || scope !== scopeKey() || (open && open.id !== m.id) || !hasStatus(m,'verified') || SHOP_TAGS.some(k => k !== 'verified' && hasStatus(m,k))) return;
+    const candidate = (x: Msg) => x.id !== m.id && hasStatus(x, SHOP_DEFAULT);
+    let following = remaining.find(candidate) ?? pageMsgs.find(candidate);
+    if (!following && history(tab) && next && fTag === unsetKey && !activeReview && !dateNeedle && !subjectNeedle) {
+      await loadList([...cursors,next]);
+      if (scope !== scopeKey()) return;
+      following = pageMsgs.find(candidate);
+    }
+    if (following) {
+      const key = detailsOf(following).key;
+      if (orders.has(key) && !expanded.includes(key)) expanded = [...expanded,key];
+      void show(following);
+    } else {
+      closeOpen();
+      notice = 'No more unverified messages on this page.';
+    }
   }
   function assignTo(to: { assigneeId?: string; assigneeEmail?: string }, memberId = '') {
     const list = target; menu = '';
@@ -434,7 +738,9 @@
   // Opening a message re-reads its tags and assignee from Zoho (list rows may not carry them).
   async function loadMeta(m: Msg) {
     try {
+      const original = m.tags;
       const r = await api('meta', call(m));
+      if (original !== m.tags || busy) return;
       if (r.tags?.length) m.tags = r.tags; if (r.assignees?.length) m.assignees = r.assignees;
       const x = meta[bk(m)]; if (x && r.people) x.people = { ...x.people, ...r.people };
     } catch { /* keep what the list said */ }
@@ -503,6 +809,7 @@
     for (let i = 0; i < todo.length; i += 2) await Promise.allSettled(todo.slice(i, i + 2).map(fetchBody));
   }
   async function show(m: Msg) {
+    focusId = m.id;
     if (open && held[open.id] !== undefined) held[open.id] = Date.now();
     open = m; menu = '';
     void loadAtts(m);
@@ -538,7 +845,7 @@
   }
   const attUrl = (a: Att, dl = false, message: Msg | null = open) => message ? `/emails/shared/attachment?${new URLSearchParams({ ...call(message), att: a.id, name: a.name, ...(dl ? { dl: '1' } : {}) })}` : '#';
   // Keep the list preview independent of the reader and its read-status updates.
-  let filesDialog: HTMLDialogElement;
+  let filesDialog: HTMLDialogElement | undefined;
   let sourceMail = $state<Msg | null>(null);
   let files = $state<Att[]>([]), fileIndex = $state(0), fileNotice = $state('');
   let listing: AbortController | undefined;
@@ -549,7 +856,7 @@
     files = [];
     fileIndex = 0;
     fileNotice = 'Loading attachments…';
-    filesDialog.showModal();
+    filesDialog?.showModal();
     try {
       const response = await fetch(`/emails/shared/attachment?${new URLSearchParams(call(m))}`, { signal: request.signal });
       if (!response.ok) throw new Error();
@@ -596,12 +903,35 @@
     catch (e) { m.unread = was; if (changed) bump(m, read ? 1 : -1); throw e; }
   }
   const mark = (m: Msg, read: boolean) => setRead(m, read).catch((e) => { notice = (e as Error).message; });
+  type PendingTrash = { rows: Msg[]; timer: ReturnType<typeof setTimeout> };
+  let trashQueue = $state.raw<PendingTrash[]>([]);
+  let deleting = $state<string[]>([]);
+  const queuedIds = $derived([...deleting,...trashQueue.flatMap(job => job.rows.map(m => m.id))]);
+  function cancelTrash(job: PendingTrash) {
+    clearTimeout(job.timer);
+    trashQueue = trashQueue.filter(item => item !== job);
+  }
+  function queueTrash(rows: Msg[]) {
+    picked = picked.filter(id => !rows.some(m => m.id === id));
+    const job: PendingTrash = { rows, timer: setTimeout(async () => {
+      cancelTrash(job);
+      deleting = [...deleting,...rows.map(m => m.id)];
+      for (let i = 0; i < rows.length; i += 4) {
+        await Promise.all(rows.slice(i,i+4).map(async m => {
+          try { await bin(m); } catch(e) { notice = (e as Error).message; }
+          finally { deleting = deleting.filter(id => id !== m.id); }
+        }));
+      }
+      refreshTally();
+    }, 8000) };
+    trashQueue = [...trashQueue,job];
+  }
   async function bin(m: Msg) {
     const listed = msgs.some((x) => x.id === m.id), counts = unreadList.some((x) => x.id === m.id);
     drop([m.id]); if (m.unread) bump(m, -1);
     try { await api('trash', call(m)); }
     catch (e) {
-      if (listed) msgs = [...msgs, m].sort((a, b) => b.at - a.at);
+      if (listed && inScope(m)) msgs = [...msgs, m].sort((a, b) => b.at - a.at);
       if (counts) unreadList = [...unreadList, m];
       if (m.unread) bump(m, 1);
       throw e;
@@ -610,13 +940,13 @@
   async function trash(m: Msg, close = false) {
     const after = !close && open?.id === m.id ? nextMessage(m) : null;
     if (open?.id === m.id) { if (after) void show(after); else closeOpen(); }
-    await bin(m).catch((e) => { notice = (e as Error).message; });
+    queueTrash([m]);
   }
   async function bulkTrash() {
     const list = pickedMsgs;
     if (list.length > 1 && !confirm(`Move ${list.length} emails to Trash?`)) return;
     if (list.some((m) => m.id === open?.id)) closeOpen();
-    await each(list, bin);
+    queueTrash(list);
   }
   async function bulkRead(read: boolean) { const list = pickedMsgs.filter((m) => m.unread === read); picked = []; await each(list, (m) => setRead(m, read)); }
   async function unread(m: Msg, closeAfter = false) { const after = closeAfter ? null : nextMessage(m); if (after) void show(after); else closeOpen(); await mark(m, false); }
@@ -635,12 +965,17 @@
   async function refresh() {
     await api('sync').catch(() => undefined);
     await loadBoxes();
-    if (!open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
+    if (!busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
   }
   onMount(() => {
+    window.addEventListener('pagehide',remember);
     void loadBoxes().then(refresh);
     const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 120_000);
-    return () => { clearInterval(t); clearTimeout(again); };
+    return () => {
+      window.removeEventListener('pagehide',remember);
+      clearInterval(t); clearTimeout(again);
+      for (const job of trashQueue) clearTimeout(job.timer);
+    };
   });
 </script>
 
@@ -651,7 +986,7 @@
     {@const file = files[fileIndex]}
     <div class="pvbar">
       <strong title={sourceMail.subject}>{sourceMail.subject}</strong>
-      <button onclick={() => filesDialog.close()}>Close</button>
+      <button onclick={() => filesDialog?.close()}>Close</button>
     </div>
     {#if fileNotice}<p class="muted pad" role="status">{fileNotice}</p>
     {:else if file}
@@ -674,10 +1009,12 @@
   {/if}
 </dialog>
 
-<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={(e) => { if (e.key !== 'Escape' || e.defaultPrevented) return; if (filesDialog?.open) { e.preventDefault(); filesDialog.close(); } else if (menu) { e.preventDefault(); menu = ''; } else if (preview) { e.preventDefault(); preview = null; } else if (showFilters) showFilters = false; }} />
+<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={keyAction} onfocusin={(e) => { const id = (e.target as Element)?.closest?.("li[data-mail]")?.getAttribute("data-mail"); if (id) focusId = id; }} />
 
 {#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
-  {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}<label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
+  {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}{#if !tagQuery && i === topCount && menuRecent.includes(t.key)}<small class="muted">Recent</small>{/if}
+  {#if !tagQuery && i > topCount && menuRecent.includes(tagList[i-1].key) && !menuRecent.includes(t.key)}<small class="muted">Other tags</small>{/if}
+  <label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
   {#if !tagList.length}<small class="muted">{tagQuery.trim() ? `No match · Enter adds “${tagQuery.trim()}”` : 'No tags yet.'}</small>{/if}
   <form class="mrow" onsubmit={(e) => { e.preventDefault(); addTag(newTag); }}><input bind:value={newTag} placeholder="New tag" aria-label="New tag"><button disabled={busy || !newTag.trim()}>Add</button></form>
   {#if bulk}<div class="save">{#each changes as c (c.key)}<span class="chg"><b class:minus={!c.add}>{c.add ? 'Add' : 'Remove'}</b><i class="tag" style={`--c:${c.color}`}>{c.name}</i><small>{c.add ? 'to' : 'from'} {c.count} email{c.count === 1 ? '' : 's'}</small></span>{/each}
@@ -690,6 +1027,21 @@
 <svelte:head><title>Shared mailboxes · AadOS</title></svelte:head>
 <AppShell title="Shared mailboxes">
 <main>
+  <dialog bind:this={suggestionDialog} class="suggestions">
+    <h3>Review property tags</h3>
+    {#each proposals as p (p.m.id + ':' + p.tag.id)}
+      <label><input type="checkbox" bind:group={approved} value={p.m.id + ':' + p.tag.id}>
+        <strong>{p.tag.name}</strong><span>{detailsOf(p.m).property || detailsOf(p.m).po} · {p.m.subject}</span></label>
+    {:else}<p>No matching property tags.</p>{/each}
+    <footer><button onclick={() => suggestionDialog?.close()}>Cancel</button>
+      <button disabled={busy || !approved.length} onclick={approveSuggestions}>Apply selected ({approved.length})</button></footer>
+  </dialog>
+  {#if trashQueue.length || lastTags.length}
+    <div class="undo">
+      {#each trashQueue as job (job)}<button onclick={() => cancelTrash(job)}>Undo trash · {job.rows.length} (8s)</button>{/each}
+      {#if lastTags.length}<button disabled={busy} onclick={undoTags}>Undo tag changes · {lastTags.length}</button><button aria-label="Dismiss undo" onclick={() => (lastTags = [])}>×</button>{/if}
+    </div>
+  {/if}
   {#if notice}<div class="alert">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}
   <div class="wrap" class:reading={Boolean(open)}>
     <aside class="boxes">
@@ -700,17 +1052,18 @@
         <!-- Unread first, then (with "read below") a gap and the read ones. -->
         {#each data.layout.readBelow ? [g.boxes.filter((b) => b.unread > 0), g.boxes.filter((b) => !b.unread)] : [g.boxes] as part, pi (pi)}
           {#if pi > 0 && part.length && g.boxes.some((b) => b.unread > 0)}<small class="sep">Read</small>{/if}
-          {#each part as b, i (b.address)}<button class="box sub" class:alt={i % 2 === 1} class:read={!b.unread} class:on={sel?.accountId === b.accountId && sel?.address === b.address} onclick={() => choose(b)} title={b.name + " · " + b.address}><span>{b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/each}
+          {#each part as b, i (b.address)}<button class="box sub" class:alt={i % 2 === 1} class:read={!b.unread} class:on={sel?.accountId === b.accountId && sel?.address === b.address} onclick={() => choose(b)} title={b.name + " · " + b.address}><span>{b.name === 'NC Registered Agent' ? 'NC RA' : b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/each}
         {/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
-    <section class="list">
+    <section class="list" bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
+      <div class="fixed-tools" bind:clientHeight={toolsHeight}>
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview or year…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
           const year = e.currentTarget.value;
           if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
           else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
-        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
+        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
       <label class="page-size">Emails per page
         <select aria-label="Emails per page" title="Emails per page" value={pageSize} onchange={(e) => {
           pageSize = e.currentTarget.value;
@@ -733,11 +1086,43 @@
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
-        {#if fWho || fTag || dateFilter || subjectFilter}<button class="link" onclick={() => { dateFilter = subjectFilter = ''; setFilter('', ''); }}>Clear filters</button>{/if}
+        {#if review.query}<button class="chip" onclick={() => { review.query = ''; resetSelection(); }}>{review.query} ×</button>{/if}
+        {#if fWho || fTag || dateFilter || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={clearFilters}>Clear filters</button>{/if}
       </nav>
+      {#if shop}
+        <div class="review">
+          <small>{history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded'} · {matchingMsgs.length}</small>
+          {#each quickKeys as key (key)}
+            <button class:on={review.flags.includes(key)} aria-pressed={review.flags.includes(key)} onclick={() => chooseFlag(key)}>{quickFilters[key]}{key !== 'pdf' ? ' ' + baseMsgs.filter(m => qualifies(m,key)).length : ''}</button>
+          {/each}
+          <button class:on={review.grouped} aria-pressed={review.grouped} onclick={() => { review.grouped = !review.grouped; resetSelection(); }}>Group orders</button>
+          <select aria-label="Sort by" bind:value={review.sort} onchange={resetSelection}>
+            <option value="date">Date</option><option value="amount">Amount</option><option value="vendor">Vendor</option><option value="property">Property</option>
+          </select>
+          <button aria-label="Reverse sort" onclick={() => { review.ascending = !review.ascending; resetSelection(); }}>{review.ascending ? '↑' : '↓'}</button>
+          <button title="J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close" aria-label="Keyboard shortcuts" onclick={() => (notice = 'J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close')}>⌨</button>
+          <button onclick={() => suggest(picked.length ? pickedMsgs : visibleMsgs)} disabled={busy}>Review suggestions</button>
+          {#if pdfProgress}<small>{pdfProgress}</small>{/if}
+        </div>
+      {/if}
+      {#if showFilters}
+        <div class="review">
+          {#if shop}
+            <input type="search" placeholder="Property, PO or order #" aria-label="Property, PO or order" bind:value={review.query} oninput={resetSelection}>
+            {#each (['min','max'] as const) as bound}
+              <input class="amount" type="number" step="0.01" aria-label={bound + ' amount'} placeholder={bound === 'min' ? 'Min $' : 'Max $'} value={review[bound]} oninput={(e) => { review[bound] = e.currentTarget.value; resetSelection(); }}>
+            {/each}
+          {/if}
+          <button onclick={saveView}>Save view</button>
+          {#each saved as item (item.name)}
+            <button onclick={() => { closeOpen(); resetSelection(); restore(item.view); void loadList(); }}>{item.name}</button>
+            <button aria-label={'Forget '+item.name} onclick={() => { saved = saved.filter(v => v.name !== item.name); storeLocal('views:'+scopeKey(),saved); }}>×</button>
+          {/each}
+        </div>
+      {/if}
       {#if status}<small class="muted cnote">{status}</small>{/if}
-      {#if visibleMsgs.length}<div class="bulk"><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}>
-        {#if picked.length}<b>{picked.length} selected</b>
+      {#if picked.length}
+        <div class="bulk"><b>{picked.length} selected</b>
           {#if pickedMsgs.length && pickedMsgs.every(canParse)}
             <button class="parse" disabled={busy} onclick={parseSelected} title="Extract receipt details again for the selected emails">{parseProgress || 'Parse'}</button>
           {/if}
@@ -745,48 +1130,90 @@
           <span class="rel"><button disabled={busy} class:on={menu === 'bulk-assign'} onclick={() => toggleMenu('bulk-assign', pickedMsgs)}>👤 Assign</button>{#if menu === 'bulk-assign'}{@render assignMenu(true)}{/if}</span>
           <button disabled={busy} onclick={() => bulkRead(true)}>Mark read</button><button disabled={busy} onclick={() => bulkRead(false)}>Mark unread</button><button class="del" disabled={busy} onclick={bulkTrash}>Delete</button>
           <button class="link" onclick={() => (picked = [])}>Clear</button>{#if busy}<small class="muted">Updating…</small>{/if}
-        {:else}<small class="muted">Select all shown</small>{/if}</div>{/if}
-      {#if (loading || loadingBoxes) && !visibleMsgs.length}<p class="muted pad">Loading…</p>{/if}
-      {#if loaded}
-        <div class="columns filterbar">
-          <span>Actions</span>
-          <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
-          <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
-          <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
         </div>
       {/if}
-      <ul>{#each visibleMsgs as m (m.id)}{@const to = toLabel(m)}{@const guesses = guessesFor(m)}<li class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
+      {#if loaded}
+        <div class="columns filterbar">
+          <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
+          <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
+          <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
+          <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
+        </div>
+      {/if}
+      </div>
+      {#if (loading || loadingBoxes) && !visibleMsgs.length}<p class="muted pad">Loading…</p>{/if}
+      <ul>{#each visibleMsgs as m (m.id)}
+        {@const to = toLabel(m)}
+        {@const guesses = guessesFor(m)}
+        {@const d = detailsOf(m)}
+        {@const batch = orders.get(d.key)}
+        <li data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
+        <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
         <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-            <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
         </div>
-        <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
+        <div class="details">
+          <div class="meta">
+            <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
+            {#if shop && !hasStatus(m,'verified')}
+              <button class="verify" title="Verify (V)" aria-label="Verify" disabled={busy} onclick={() => verify(m)}>✓</button>
+            {/if}
+            {#each m.tags as t (t)}
+              {@const tag = mailboxTag(m,t)}
+              <span class="tag" style:--c={tag?.color || '#69758a'}>
+                <button disabled={!tag} title="Filter by this tag" onclick={() => tag && pickStatus(norm(tag.name))}>{tag?.name || 'Zoho #' + t}</button>
+                <button class="remove" aria-label={'Remove ' + (tag?.name || t)} disabled={busy} onclick={() => removeTag(m,t)}>×</button>
+              </span>
+            {/each}
+            {#each guesses as g (g.id)}
+              <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} style:--c={g.color} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
+            {/each}
+            {#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}
+          </div>
+          {#if canParse(m) || m.purchase}
+            {@const indicator = receiptIndicator(m)}
+            <div class="purchase">
+              {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
+              {#if d.total}<i class="total" title="Total">{d.total}</i>{/if}
+              {#if d.po}<i><b>PO</b> {d.po}</i>{/if}
+              {#if d.property}
+                <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>Property</b> {d.property}</button>
+
+              {:else if shop && (d.receipt || d.total)}<small class="warning" title="Missing property">⚠ Property</small>{/if}
+            </div>
+          {/if}
+        </div>
         <div class="cell">
+          {#if shop && (batch && batch.length > 1 || duplicateIds.has(m.id) || d.receipt || d.number)}
+            <div class="chips">
+              {#if batch && batch.length > 1 && batch[0].id === m.id}
+                <button class="order" aria-expanded={expanded.includes(d.key)} onclick={() => {
+                  expanded = expanded.includes(d.key) ? expanded.filter(k => k !== d.key) : [...expanded,d.key];
+                  picked = [];
+                }}>{expanded.includes(d.key) ? '▾' : '▸'} #{d.number} · {batch.length} emails</button>
+                <button class="link" disabled={busy} onclick={() => groupTag(batch)}>Tag order ({batch.length})</button>
+              {/if}
+              {#if duplicateIds.has(m.id)}<small class="warning">Possible duplicate</small>{/if}
+              {#if d.receipt}<small class="kind">Receipt</small>{:else if d.number}<small class="muted">Order update</small>{/if}
+            </div>
+          {/if}
           <button class="row subj" onclick={() => show(m)}>{m.subject}</button>
           <div class="r1">
-            <button class="row sender" onclick={() => show(m)}><b>{m.from || '—'}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+            <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
             {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
           </div>
           {#if !sel || m.threadCount > 1}
             <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}</div>
           {/if}
         </div>
-        <div class="details">
-            {#if m.tags.length || m.assignees.length || guesses.length}<span class="meta">{#each m.tags as t (t)}{@const tag = mailboxTag(m, t)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</i>{/each}{#each guesses as g (g.id)}<span class="guess" role="button" tabindex="0" title={`Tag as ${g.name}`} style={`--c:${g.color}`} onclick={(e) => { e.stopPropagation(); applyGuess(m, g); }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); applyGuess(m, g); } }}>📍 {g.name}</span>{/each}{#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}</span>{/if}
-          {#if canParse(m) || m.purchase}
-            {@const indicator = receiptIndicator(m)}
-            <button class="row" onclick={() => show(m)}>
-            <span class="purchase">{#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>{/if}
-            {#if m.purchase}{#if m.purchase.total}<i><b>Total</b> {m.purchase.total}</i>{/if}{#if m.purchase.po}<i><b>PO</b> {m.purchase.po}</i>{/if}{#if m.purchase.propertyAddress}<i><b>Property</b> {m.purchase.propertyAddress}</i>{/if}{/if}</span></button>
-          {/if}
-        </div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || dateFilter || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>
     {#if open}{@const o = open}<section class="pane">
       <header><button class="back" onclick={closeOpen}>✕</button><div><h3>{o.subject}</h3><small>{o.from}{o.to ? ` → ${o.to}` : ''} · {new Date(o.at).toLocaleString()} · <b>{o.box}</b></small></div>
         <div class="acts">
+          {#if shop}<button class="verify" disabled={busy} onclick={() => verify(o,true)}>✓ Verify &amp; Next</button>{/if}
           <div class="grp"><div class="pair"><button class="del" onclick={() => trash(o)}>🗑 Delete</button><button class="alt del" onclick={() => trash(o, true)}>&amp; close</button></div><div class="pair"><button onclick={() => unread(o)}>✉ Unread</button><button class="alt" onclick={() => unread(o, true)}>&amp; close</button></div></div>
           <div class="grp"><span class="rel"><button class:on={menu === 'tag'} onclick={() => toggleMenu('tag', [o])}>🏷 Tags{#if o.tags.length} ({o.tags.length}){/if}</button></span><span class="rel"><button class:on={menu === 'assign'} onclick={() => toggleMenu('assign', [o])}>👤 {assignee(o) || 'Assign'}</button></span></div>
           <div class="grp"><button onclick={() => (compose = { accountId: o.accountId, address: o.address, name: o.box, mine: emailOf(o), from: o.address, to: o.from.replace(/^.*<([^>]+)>$/, '$1'), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, text: '' })}>↩ Reply</button>{#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
@@ -828,7 +1255,7 @@
   .file-tools select{flex:1 1 220px;min-width:0;max-width:100%}
   main{color:#29344c;font-size:13px}
   .alert{background:#eef1ff;border:1px solid #cfd8ff;color:#3157de;border-radius:10px;padding:8px 12px;margin-bottom:8px}
-  .wrap{display:grid;grid-template-columns:156px minmax(280px,1fr);gap:8px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:156px minmax(260px,28%) minmax(0,1fr)}
+  .wrap{display:grid;grid-template-columns:125px minmax(280px,1fr);gap:8px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:125px minmax(260px,28%) minmax(0,1fr)}
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:5px;gap:4px}.box span{min-width:0;overflow-wrap:anywhere}.box i{flex:none}.acct{display:flex;flex-direction:column;gap:2px;flex:none}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:6px;gap:4px}.box.sub{padding:4px 6px;gap:4px;min-height:28px;font-size:13px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:5px 6px 2px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
@@ -845,23 +1272,53 @@
   .row.sender{display:flex;align-items:center;gap:8px;max-width:100%}
   .sender .chip{min-width:0;max-width:min(45%,280px)}
   .list{container-type:inline-size}
-  li,.columns.filterbar{display:grid;grid-template-columns:190px 106px minmax(0,1fr) minmax(0,40%);gap:10px;padding-inline:10px}
+  .fixed-tools{position:sticky;top:0;z-index:50;background:white;flex:none}
+  .details .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
+  .menu .tag{font-size:13px;font-weight:800}
+  .review,.suggestions footer,.undo{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+  .review{padding:5px 10px;border-bottom:1px solid #eef0f5}
+  .review button,.review select,.review input,.order{font-size:12px;padding:5px 7px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
+  .review .on,.order{background:#eef3ff;color:#274ec5;border-color:#b9caf5}
+  .amount{width:80px}
+  .undo{position:fixed;bottom:14px;right:20px;z-index:70;background:#253451;border-radius:10px;padding:6px;max-width:90vw}
+  .suggestions{border:0;border-radius:12px;color:#29344c;width:min(560px,92vw);max-height:75vh}
+  .suggestions::backdrop{background:#18213f66}
+  .suggestions label{display:flex;align-items:center;gap:10px;padding:8px;border-top:1px solid #eef0f5}
+  .suggestions footer{position:sticky;bottom:0;background:white;justify-content:end;padding-block:8px}
+  .verify,.kind{color:#147644;background:#eefaf4;border-color:#a8d7be;font-weight:800}
+  .warning{color:#a05200;font-weight:700}
+  .actions .ic :global(svg){width:29px;height:18px}
+  li:nth-child(even):not(.picked,.on){background:#f8faff}
+  li:hover,li:nth-child(even):hover{background:#edf3ff}
+  li.focused{box-shadow:inset 3px 0 #3157de}
+  .details .tag{display:inline-flex;align-items:center;max-width:100%;gap:3px}
+  .tag button{min-width:0;background:transparent;border:0;font:inherit;color:inherit;overflow-wrap:anywhere;padding:0}
+  .remove{opacity:0}
+  .tag:hover .remove,.tag:focus-within .remove{opacity:1}
+  @media(hover:none){.remove{opacity:1}}
+  .purchase{align-items:center}
+  .purchase i.total{color:#11633c;background:#effaf3;border-color:#bde3cb;min-width:76px;text-align:right;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums}
+  .purchase button{color:#43516c;background:#eef3ff;border-color:#bdccee;padding:2px 7px;overflow-wrap:anywhere}
+  .purchase button b{color:#3157de}
+  .columns.filterbar .select-all span:last-child{display:flex;gap:5px;align-items:center;height:30px;color:#53607a;text-transform:none}
+  .columns .select-all input{width:16px;height:16px;margin:0}
+  @container (max-width:760px){.fixed-tools{position:static}.review{gap:3px}}
+  @media(max-height:630px){.fixed-tools{position:static}}
+  li,.columns.filterbar{display:grid;grid-template-columns:88px 106px minmax(0,42%) minmax(0,1fr);gap:10px;padding-inline:10px}
   .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
   .columns input,.columns.filterbar select{width:100%;min-width:0;max-width:none;box-sizing:border-box;height:30px;border:1px solid #d9dfeb;border-radius:7px;padding:4px 8px;font-size:12px}
-  .columns>span{align-self:center;font-size:11px;color:#53607a;font-weight:700}
+
   .actions{display:flex;align-items:center;gap:4px}
-  .actions .pick{margin:0}
-  .actions .addtag{font-size:14px;padding:7px 10px;background:#eef3ff;border:1px solid #b9caf5;color:#264bc3}
-  .actions .rel{position:static}
-  .actions{position:relative}
-  .details{display:grid;gap:4px;overflow-wrap:anywhere}
-  .details .meta,.purchase{justify-content:flex-end}
+  .actions .pick{margin:0;flex:none}
+  .details .addtag{font-size:14px;padding:7px 10px;background:#eef3ff;border:1px solid #b9caf5;color:#264bc3}
+  .details{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;overflow-wrap:anywhere}
+  .details .meta,.purchase{justify-content:flex-start}
   .purchase i{border:1px solid #bdccee}
   @container (max-width:760px){
     li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
-    .cell,.details,.columns.filterbar label:last-child{grid-column:1/-1}
+    .cell,.details{grid-column:1/-1}
     .columns.filterbar{grid-template-columns:1fr 1fr}
-    .columns>span{display:none}
+
   }
   @container (max-width:330px){
     li{grid-template-columns:minmax(0,1fr)}
@@ -869,7 +1326,7 @@
   }
   .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.date time{color:#485879;font-size:13px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   .cell .row{font-size:14px;line-height:1.3}.sender .chip{font-size:12px}.subj{font-weight:600;overflow-wrap:anywhere;text-align:left;display:block;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}
-  .receipt-dot{display:inline-block;width:11px;height:11px;border-radius:50%;align-self:center;cursor:help;margin:3px 2px;flex:none}
+  .receipt-dot{font-size:16px;line-height:1;align-self:center;cursor:help;margin:3px 2px;flex:none}
   .bulk{flex-wrap:wrap}.bulk .parse{background:#3157de;color:white;border-color:#3157de}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:12px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
   li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
@@ -889,7 +1346,7 @@
   .tile{padding:5px 8px;border-radius:7px;border-left:3px solid var(--c);min-width:0}
   .tile b{font-size:15px;line-height:1.2;color:var(--c)}.tile span{font-size:10px;font-weight:800;letter-spacing:.3px;color:#5b6a86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile:hover{background:color-mix(in srgb,var(--c) 6%,#fff)}.tile.on{background:color-mix(in srgb,var(--c) 14%,#fff);border-color:var(--c)}
   .filterbar{display:flex;flex-wrap:wrap;align-items:end;gap:7px;padding:6px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filterbar label{display:grid;gap:2px;min-width:130px}.filterbar label span{font-size:10px;font-weight:800;letter-spacing:.35px;text-transform:uppercase;color:#8a95a8}.filterbar select{height:30px;max-width:220px;border:1px solid #d9dfeb;border-radius:7px;background:#fff;padding:3px 26px 3px 8px;font:inherit;font-size:12px;font-weight:650;color:#29344c}
-  .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;position:sticky;top:0;z-index:5;background:#fff}.bulk>input{width:16px;height:16px}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
+  .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;background:#fff}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
   .atts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-height:35%;overflow:auto;flex-shrink:0;padding:8px 12px;border-bottom:1px solid #e4e9f2;background:#fafbfd}.atts b{font-size:12px;color:#53607a;margin-right:4px}
   .att{display:inline-flex;align-items:center;border:1px solid #d9dfeb;border-radius:8px;background:#fff;overflow:hidden}.att a{padding:5px 9px;color:#29344c;text-decoration:none;font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.att a:hover{background:#eef3ff;color:#3157de}.att small{color:#8a95a8;font-weight:500}.att .dl{border-left:1px solid #e4e9f2;padding:5px 8px}
   .att .nm{border:0;background:none;padding:5px 9px;color:#29344c;font:inherit;font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.att .nm:hover,.att .nm.on{background:#eef3ff;color:#3157de}.att .nm small{color:#8a95a8;font-weight:500}
