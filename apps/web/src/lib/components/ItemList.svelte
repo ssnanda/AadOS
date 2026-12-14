@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ViewEmail from '$lib/components/ViewEmail.svelte';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import { kindMeta } from '$lib/kinds';
@@ -48,13 +49,17 @@
       <input type="checkbox" name="ids" value={item.id} checked={allMatching || selected.includes(item.id)} onchange={(e) => toggle(item.id, e.currentTarget.checked)} aria-label="Select email">
       <div class="kind {m.tone}"><span>{m.icon}</span>{m.label}</div>
       <div><h2 class:unread={item.unread !== false && !item.seen}>{item.subject || '(no subject)'}</h2><p>{#if names?.[item.pipelineId]}<a class="view" href={`/pipelines/${item.pipelineId}`}>{names[item.pipelineId]}</a> · {/if}{#if item.facts.store}<strong>{item.facts.store}</strong> · {/if}{item.sender}{#if recipients(item.to).length}<span class="to" title={`Sent to ${recipients(item.to).join(', ')}`}> → {recipientLabel(recipients(item.to))}</span>{/if} · {new Date(item.receivedAt).toLocaleString()}</p><div class="summary">{item.summary}</div>
-        <div class="facts">{#each SHOWN_FACTS as key}{#if item.facts[key]}<span class:code={key === 'code'}><em>{key}</em>{String(item.facts[key])}</span>{/if}{/each}<button type="button" class="open" onclick={() => view(item)}>👁 View email</button></div></div>
+        <div class="facts">{#each SHOWN_FACTS as key}{#if item.facts[key]}<span class:code={key === 'code'}><em>{key}</em>{String(item.facts[key])}</span>{/if}{/each}<div class="open"><ViewEmail summary={item.summary} onclick={() => view(item)} load={async () => {
+          const response = await fetch(`/pipelines/${item.pipelineId}/message/${encodeURIComponent(item.messageId)}?prefetch=1`);
+          if (!response.ok) throw new Error('Preview unavailable');
+          return response.json();
+        }} /></div></div></div>
     </article>{/each}</div>
 </form>
 {/if}
 {#if viewing}<EmailViewer item={viewing} accountId={viewing.accountId} unread={viewing.unread} ai={aiAvailable} {aiBlocked} onclose={() => (viewing = null)} onprevious={() => move(-1)} onnext={() => move(1)} ondelete={() => actCurrent('delete')} ondeleteclose={() => actCurrent('delete', true)} onmarkunread={() => actCurrent('mark-unread', true)} onkeepunread={() => actCurrent('mark-unread')} onmarkread={() => viewing && mailAction('mark-read', [viewing.key])} onchanged={() => invalidateAll()} canPrevious={viewingIndex > 0} canNext={viewingIndex >= 0 && viewingIndex < items.length - 1} />{/if}
 <style>
-  h2.unread{font-weight:800}.open{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:3px 10px;font-size:11px;font-weight:700;color:#43516c;cursor:pointer}.open:hover{border-color:#8da2f0;color:#3157de}.facts .open{margin-left:auto}
+  h2.unread{font-weight:800}.facts .open{margin-left:auto}
   .bulk{display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #e4e9f2;border-radius:10px;padding:8px 14px;margin-bottom:10px;font-size:12px;color:#53607a;position:sticky;top:0;z-index:5}
   .bulk.on{background:#fff4f6;border-color:#f3c9d1}.bulk label{display:flex;gap:7px;align-items:center;font-weight:700;cursor:pointer}.bulk small{margin-left:auto;color:#8a95a8}
   .link{border:0;background:none;color:#3157de;font-weight:700;cursor:pointer;padding:0;font-size:12px}.n{font-weight:700;color:#c24457}

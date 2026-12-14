@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ViewEmail from '$lib/components/ViewEmail.svelte';
   import { connectReports, reportWriter } from './report-folder';
   import { inSellerBlock } from '$lib/receipt-property';
   import { filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
@@ -1385,6 +1386,7 @@
           <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
           <div class="r1">
             <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+            <ViewEmail summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
             {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
           </div>
           {#if !sel || m.threadCount > 1}

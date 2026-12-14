@@ -68,13 +68,18 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   out.po = receiptField(oneLine(job || labeled(source, poLabels)));
   if (/^(?:sold from|store (?:address|location)|order information)\b/i.test(out.po)) out.po = '';
   // Exact/qualified total lines only: do not mistake "Total # of items", "Total Tax" or "Total Savings" for the charge.
-  const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)')
+  // Lowe's payment rows can start with card digits. Require a monetary value
+  // directly after the label, and prefer the order total over any tender.
+  const vendorTotal = vendor === 'lowes'
+    ? source.match(/^\s*(?:order|grand|invoice)\s+total\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
+      || source.match(/^\s*(?:total(?: charged| paid)?|amount (?:paid|charged|due))\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
+      || source.match(/^\s*payment\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1] || ''
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
     // Floor & Decor order confirmations and emailed store receipts.
     : source.match(/\bgrand\s*total\s*[:$]?\s*\$?\s*([\d,]+\.\d{2})\b/i)?.[1]
       || labeled(source, 'order total|grand total|retail total|total paid|amount paid|balance paid')
       || source.match(/requesting payment[\s\S]{0,300}?purchase of\s*\$?\s*([\d,]+\.\d{2})/i)?.[1] || '';
-  const total = vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
+  const total = vendor === 'lowes' ? vendorTotal : vendorTotal || labeled(source, 'grand total|order total|invoice total|total charged|amount (?:paid|charged|due)|total(?!\\s*(?:#|tax|savings))');
   out.total = money(total);
   // Some HTML receipts put the amount in the next table cell after a heading.
   if (!out.total) out.total = money(source.match(/(?:^|\n)\s*(?:grand total|order total|invoice total|total charged|amount paid|total)\s*[:#-]?\s*\$?\s*([\d,]+\.\d{2})\b/i)?.[1]);

@@ -1,5 +1,9 @@
 # AadOS — email-first delivery roadmap
 
+## Shop totals and email hover (owner verification pending)
+1. [x] Review report e92f931b-5312-4962-9d96-f51c4d297618 and prefer explicit Lowe’s totals over fees and card digits.
+2. [x] Preview View email on hover and keyboard focus without marking mail read.
+
 ## Shop status and parser corrections (owner verification pending)
 1. [x] All status restores the complete paginated Shop mailbox.
 2. [x] Store a manual total per vendor order or individual ungrouped message, independently of Parse.
