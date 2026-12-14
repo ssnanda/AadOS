@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Shared mailbox layout (browser verification pending)
+1. [x] Narrow the mailbox sidebar and use SM NAC.
+2. [x] Remove the Assignment filter from Shop.
+3. [x] Group tabs and status counts in one wrapping toolbar.
+4. [x] Increase message text size and emphasize Zoho tags.
+
 ## Shared email list and reader (browser verification pending)
 1. [x] Right-align Zoho tags above bordered Total, PO and Property values.
 2. [x] Enlarge the Tag action and move it left.
