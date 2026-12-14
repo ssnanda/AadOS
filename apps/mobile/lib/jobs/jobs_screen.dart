@@ -148,10 +148,16 @@ class _JobsScreenState extends State<JobsScreen> {
   Widget _list(ThemeData t, List<Job> jobs) {
     bool matches(Job j, String f) => f == 'All' || (f == 'Errors' ? j.error.isNotEmpty : j.state == f);
     int count(String f) => jobs.where((j) => matches(j, f)).length;
-    final filters = [for (final f in const ['All', 'Running', 'Queued', 'Errors', 'Finished', 'Scheduled', 'Idle', 'Skipped', 'Off']) if (f == 'All' || f == _filter || count(f) > 0) f];
+    final filters = [for (final f in const ['All', 'Running', 'Queued', 'Errors', 'Finished', 'Scheduled', 'Idle', 'Skipped', 'Paused', 'Off']) if (f == 'All' || f == _filter || count(f) > 0) f];
     final upcoming = upcomingJobs(jobs);
     final queue = jobs.where((j) => j.position > 0).toList()..sort((a, b) => a.position.compareTo(b.position));
     final chosen = jobs.where((j) => _checked.contains(j.id)).toList();
+    const parserIds = {'invoice', 'insurance', 'leads'};
+    const receiptIds = {'purchases', 'shop', 'unverifiedReceipts'};
+    final visible = jobs.where((j) => matches(j, _filter));
+    final parsers = visible.where((j) => parserIds.contains(j.id));
+    final receipts = visible.where((j) => receiptIds.contains(j.id));
+    final remaining = visible.where((j) => !parserIds.contains(j.id) && !receiptIds.contains(j.id));
     final runnable = jobs.where((j) => j.manual && !j.off && j.position == 0).length;
     final busy = _sending || _error.isNotEmpty;
     return ListView(
@@ -203,8 +209,12 @@ class _JobsScreenState extends State<JobsScreen> {
               ]),
             ),
         ],
-        const SectionLabel('Jobs · in running order'),
-        for (final j in jobs.where((j) => matches(j, _filter))) _row(t, j),
+        if (parsers.isNotEmpty) const SectionLabel('Shared mailbox parsers · on open'),
+        for (final j in parsers) _row(t, j),
+        if (receipts.isNotEmpty) const SectionLabel('Receipts & Shop tags'),
+        for (final j in receipts) _row(t, j),
+        if (remaining.isNotEmpty) const SectionLabel('Other jobs'),
+        for (final j in remaining) _row(t, j),
       ],
     );
   }
@@ -216,12 +226,13 @@ class _JobsScreenState extends State<JobsScreen> {
     return Column(children: [
       ListTile(
         contentPadding: const EdgeInsets.only(left: 4, right: 12),
-        leading: Checkbox(
+        leading: !j.manual ? const Icon(Icons.bolt_outlined) : Checkbox(
           value: _checked.contains(j.id),
           onChanged: j.canStart || _checked.contains(j.id) ? (_) => setState(() => _checked.contains(j.id) ? _checked.remove(j.id) : _checked.add(j.id)) : null,
         ),
         title: Text(j.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
         subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (!j.manual && j.cadence.isNotEmpty) Text(j.cadence),
           if (when.isNotEmpty) Text(when),
           if (note.isNotEmpty) Text(note, maxLines: 2, overflow: TextOverflow.ellipsis),
           if (j.error.isNotEmpty) Text(j.error, maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(color: t.colorScheme.error)),

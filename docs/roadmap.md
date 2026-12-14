@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## iOS shared mail and Jobs (owner verification pending)
+1. [x] Compare mobile mailbox rules with the web.
+2. [x] Separate Shop, Invoice and Insurance status controls and leave Leads without invoice statuses.
+3. [x] Display parser results, Residential drafts and grouped jobs.
+4. [ ] Verify filters, drafts and Jobs on device and in the local IPA.
+
 ## Shared mailbox parsing (owner verification pending)
 1. [x] Preserve Shop receipt processing and warnings.
 2. [x] Separate Invoice and Leads reader fields and offer the existing Intlord Residential draft.
