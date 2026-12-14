@@ -5,6 +5,7 @@
 2. [x] Separate Invoice and Leads reader fields and offer the existing Intlord Residential draft.
 3. [x] Parse Insurance and Z-Insurance coverage and insured property from mail and text PDFs.
 4. [x] Track Invoice/Z-Invoice, Insurance/Z-Insurance and Leads separately in Jobs on message open.
+5. [x] Scope status controls by mailbox. Insurance uses POSTED for renters, UNPAID/PAID for property, AUDIT for policies and CLAIM for claims. All clears the filter.
 
 ## Shop totals and email hover (owner verification pending)
 1. [x] Review report e92f931b-5312-4962-9d96-f51c4d297618 and prefer explicit Lowe’s totals over fees and card digits.

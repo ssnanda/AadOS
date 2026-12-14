@@ -56,6 +56,14 @@ export const PAYMENT_STATUSES = [
   { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
 ];
 export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);
+export const INSURANCE_STATUSES = [
+  { key: 'posted', name: 'POSTED', color: '#3157de', hint: 'Renters insurance posted' },
+  { key: 'unpaid', name: 'UNPAID', color: '#d83a3a', hint: 'Property insurance unpaid' },
+  { key: 'paid', name: 'PAID', color: '#2a9d5c', hint: 'Property insurance paid' },
+  { key: 'audit', name: 'AUDIT', color: '#6a4fe0', hint: 'Insurance policy audit' },
+  { key: 'claim', name: 'CLAIM', color: '#bd6012', hint: 'Insurance claim' }
+];
+export const INSURANCE_TAGS = INSURANCE_STATUSES.map(t => t.key);
 export const SHOP_STATUSES = [
   { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
   { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },

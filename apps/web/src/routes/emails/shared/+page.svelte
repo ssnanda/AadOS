@@ -10,7 +10,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
-  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, INSURANCE_STATUSES, INSURANCE_TAGS, mailboxParser, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
   let { data }: { data: PageData } = $props();
@@ -104,13 +104,13 @@
     catch { notice = 'Browser storage unavailable.'; }
   }
   function viewState() {
-    return { tab, q, filter, fWho, fTag, dateFilter, subjectFilter, pageSize, review };
+    return { tab, q, filter, fWho, fTag, dateFilter, subjectFilter, senderFilter, pageSize, review };
   }
   type View = ReturnType<typeof viewState>;
   let saved = $state<{ name:string; view:View }[]>([]);
   function restore(v: View) {
     tab = v.tab; q = v.q; filter = {...v.filter}; fWho = shop ? '' : v.fWho; fTag = v.fTag;
-    dateFilter = v.dateFilter; subjectFilter = v.subjectFilter; pageSize = v.pageSize;
+    dateFilter = v.dateFilter; subjectFilter = v.subjectFilter; senderFilter = v.senderFilter ?? ''; pageSize = v.pageSize;
     review = {...emptyReview(),...v.review,flags:[...v.review.flags]};
     defaulted = false;
   }
@@ -181,7 +181,7 @@
   async function choose(b: (Ref & { name: string }) | null, g = group) {
     remember();
     viewReady = false; review = emptyReview(); expanded = []; focusId = ''; lastTags = [];
-    dateFilter = subjectFilter = '';
+    dateFilter = subjectFilter = senderFilter = '';
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
     if (defaulted) { tab = 'unread'; defaulted = false; }
@@ -278,6 +278,9 @@
   let cursors = $state<Cursor[]>([]);
   let unreadPage = $state(0);
   let dateFilter = $state('');
+  const invoiceList = $derived(Boolean(sel && isPaymentBox(sel.name)));
+  let senderFilter = $state('');
+  const senderNeedle = $derived(invoiceList ? senderFilter.trim().toLowerCase() : '');
   let subjectFilter = $state('');
   function resetSelection() {
     unreadPage = 0; picked = []; menu = ''; focusId = '';
@@ -287,6 +290,7 @@
   const subjectNeedle = $derived(subjectFilter.trim().toLowerCase());
   const baseMsgs = $derived(msgs.filter((m) => !queuedIds.includes(m.id) && stays(m) && inAge(m) && matches(m)
     && (!dateNeedle || when(m.at).toLowerCase().includes(dateNeedle))
+    && (!senderNeedle || m.from.toLowerCase().includes(senderNeedle))
     && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
   let review = $state(emptyReview());
   let expanded = $state<string[]>([]);
@@ -370,7 +374,7 @@
     });
   });
   function clearFilters(allStatus = false) {
-    review = emptyReview(); q = dateFilter = subjectFilter = '';
+    review = emptyReview(); q = dateFilter = subjectFilter = senderFilter = '';
     if (allStatus) { tab = 'all'; defaulted = false; review.grouped = false; expanded = []; }
     filter = {...NO_FILTER}; closeOpen(); resetSelection();
     fWho = fTag = ''; void loadList();
@@ -542,10 +546,29 @@
   });
   const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
-  const tagTiles = $derived(scopeTags);
   const shop = $derived(sel && norm(sel.name) === 'shop');
-  const statusesFor = (box: string) => norm(box) === 'shop' ? SHOP_STATUSES : isPaymentBox(box) ? PAYMENT_STATUSES : [];
-  const visibleStatusTags = $derived(shop ? SHOP_STATUSES : sel && isPaymentBox(sel.name) ? PAYMENT_STATUSES.map((s) => scopeTags.find((t) => t.key === s.key) ?? s) : sel && mailboxParser(sel.name) ? [] : tagTiles.filter((t) => PAYMENT_TAGS.includes(t.key)));
+  const insurance = $derived(sel && mailboxParser(sel.name) === 'insurance');
+  const statusesFor = (box: string) => norm(box) === 'shop' ? SHOP_STATUSES : isPaymentBox(box) ? PAYMENT_STATUSES
+    : mailboxParser(box) === 'insurance' ? INSURANCE_STATUSES : [];
+  const statusKeysFor = (box: string) => norm(box) === 'shop' ? SHOP_TAGS : isPaymentBox(box) ? PAYMENT_TAGS
+    : mailboxParser(box) === 'insurance' ? INSURANCE_TAGS : [];
+  const commonKeys = (list: Msg[]) => {
+    const keys = list.length ? statusKeysFor(list[0].box) : [];
+    return list.every(m => statusKeysFor(m.box) === keys) ? keys : [];
+  };
+  const visibleStatusTags = $derived(sel && isPaymentBox(sel.name)
+    ? PAYMENT_STATUSES.map(s => scopeTags.find(t => t.key === s.key) ?? s)
+    : sel ? statusesFor(sel.name) : []);
+  const insuranceHint = (key: string) => INSURANCE_STATUSES.find(t => t.key === key)?.hint;
+  function readerStatuses(m: Msg) {
+    const statuses = statusesFor(m.box);
+    if (statuses !== INSURANCE_STATUSES) return statuses;
+    const coverage = parsedMail[m.id]?.find(([label]) => label === 'Coverage')?.[1];
+    // Keep existing tags visible even if the parser disagrees. Uncertain mail allows manual classification.
+    return statuses.filter(({ key }) => hasStatus(m, key) ||
+      (coverage === 'Renters Insurance' ? !['paid', 'unpaid'].includes(key)
+        : coverage === 'Property Insurance' ? key !== 'posted' : true));
+  }
   const secondaryTagLabel = 'Zoho tags';
   const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const HUES = ['#6a4fe0', '#2f7cf6', '#2a9d5c', '#e8862a', '#d4628c', '#239aa5', '#b5532f', '#5b52e0'];
@@ -598,7 +621,7 @@
 
   // One open menu at a time; `target` = the emails it acts on (the open email, one row, or the ticked ones).
   let menu = $state(''), target = $state<Msg[]>([]), assignEmail = $state(''), newTag = $state('');
-  const bulkKeys = $derived(target.length && target.every(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS);
+  const bulkKeys = $derived(commonKeys(target));
   function toggleMenu(kind: string, list: Msg[]) {
     if (menu === kind) { menu = ''; return; }
     menuRecent = [...recent]; menu = kind; target = list;
@@ -688,7 +711,7 @@
   }
   async function applyTag(list: Msg[], key: string, force = false) {
     const done = recordTags(list);
-    const keys = SHOP_TAGS.includes(key) && list.some(m => norm(m.box) === 'shop') ? SHOP_TAGS : PAYMENT_TAGS;
+    const keys = commonKeys(list);
     const can = list.filter((m) => tagIn(m, key)), add = keys.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
     await each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
       const before = m.tags, id = tagIn(m, key);
@@ -1251,7 +1274,7 @@
         {/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
-    <section class="list" bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
+    <section class="list" class:invoiceList bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
       <div class="fixed-tools" bind:clientHeight={toolsHeight}>
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview or year…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
@@ -1279,12 +1302,16 @@
         {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
         {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">
           {#if shop}<button class="tile" style="--c:#3157de" class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title="Clear all filters and show individual emails" onclick={() => clearFilters(true)}><span>All status</span></button>{/if}
-          {#each visibleStatusTags as t (t.key)}<button class="tile" class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
+          {#each visibleStatusTags as t (t.key)}
+            {#if insurance && t.key === 'paid'}
+              <button class="tile" style="--c:#3157de" class:on={!fTag} aria-pressed={!fTag} title="All insurance statuses" onclick={() => setFilter(fWho, '')}><span>All</span></button>
+            {/if}
+            <button class="tile" title={insurance ? insuranceHint(t.key) : undefined} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
         {#if review.query}<button class="chip" onclick={() => { review.query = ''; resetSelection(); }}>{review.query} ×</button>{/if}
-        {#if fWho || fTag || dateFilter || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
+        {#if fWho || fTag || dateFilter || senderNeedle || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
       </nav>
       {#if shop}
         <div class="review">
@@ -1343,6 +1370,7 @@
           <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
           <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
           <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
+          {#if invoiceList}<label><span>Sender</span><input type="search" placeholder="Filter loaded senders" bind:value={senderFilter} oninput={resetSelection}></label>{/if}
           <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
         </div>
       {/if}
@@ -1402,6 +1430,11 @@
             </div>
           {/if}
         </div>
+        {#if invoiceList}
+          <button class="row sender invoiceSender" onclick={() => show(m)} title={m.from}>
+            <b>{m.from}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}
+          </button>
+        {/if}
         <div class="cell">
           {#if shop && (batch && batch.length > 1 && batch[0].id === m.id || duplicateIds.has(m.id))}
             <div class="chips">
@@ -1416,7 +1449,7 @@
           {/if}
           <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
           <div class="r1">
-            <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
+            {#if !invoiceList}<button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>{/if}
             <ViewEmail summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
             {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
           </div>
@@ -1424,7 +1457,7 @@
             <div class="chips">{#if !sel}<button class="chip box-chip" title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}{#if m.threadCount > 1}<span class="chip">💬 {m.threadCount}</span>{/if}</div>
           {/if}
         </div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || senderNeedle || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>
     {#if open}{@const o = open}<section class="pane">
@@ -1439,7 +1472,7 @@
             {/if}
             {#if data.asana}<button class="asana" onclick={() => (asanaFor = { name: o.subject, notes: `From: ${o.from}\nTo: ${o.to}\nDate: ${new Date(o.at).toLocaleString()}\nShared mailbox: ${o.box}\n\n${body?.text || o.summary}`, day: new Date().toISOString().slice(0, 10) })}>→ Asana</button>{/if}</div>
           <div class="grp"><button class:on={findOpen} onclick={() => (findOpen = !findOpen)}>⌕ Find</button><button class:on={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More from sender</button></div>
-          {#if statusesFor(o.box).length}<div class="grp status">{#each statusesFor(o.box) as { key, name: label } (key)}<button class:active={hasStatus(o, key)} disabled={busy} onclick={() => setMailboxStatus(o, key)}>{label}</button>{/each}</div>{/if}
+          {#if statusesFor(o.box).length}<div class="grp status">{#each readerStatuses(o) as { key, name: label } (key)}<button title={mailboxParser(o.box) === 'insurance' ? insuranceHint(key) : undefined} class:active={hasStatus(o, key)} disabled={busy} onclick={() => setMailboxStatus(o, key)}>{label}</button>{/each}</div>{/if}
         </div>
         {#if menu === 'tag' || menu === 'assign'}
           <div class="rel pane-menu">
@@ -1581,7 +1614,13 @@
   .details{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;overflow-wrap:anywhere}
   .details .meta,.purchase{justify-content:flex-start}
   .purchase i{border:1px solid #bdccee}
+  .invoiceSender{align-self:start;overflow-wrap:anywhere;color:#455372}
+  .invoiceSender b{min-width:0}
+  @container (min-width:761px){
+    .invoiceList li,.invoiceList .columns.filterbar{grid-template-columns:88px 106px minmax(0,30fr) minmax(0,27fr) minmax(0,43fr)}
+  }
   @container (max-width:760px){
+    .invoiceSender{grid-column:1/-1}
     li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
     .cell,.details{grid-column:1/-1}
     .columns.filterbar{grid-template-columns:1fr 1fr}
