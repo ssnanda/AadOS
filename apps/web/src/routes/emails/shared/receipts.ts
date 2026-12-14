@@ -1,3 +1,5 @@
+import { receiptField, sameField, inSellerBlock } from '$lib/receipt-property';
+
 type Mail = {
   id: string; accountId: string; address: string; subject: string; from: string; summary: string; at: number;
   purchase?: { total: string; po: string; propertyAddress: string; vendor: string };
@@ -18,14 +20,18 @@ export function receiptInfo(m: Mail) {
   const receipt = /\b(?:receipts?|e-?receipt|invoice)\b/i.test(m.subject) && !/\b(?:pending|ready for pickup|reminder)\b/i.test(m.subject);
   const total = cleanField(m.purchase?.total);
   const amount = total ? Number(total.replace(/[$,\s]/g, '')) : NaN;
-  const property = cleanField(m.purchase?.propertyAddress);
-  const po = cleanField(m.purchase?.po);
+  const po = receiptField(cleanField(m.purchase?.po));
+  const extracted = receiptField(cleanField(m.purchase?.propertyAddress));
+  // Older cached Lowe's records sometimes contain the seller's street alone.
+  const uncertain = brand === 'lowes' && !po && inSellerBlock(m.summary,extracted);
+  const property = uncertain ? '' : extracted;
+  const combined = sameField(po,property);
   const scope = JSON.stringify([m.accountId, m.address, brand || domain || vendor]);
   const key = number ? scope + ':' + number : '';
   // Equal amounts alone are weak evidence. Require the same order or a property and calendar day.
   const fingerprint = receipt && (key || (property && Number.isFinite(amount))) ?
     key || JSON.stringify([scope, property.toLowerCase(), amount, new Date(m.at).toDateString()]) : '';
-  return { vendor, number, key, receipt, total, amount, property, po, fingerprint };
+  return { vendor, uncertain, number, key, receipt, total, amount, property, po, combined, fingerprint };
 }
 
 export function propertySuggestions<T extends { name: string; id: string }>(m: Mail, tags: T[], applied: string[]) {
@@ -46,3 +52,27 @@ export type Quick = keyof typeof quickFilters;
 export const emptyReview = () => ({
   flags: [] as Quick[], query: '', min: '', max: '', sort: 'date', ascending: false, grouped: true
 });
+
+// Count one amount per identified order, even with grouping turned off.
+// Prefer receipts over order updates. Do not guess between conflicting totals.
+export function filteredTotal(entries: ReturnType<typeof receiptInfo>[]) {
+  const buckets = new Map<string, Set<number>>();
+  const receipts = new Set<string>();
+  let missing = 0, conflicts = 0, cents = 0, counted = 0;
+  for (const [i,d] of entries.entries()) {
+    const key = d.key || 'message-' + i;
+    if (!buckets.has(key)) buckets.set(key,new Set());
+    if (!Number.isFinite(d.amount)) continue;
+    if (d.receipt && !receipts.has(key)) {
+      buckets.get(key)!.clear();
+      receipts.add(key);
+    }
+    if (d.receipt || !receipts.has(key)) buckets.get(key)!.add(Math.round(d.amount * 100));
+  }
+  for (const amounts of buckets.values()) {
+    if (!amounts.size) missing++;
+    else if (amounts.size > 1) conflicts++;
+    else { cents += [...amounts][0]; counted++; }
+  }
+  return { missing, conflicts, counted, value: (cents / 100).toLocaleString('en-US',{style:'currency',currency:'USD'}) };
+}

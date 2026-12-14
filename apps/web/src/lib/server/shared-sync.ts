@@ -286,6 +286,11 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       const fresh = mergePurchase(...parts);
       const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress;
       result = { ...(previous ? mergePurchase(fresh, previous) : fresh), outcome: found ? 'parsed' : incomplete ? 'failed' : 'missing' };
+      if (vendor === 'lowes' && !incomplete) {
+        // A complete reparse must retire stale store addresses from older parsers.
+        result.propertyAddress = fresh.propertyAddress;
+        result.po = fresh.po;
+      }
       if (depot) {
         // Never restore a cached store location when a receipt has no customer job.
         result.po = fresh.po || (incomplete ? previous?.po : '') || '';

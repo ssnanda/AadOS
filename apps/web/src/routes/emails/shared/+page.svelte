@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
+  import { inSellerBlock } from '$lib/receipt-property';
+  import { filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
   import { onMount, untrack, tick } from 'svelte';
   import { beforeNavigate, afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
@@ -287,7 +288,12 @@
   let review = $state(emptyReview());
   let expanded = $state<string[]>([]);
   const info = $derived(new Map(msgs.map(m => [m.id, receiptInfo(m)])));
-  const detailsOf = (m: Msg) => info.get(m.id) ?? receiptInfo(m);
+  const sellerAddresses = $state<Record<string,string>>({});
+  function detailsOf(m: Msg) {
+    const d = info.get(m.id) ?? receiptInfo(m);
+    return d.property && !d.po && sellerAddresses[m.id] === d.property
+      ? {...d, property:'', uncertain:true, fingerprint:d.key ? d.fingerprint : ''} : d;
+  }
   const duplicateIds = $derived.by(() => {
     const seen = new Map<string,string>(), ids = new Set<string>();
     for (const m of msgs) {
@@ -365,6 +371,7 @@
   }
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
+  const subtotal = $derived(filteredTotal(matchingMsgs.map(detailsOf)));
   const pageMsgs = $derived(history(tab) || pageSize === 'all' ? matchingMsgs : matchingMsgs.slice(pageIndex * sizeLimit, (pageIndex + 1) * sizeLimit));
   // Group only rows the current filters and page expose. Hidden children are never selected implicitly.
   const orders = $derived.by(() => {
@@ -587,7 +594,7 @@
     done();
   }
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
-  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags) : (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
+  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
   const applyGuess = (m: Msg, t: Tag) => applyTag([m], norm(t.name), true);
   const colorFor = (key: string) => scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
   /** Create the tag in each of the emails' mailboxes that lacks it. */
@@ -689,7 +696,7 @@
   async function approveSuggestions() {
     const selected = proposals.filter(p => approved.includes(p.m.id + ':' + p.tag.id));
     suggestionDialog?.close();
-    const rows = [...new Set(selected.map(p => p.m))];
+    const rows = [...new Set(selected.map(p => p.m))].filter(m => !detailsOf(m).uncertain);
     const done = recordTags(rows);
     await each(rows,async m => {
       const tagIds = selected.filter(p => p.m === m && !m.tags.includes(p.tag.id)).map(p => p.tag.id);
@@ -703,6 +710,30 @@
     picked = rows.map(m => m.id);
     menu = '';
     void tick().then(() => toggleMenu('bulk-tag',rows));
+  }
+  async function verifyOrder(rows: Msg[]) {
+    if (busy || !shop || !rows.length) return;
+    const pending = rows.filter(m => !hasStatus(m,'verified'));
+    const spec = SHOP_STATUSES.find(t => t.key === 'verified');
+    if (!spec || !pending.length) return;
+    if (!confirm("Verify " + pending.length + " messages in this filtered order group for #" + detailsOf(rows[0]).number + "? This replaces any Junk or Old status.")) return;
+    busy = true;
+    try {
+      await ensureTag(pending,spec.name,spec.color);
+      await applyTag(pending,spec.key,true);
+    } catch (e) { notice = (e as Error).message; }
+    finally { busy = false; }
+  }
+  // The subject is the keyboard-accessible open button. Extend its pointer
+  // target to the row without intercepting controls, menus or text selection.
+  function openRow(node: HTMLLIElement, m: Msg) {
+    const click = (event: MouseEvent) => {
+      if (event.defaultPrevented || !(event.target instanceof Element) ||
+          event.target.closest('button,input,select,label,a,.menu,.tag') || window.getSelection()?.toString()) return;
+      void show(m);
+    };
+    node.addEventListener('click',click);
+    return { update(next: Msg) { m = next; }, destroy() { node.removeEventListener('click',click); } };
   }
   async function verify(m: Msg, advance = false) {
     if (busy || norm(m.box) !== 'shop') return;
@@ -736,14 +767,17 @@
     });
   }
   // Opening a message re-reads its tags and assignee from Zoho (list rows may not carry them).
+  let tagNote = $state('');
   async function loadMeta(m: Msg) {
+    if (open?.id === m.id) tagNote = 'Checking Zoho…';
     try {
       const original = m.tags;
       const r = await api('meta', call(m));
+      if (open?.id === m.id) tagNote = r.tags == null || (!r.tags.length && m.tags.length) ? 'Showing cached tags' : '';
       if (original !== m.tags || busy) return;
       if (r.tags?.length) m.tags = r.tags; if (r.assignees?.length) m.assignees = r.assignees;
       const x = meta[bk(m)]; if (x && r.people) x.people = { ...x.people, ...r.people };
-    } catch { /* keep what the list said */ }
+    } catch { if (open?.id === m.id) tagNote = "Showing cached tags"; }
   }
   const assignee = (m: Msg) => m.assignees.map((id) => people[id] || members.find((x) => (x.id || x.email) === id)?.name || 'Assigned').join(', ');
 
@@ -795,6 +829,10 @@
     let p = pending.get(m.id);
     if (!p) {
       p = api('body', call(m)).then((b: Body) => {
+        const d = receiptInfo(m);
+        if (d.vendor === "Lowe's" && !d.po && d.property && inSellerBlock(bodyText(b),d.property)) {
+          sellerAddresses[m.id] = d.property;
+        }
         ready.set(m.id, b); pending.delete(m.id);
         while (ready.size > 100) ready.delete(ready.keys().next().value!);
         return b;
@@ -827,6 +865,14 @@
   type Att = { id: string; name: string; size: number; mime: string };
   let atts = $state<Att[]>([]), attNote = $state('');
   const bodyText = (b: Body | null) => (b?.text || b?.html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<script\b[^>]*>[\s\S]*?<\/script>|<[^>]+>/gi, ' ') || '').replace(/&nbsp;|&#(?:32|160);|&#x(?:20|a0);/gi, ' ').replace(/\s+/g, ' ').trim();
+  const readerInfo = $derived.by(() => {
+    if (!open) return null;
+    const text = bodyText(body);
+    const row = detailsOf(open);
+    const number = row.number || receiptInfo({...open,summary:text.slice(0,4000)}).number;
+    const seller = row.uncertain || (row.vendor === "Lowe's" && !row.po && inSellerBlock(text,row.property));
+    return {...row,number,seller,property:seller ? '' : row.property};
+  });
   const compactBody = $derived(Boolean(body && atts.length && bodyText(body).length <= 300));
   const emptyBody = $derived(Boolean(body && atts.length && !bodyText(body)));
   // PDFs and PNG/JPEG preview inline, in place of the email body; everything else downloads.
@@ -1092,6 +1138,9 @@
       {#if shop}
         <div class="review">
           <small>{history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded'} · {matchingMsgs.length}</small>
+          <strong class="subtotal" title="One amount per identified order. Receipts take priority. Unlinked messages count separately.">Total {subtotal.value}</strong>
+          {#if subtotal.conflicts}<small class="warning">{subtotal.conflicts} conflicting totals excluded</small>{/if}
+          {#if subtotal.missing}<small class="muted">{subtotal.missing} without amounts</small>{/if}
           {#each quickKeys as key (key)}
             <button class:on={review.flags.includes(key)} aria-pressed={review.flags.includes(key)} onclick={() => chooseFlag(key)}>{quickFilters[key]}{key !== 'pdf' ? ' ' + baseMsgs.filter(m => qualifies(m,key)).length : ''}</button>
           {/each}
@@ -1147,7 +1196,7 @@
         {@const guesses = guessesFor(m)}
         {@const d = detailsOf(m)}
         {@const batch = orders.get(d.key)}
-        <li data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
+        <li use:openRow={m} data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
         <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
@@ -1159,6 +1208,10 @@
             {#if shop && !hasStatus(m,'verified')}
               <button class="verify" title="Verify (V)" aria-label="Verify" disabled={busy} onclick={() => verify(m)}>✓</button>
             {/if}
+            {#if batch && batch.length > 1 && batch[0].id === m.id}
+              <button class="order" disabled={busy} onclick={() => groupTag(batch)}>Tag order ({batch.length})</button>
+              <button class="verify" disabled={busy || batch.every(row => hasStatus(row,'verified'))} onclick={() => verifyOrder(batch)}>Verify all ({batch.length})</button>
+            {/if}
             {#each m.tags as t (t)}
               {@const tag = mailboxTag(m,t)}
               <span class="tag" style:--c={tag?.color || '#69758a'}>
@@ -1167,7 +1220,7 @@
               </span>
             {/each}
             {#each guesses as g (g.id)}
-              <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} style:--c={g.color} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
+              <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
             {/each}
             {#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}
           </div>
@@ -1176,29 +1229,28 @@
             <div class="purchase">
               {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
               {#if d.total}<i class="total" title="Total">{d.total}</i>{/if}
-              {#if d.po}<i><b>PO</b> {d.po}</i>{/if}
+              {#if d.po && !d.combined}<i><b>PO</b> {d.po}</i>{/if}
               {#if d.property}
-                <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>Property</b> {d.property}</button>
+                <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>{d.combined ? 'PO / Property' : 'Property'}</b> {d.property}</button>
 
+              {:else if d.uncertain}<small class="warning">Store address excluded</small>
               {:else if shop && (d.receipt || d.total)}<small class="warning" title="Missing property">⚠ Property</small>{/if}
             </div>
           {/if}
         </div>
         <div class="cell">
-          {#if shop && (batch && batch.length > 1 || duplicateIds.has(m.id) || d.receipt || d.number)}
+          {#if shop && (batch && batch.length > 1 && batch[0].id === m.id || duplicateIds.has(m.id))}
             <div class="chips">
               {#if batch && batch.length > 1 && batch[0].id === m.id}
                 <button class="order" aria-expanded={expanded.includes(d.key)} onclick={() => {
                   expanded = expanded.includes(d.key) ? expanded.filter(k => k !== d.key) : [...expanded,d.key];
                   picked = [];
                 }}>{expanded.includes(d.key) ? '▾' : '▸'} #{d.number} · {batch.length} emails</button>
-                <button class="link" disabled={busy} onclick={() => groupTag(batch)}>Tag order ({batch.length})</button>
               {/if}
               {#if duplicateIds.has(m.id)}<small class="warning">Possible duplicate</small>{/if}
-              {#if d.receipt}<small class="kind">Receipt</small>{:else if d.number}<small class="muted">Order update</small>{/if}
             </div>
           {/if}
-          <button class="row subj" onclick={() => show(m)}>{m.subject}</button>
+          <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
           <div class="r1">
             <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
             {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
@@ -1226,7 +1278,35 @@
           </div>
         {/if}
       </header>
-      {#if o.tags.length}<div class="applied" aria-label="Zoho tags">{#each o.tags as id (id)}{@const tag = mailboxTag(o, id)}<i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + id}</i>{/each}</div>{/if}
+      <div class="review-card">
+        <div class="applied" aria-label="Zoho tags">
+          <strong>Zoho tags</strong>
+          {#each o.tags as id (id)}
+            {@const tag = mailboxTag(o,id)}
+            <i class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + id}</i>
+          {:else}<span class="muted">No tags</span>{/each}
+          {#if tagNote}<small class="warning">{tagNote}</small>{/if}
+          {#if shop && hasStatus(o,SHOP_DEFAULT)}<strong class="warning">Unverified</strong>{/if}
+          {#if !readerInfo?.seller}
+            {#each guessesFor(o) as g (g.id)}
+              <button class="guess" disabled={busy} onclick={() => applyGuess(o,g)}>Suggested · + {g.name}</button>
+            {/each}
+          {/if}
+        </div>
+        {#if readerInfo && (canParse(o) || o.purchase)}
+          {@const r = readerInfo}
+          <div class="purchase">
+            <strong>{r.vendor}</strong>
+            {#if r.number}<i><b>Order</b> #{r.number}</i>{/if}
+            {#if r.total}<i class="total">Total {r.total}</i>{:else}<strong class="warning">Missing total</strong>{/if}
+            {#if r.po && !r.combined}<i><b>PO</b> {r.po}</i>{:else if !r.po}<small class="muted">No PO</small>{/if}
+            {#if r.property}<i><b>{r.combined ? 'PO / Property' : 'Property'}</b> {r.property}</i>
+            {:else}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
+            {#if duplicateIds.has(o.id)}<strong class="warning">Possible duplicate</strong>{/if}
+            {#if o.purchase?.outcome === 'failed'}<strong class="warning">Extraction failed</strong>{/if}
+          </div>
+        {/if}
+      </div>
       {#if findOpen}<div class="find"><input bind:value={findTerm} placeholder="Find in this email" aria-label="Find in this email"></div>{/if}
       <div class="paneBody"><div class="messageBody" class:compact={compactBody} class:empty={emptyBody}>
         {#if atts.length || attNote}<div class="atts">{#if atts.length}<b>{atts.length} attachment{atts.length === 1 ? '' : 's'}</b>{/if}{#each atts as a, i (a.id || `n${i}`)}<span class="att">{#if a.id}{#if kindOf(a)}<button class="nm" class:on={preview?.id === a.id} onclick={() => (preview = preview?.id === a.id ? null : a)} title="Preview">{kindOf(a) === 'pdf' ? '📄' : '🖼'} {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</button><a class="dl" href={attUrl(a)} target="_blank" rel="noopener noreferrer" title="Open in new tab" aria-label={`Open ${a.name} in new tab`}>↗</a>{:else}<a href={attUrl(a, true)} title="Download">📎 {a.name}{#if a.size}<small>{kb(a.size)}</small>{/if}</a>{/if}<a class="dl" href={attUrl(a, true)} download={a.name} title="Download" aria-label={`Download ${a.name}`}>⬇</a>{:else}<span title="Download unavailable">{a.name.toLowerCase().endsWith(".pdf") ? '📄' : '📎'} {a.name}</span>{/if}</span>{/each}{#if attNote}<small class="muted">{attNote}</small>{/if}</div>{/if}
@@ -1269,8 +1349,15 @@
   ul{list-style:none;margin:0;padding:0}li{align-items:start;padding:8px 10px;border-top:1px solid #f1f3f7}li.unread{background:#fbfcff}li.on{background:#eef3ff}
   .ic{border:0;background:none;padding:3px 4px;border-radius:6px;cursor:pointer;line-height:0}.ic:hover{background:#eef1f8}.row{border:0;background:none;text-align:left;display:grid;gap:2px;padding:0;min-width:0;font-weight:500}
   .applied{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;overflow-wrap:anywhere}
-  .row.sender{display:flex;align-items:center;gap:8px;max-width:100%}
-  .sender .chip{min-width:0;max-width:min(45%,280px)}
+  .row.sender{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;width:100%}
+  .sender .chip{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  li[data-mail]{cursor:pointer;padding-block:6px}
+  .kind{padding:2px 5px;border-radius:5px;white-space:nowrap}
+  .subtotal{color:#10603d;font-variant-numeric:tabular-nums}
+  .review-card{padding:6px 12px;background:#f8faff;border-bottom:1px solid #dce4ef;overflow-wrap:anywhere}
+  .review-card .applied{padding:0;align-items:center;gap:6px}
+  .review-card .purchase{margin-top:5px}
+  .acts .verify{white-space:nowrap;flex:none}
   .list{container-type:inline-size}
   .fixed-tools{position:sticky;top:0;z-index:50;background:white;flex:none}
   .details .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
@@ -1330,13 +1417,12 @@
   .bulk{flex-wrap:wrap}.bulk .parse{background:#3157de;color:white;border-color:#3157de}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:12px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
   li.pad{display:block;padding:14px}.muted{color:#8a95a8}.err{color:#a5414d}
-  .pane header{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}.pane header>div:not(.acts){min-width:0}.pane h3{margin:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pane header>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8a95a8}.acts{grid-column:1/-1;display:flex;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;align-items:center;gap:6px 10px;padding-top:7px;scrollbar-width:thin}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
-  .grp{display:flex;gap:4px;align-items:center;flex:none}.grp+.grp{padding-left:10px;border-left:1px solid #e4e9f2}.grp.status{justify-content:flex-start}
+  .pane header{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}.pane header>div:not(.acts){min-width:0}.pane h3{margin:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pane header>div>small{display:block;overflow-wrap:anywhere;color:#63718b}.acts{grid-column:1/-1;display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:6px 10px;padding-top:7px;scrollbar-width:thin}.del{color:#b53c50}.status button.active{background:#21833f;border-color:#21833f;color:#fff}.asana{background:#fdeeee;border-color:#f5c9cb;color:#d2474c}
+  .grp{display:flex;gap:4px;align-items:center;flex-wrap:wrap;max-width:100%}.grp+.grp{padding-left:10px;border-left:1px solid #e4e9f2}.grp.status{justify-content:flex-start}
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px 0 0 7px}.pair .alt{border-radius:0 7px 7px 0;border-left-width:0;font-size:12px;opacity:.85}.pair .alt:hover{opacity:1}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.messageBody.compact>iframe.emailBody{flex:0 0 140px;min-height:80px}.messageBody.empty>.atts{border-bottom:0}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .details .tag,.applied .tag{font-size:15px;font-weight:800;line-height:1.25;padding:2px 9px;overflow-wrap:anywhere}
-  .details .guess{font-size:14px;font-weight:750;white-space:normal}
-  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;color:var(--c);border:1px dashed color-mix(in srgb,var(--c) 55%,#fff);background:color-mix(in srgb,var(--c) 7%,#fff);white-space:nowrap;cursor:pointer}.guess:hover{background:color-mix(in srgb,var(--c) 18%,#fff)}
+  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:color-mix(in srgb,var(--c) 39%,#101828);background:color-mix(in srgb,var(--c) 13%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:14px;font-weight:800;padding:4px 9px;border-radius:7px;color:#734100;border:1px dashed #a76b00;background:#ffecae;white-space:normal;cursor:pointer}.guess:hover{background:#ffdc76}
   .pane-menu{grid-column:1/-1;height:0;justify-self:start;width:100%}.pane-menu .menu{max-width:100%;box-sizing:border-box;max-height:min(360px,55vh)}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}

@@ -1,3 +1,4 @@
+import { receiptField, inSellerBlock } from '../receipt-property';
 export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
 
 const empty = (vendor = ''): PurchaseDetails => ({ vendor, total: '', po: '', propertyAddress: '' });
@@ -64,7 +65,8 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   // Lowe's calls the customer's PO/property identifier "Customer Code" on emailed register receipts.
   const poLabels = { lowes: 'P\\.?O\\.?|purchase order|job name|customer code', 'home-depot': 'P\\.?O\\.?\\s*/\\s*job name|purchase order|P\\.?O\\.?|job name', 'floor-decor': 'P\\.?O\\.?|purchase order|job name|project name' }[vendor];
   const job = vendor === 'floor-decor' ? source.match(/\bPRO\s+Job\s*Name\s*[:#-]?\s*([^\r\n]{2,100})/i)?.[1] : undefined;
-  out.po = oneLine(job || labeled(source, poLabels));
+  out.po = receiptField(oneLine(job || labeled(source, poLabels)));
+  if (/^(?:sold from|store (?:address|location)|order information)\b/i.test(out.po)) out.po = '';
   // Exact/qualified total lines only: do not mistake "Total # of items", "Total Tax" or "Total Savings" for the charge.
   const vendorTotal = vendor === 'lowes' ? labeled(source, 'payment(?!\\s*summary)')
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
@@ -83,7 +85,11 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   const labeledAddress = oneLine(labeled(source, 'property address|job site(?: address)?|project address|delivery address|ship(?:ping)? to'));
   // The owner's store POs commonly contain the property name/address (including shorthand such as "314 HP").
   const poProperty = out.po.match(street)?.[0] || (/^(?=.*[a-z])(?=.*(?:\s|\d)).{3,80}$/i.test(out.po) ? out.po : '');
-  out.propertyAddress = oneLine(poProperty || labeledAddress.match(street)?.[0] || labeledAddress || floorPayment?.[1] || '');
+  // Lowe's uses adjacent Sold To / Sold From columns. Only trust a matching store
+  // address if the customer explicitly supplied it as a PO.
+  const address = labeledAddress.match(street)?.[0] || labeledAddress;
+  const store = vendor === 'lowes' && (inSellerBlock(source,address) || /^(?:sold from|store (?:location|address))\b/i.test(address));
+  out.propertyAddress = receiptField(oneLine(poProperty || (!store && address) || floorPayment?.[1] || ''));
   return out;
 }
 

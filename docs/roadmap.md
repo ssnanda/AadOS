@@ -1,5 +1,19 @@
 # AadOS — email-first delivery roadmap
 
+## Shop verification and preview (browser verification pending)
+1. [x] Put receipt labels beside subjects.
+2. [x] Wrap recipient addresses.
+3. [x] Correct the known OCR misread and exclude seller addresses from property details.
+4. [x] Merge identical PO and property values.
+5. [x] Highlight suggested tags.
+6. [x] Increase tag text contrast.
+7. [x] Confirm group verification and support undo.
+8. [x] Put Tag order beside row tagging controls.
+9. [x] Label the desktop sidebar toggle.
+10. [x] Sum filtered amounts by identified order.
+11. [x] Open emails from non-control areas of each row.
+12. [x] Show tags, order details and missing data in the reader.
+
 ## Shop receipt review (browser and Zoho verification pending)
 1. [x] Compact navigation, sticky headers, Date → Actions → Zoho Tags → Subject.
 2. [x] Show vendor names, receipt amounts, property filters and clickable tags.
