@@ -1373,9 +1373,11 @@
         }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
       <div class="paging" role="group" aria-label="Pagination">
         {#if pageSize !== 'all' && (pageIndex > 0 || hasNextPage)}
+          <div class="page-nav">
           <button disabled={loading || !pageIndex} onclick={() => changePage(-1)}>← Previous</button>
           <small aria-live="polite">Page {pageIndex + 1}</small>
           <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
+          </div>
         {/if}
       <label class="page-size">Per page
         <select aria-label="Emails per page" title="Emails per page" value={pageSize} onchange={(e) => {
@@ -1407,18 +1409,24 @@
       </nav>
       {#if shop}
         <div class="review">
+          <div class="page-summary">
           <small>{history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded'} · {matchingMsgs.length}</small>
           <strong class="subtotal" title="One amount per identified order. Receipts take priority. Unlinked messages count separately.">{subtotal.conflicts && !subtotal.counted ? 'Total unresolved' : 'Total ' + subtotal.value}</strong>
           {#if subtotal.conflicts}<small class="warning">{subtotal.conflicts} conflicting totals excluded</small>{/if}
           {#if subtotal.missing}<small class="muted">{subtotal.missing} without amounts</small>{/if}
+          </div>
+          <div class="quick-options">
           {#each quickKeys as key (key)}
             <button class:on={review.flags.includes(key)} aria-pressed={review.flags.includes(key)} onclick={() => chooseFlag(key)}>{quickFilters[key]}{key !== 'pdf' ? ' ' + baseMsgs.filter(m => qualifies(m,key)).length : ''}</button>
           {/each}
           <button class:on={review.grouped} aria-pressed={review.grouped} onclick={() => { review.grouped = !review.grouped; resetSelection(); }}>Group orders</button>
+          </div>
+          <div class="sort-options">
           <select aria-label="Sort by" bind:value={review.sort} onchange={resetSelection}>
             <option value="date">Date</option><option value="amount">Amount</option><option value="vendor">Vendor</option><option value="property">Property</option>
           </select>
           <button aria-label="Reverse sort" onclick={() => { review.ascending = !review.ascending; resetSelection(); }}>{review.ascending ? '↑' : '↓'}</button>
+          </div>
           <details class="extra-tools"><summary>More</summary><div>
           <button title="J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close" aria-label="Keyboard shortcuts" onclick={() => (notice = 'J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close')}>⌨</button>
           <button onclick={() => suggest(picked.length ? pickedMsgs : visibleMsgs)} disabled={busy}>Review suggestions</button>
@@ -1664,11 +1672,14 @@
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:5px;gap:4px}.box span{min-width:0;overflow-wrap:anywhere}.box i{flex:none}.acct{display:flex;flex-direction:column;gap:2px;flex:none}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:6px;gap:4px}.box.sub{padding:4px 6px;gap:4px;min-height:28px;font-size:13px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:5px 6px 2px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
-  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.list header{flex-wrap:wrap;padding:6px 10px}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
+  .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.list header{flex-wrap:wrap;padding:8px 12px;gap:8px 10px}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
   .paging,.switches{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
-  .paging{margin-left:auto}
+  .paging{margin-left:auto;gap:8px 14px;padding-left:6px}
+  .page-nav,.sort-options{display:flex;align-items:center;gap:8px;white-space:nowrap}
+  .page-nav small{color:#52617b;font-weight:600}
+  .page-size{border-left:1px solid #dce2ef;padding-left:12px}
   .paging button,.switches button{font-size:12px;padding:4px 8px;white-space:nowrap}
-  .switches{border:1px solid #dce2ef;background:#f7f9fd;padding:4px;border-radius:10px}
+  .switches{border:1px solid #dce2ef;background:#f7f9fd;padding:5px;gap:6px;border-radius:10px}
   .switches strong{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:#52617b;margin:0 5px}
   .switches button:not(.on){background:transparent;border-color:transparent}
   .switches button:not(.on):hover{background:white;border-color:#c0cbea}
@@ -1677,7 +1688,7 @@
   .extra-tools>div{display:grid;gap:6px;position:absolute;right:0;top:100%;width:190px;z-index:5;border:1px solid #d9dfeb;border-radius:9px;padding:8px;background:white;box-shadow:0 6px 18px #15234c1c}
   .extra-tools button{text-align:left}
   .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:60px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:5px 7px;cursor:pointer}
-  .tabs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding:5px 10px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:5px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs button.on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
+  .tabs{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:5px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs button.on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
   .tabs .vsep{height:18px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
   .cell{min-width:0;display:grid;gap:4px}.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.box-chip{background:#eef1ff;color:#3157de}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}
@@ -1699,7 +1710,11 @@
   .details .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
   .menu .tag{font-size:13px;font-weight:800}
   .review,.suggestions footer,.undo{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-  .review{gap:4px;padding:4px 10px;border-bottom:1px solid #eef0f5}
+  .page-summary,.quick-options{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
+  .page-summary>* ,.quick-options button{white-space:nowrap}
+  .page-summary{padding-right:12px;border-right:1px solid #dce2ef}
+  .quick-options{gap:6px}
+  .review{gap:8px 12px;padding:7px 12px;border-bottom:1px solid #eef0f5}
   .review button,.review select,.review input,.order{font-size:11px;padding:3px 6px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
   .review button.on{background:#3157de;color:white;border-color:#3157de}
   .order{background:#eef3ff;color:#274ec5;border-color:#b9caf5}
@@ -1728,7 +1743,7 @@
   .purchase button b{color:#3157de}
   .columns.filterbar .select-all span:last-child{display:flex;gap:5px;align-items:center;height:30px;color:#53607a;text-transform:none}
   .columns .select-all input{width:16px;height:16px;margin:0}
-  @container (max-width:760px){.fixed-tools{position:static}.review{gap:3px}}
+  @container (max-width:760px){.fixed-tools{position:static}.page-summary{width:100%;padding:0;border:0}.paging{margin-left:0;padding-left:0}.page-size{border:0;padding:0}}
   @media(max-height:630px){.fixed-tools{position:static}}
   li,.columns.filterbar{display:grid;grid-template-columns:88px 106px minmax(0,42%) minmax(0,1fr);gap:10px;padding-inline:10px}
   .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
