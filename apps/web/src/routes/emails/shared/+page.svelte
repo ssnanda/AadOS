@@ -190,13 +190,19 @@
     q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
     if (defaulted) { tab = 'unread'; defaulted = false; }
     unlabeled = null; if (tab === 'nolabel' && !(sel && isPaymentBox(sel.name))) tab = 'unread';
-    if (shop && !SHOP_TABS.includes(tab)) tab = 'unread';
     if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
     // Invoice mailbox with nothing unread: open on every UNPAID email (read ones too).
     if (sel && isPaymentBox(sel.name) && !boxUnread) { defaulted = tab !== 'all'; tab = 'all'; fTag = 'unpaid'; }
-    // Shop: UNVERIFIED, in Unread when there is any, else in All mail.
-    else if (shop) { fTag = unsetKey; defaulted = !boxUnread; tab = boxUnread ? 'unread' : 'all'; }
-    const pos = readLocal<Position|null>('position:'+scopeKey(),null);
+    // Shop always starts with the full unverified queue, including read mail.
+    // Only restore its page size. Saved views remain available by explicit selection.
+    const previous = readLocal<Position|null>('position:'+scopeKey(),null);
+    const pos = shop ? null : previous;
+    if (shop) {
+      tab = 'all';
+      fTag = unsetKey;
+      defaulted = true;
+      pageSize = previous?.view.pageSize ?? '50';
+    }
     saved = readLocal('views:'+scopeKey(),[]);
     recent = readLocal('recent',[]);
     if (pos) restore(pos.view);
@@ -241,7 +247,6 @@
   // Invoice mailboxes hide Unread at 0 (kept while it is the open tab).
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
   // Shop: Unread (hidden at 0) and All mail only, then its vendors and Junk.
-  const SHOP_TABS: Tab[] = ['unread', 'all'];
   const tabs = $derived(TABS.filter(([t]) => shop ? t === 'all' || (t === 'unread' && (unreadCount > 0 || tab === 'unread')) : t === 'nolabel' ? Boolean(sel && isPaymentBox(sel.name)) : t === tab || (t === 'unread' && (unreadCount > 0 || !(sel && isPaymentBox(sel.name)))) || t === 'all' || (tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread)));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
@@ -767,7 +772,9 @@
   function pickTag(key: string) {
     if (busy) return;
     if (menu === 'bulk-tag') stage(key);
-    else void applyTag(target, key);
+    else if (menu.startsWith('row:') && target.length === 1 && tagged(target, key)) {
+      void removeTag(target[0], tagIn(target[0], key));
+    } else void applyTag(target, key);
     if (!tagQuery) return;
     tagQuery = '';
     tagHi = topCount < tagList.length ? topCount : 0;
@@ -1488,49 +1495,27 @@
         <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon kind="trash" /></button>
-        </div>
-        <div class="details">
-          <div class="meta">
             <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
             {#if shop && !hasStatus(m,'verified')}
-              <button class="verify" title="Mark as verified (V)" disabled={busy} onclick={() => verify(m)}>VERIFIED</button>
+              <button class="verify" title="Mark as verified (V)" disabled={busy} onclick={() => verify(m)}>Verify</button>
             {/if}
             {#if batch && batch.length > 1 && batch[0].id === m.id}
               <button class="order" disabled={busy} onclick={() => groupTag(batch)}>Tag order ({batch.length})</button>
               <button class="verify" disabled={busy || batch.every(row => hasStatus(row,'verified'))} onclick={() => verifyOrder(batch)}>Verify all ({batch.length})</button>
             {/if}
-            {#each m.tags as t (t)}
-              {@const tag = mailboxTag(m,t)}
-              <span class="tag" style:--c={tag?.color || '#69758a'}>
-                <button disabled={!tag} title="Filter by this tag" onclick={() => tag && pickStatus(norm(tag.name))}>{tag?.name || 'Zoho #' + t}</button>
-                <button class="remove" aria-label={'Remove ' + (tag?.name || t)} disabled={busy} onclick={() => removeTag(m,t)}>×</button>
-              </span>
-            {/each}
             {#each guesses as g (g.id)}
               <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
             {/each}
-            {#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}
+        </div>
+        <div class="details">
+          <div class="meta">
+            {#each m.tags as t (t)}
+              {@const tag = mailboxTag(m,t)}
+              <span class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</span>
+            {:else}
+              <small class="muted">No tags</small>
+            {/each}
           </div>
-          {#if mailboxParser(m.box) === 'insurance'}
-            {#if parsedMail[m.id]?.length}<div class="purchase">
-              {#each parsedMail[m.id] as [label, value]}{#if label === 'Coverage' || label === 'Property'}<i>{value}</i>{/if}{/each}
-            </div>{/if}
-          {/if}
-          {#if canParse(m)}
-            {@const indicator = receiptIndicator(m)}
-            <div class="purchase">
-              {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
-              {#if shop && canCorrect}
-                <button class="total" title={'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'} {m.manualTotal ? '· Manual' : '✎'}</button>
-              {:else if d.total}<i class="total" title="Total">{d.total}</i>{/if}
-              {#if d.po && !d.combined}<i><b>PO</b> {d.po}</i>{/if}
-              {#if d.property}
-                <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>{d.combined ? 'PO / Property' : 'Property'}</b> {d.property}</button>
-
-              {:else if d.uncertain}<small class="warning">Store address excluded</small>
-              {:else if shop && (d.receipt || d.total)}<small class="warning" title="Missing property">⚠ Property</small>{/if}
-            </div>
-          {/if}
         </div>
         {#if invoiceList}
           <button class="row sender invoiceSender" onclick={() => show(m)} title={m.from}>
@@ -1562,6 +1547,27 @@
                   onpointerleave={() => clearTimeout(peekTimer)} onclick={() => { clearTimeout(peekTimer); show(m); }}>View email</button>
               {/if}
               {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
+            </div>
+          {/if}
+            {#if m.assignees.length}<i class="who"><span class="av" style={`--h:${hue(m.assignees[0])}`}>{initials(assignee(m))}</span>{assignee(m)}</i>{/if}
+          {#if mailboxParser(m.box) === 'insurance'}
+            {#if parsedMail[m.id]?.length}<div class="purchase">
+              {#each parsedMail[m.id] as [label, value]}{#if label === 'Coverage' || label === 'Property'}<i>{value}</i>{/if}{/each}
+            </div>{/if}
+          {/if}
+          {#if canParse(m)}
+            {@const indicator = receiptIndicator(m)}
+            <div class="purchase">
+              {#if canParse(m)}<span class="receipt-dot" role="img" aria-label={indicator[1]} title={indicator[1]} style:color={indicator[0]}>{indicator === receiptStates.parsed ? '▤' : indicator === receiptStates.pending ? '◷' : indicator === receiptStates.skipped ? '–' : '⚠'}</span>{/if}
+              {#if shop && canCorrect}
+                <button class="total" title={'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'} {m.manualTotal ? '· Manual' : '✎'}</button>
+              {:else if d.total}<i class="total" title="Total">{d.total}</i>{/if}
+              {#if d.po && !d.combined}<i><b>PO</b> {d.po}</i>{/if}
+              {#if d.property}
+                <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}><b>{d.combined ? 'PO / Property' : 'Property'}</b> {d.property}</button>
+
+              {:else if d.uncertain}<small class="warning">Store address excluded</small>
+              {:else if shop && (d.receipt || d.total)}<small class="warning" title="Missing property">⚠ Property</small>{/if}
             </div>
           {/if}
           {#if !sel || m.threadCount > 1}
@@ -1707,7 +1713,7 @@
   .acts .verify{white-space:nowrap;flex:none}
   .list{container-type:inline-size}
   .fixed-tools{position:sticky;top:0;z-index:50;background:white;flex:none}
-  .details .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
+  .actions .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
   .menu .tag{font-size:13px;font-weight:800}
   .review,.suggestions footer,.undo{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
   .page-summary,.quick-options{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
@@ -1731,10 +1737,6 @@
   li:hover,li:nth-child(even):hover{background:#edf3ff}
   li.focused{box-shadow:inset 3px 0 #3157de}
   .details .tag{display:inline-flex;align-items:center;max-width:100%;gap:3px}
-  .tag button{min-width:0;background:transparent;border:0;font:inherit;color:inherit;overflow-wrap:anywhere;padding:0}
-  .remove{opacity:0}
-  .tag:hover .remove,.tag:focus-within .remove{opacity:1}
-  @media(hover:none){.remove{opacity:1}}
   .purchase{align-items:center}
   .correction{max-width:420px}
   .correction input{font-size:18px;min-width:0;width:150px;padding:6px;border:1px solid #bcc9df;border-radius:6px}
@@ -1745,13 +1747,16 @@
   .columns .select-all input{width:16px;height:16px;margin:0}
   @container (max-width:760px){.fixed-tools{position:static}.page-summary{width:100%;padding:0;border:0}.paging{margin-left:0;padding-left:0}.page-size{border:0;padding:0}}
   @media(max-height:630px){.fixed-tools{position:static}}
-  li,.columns.filterbar{display:grid;grid-template-columns:88px 106px minmax(0,42%) minmax(0,1fr);gap:10px;padding-inline:10px}
+  li,.columns.filterbar{display:grid;grid-template-columns:76px 148px minmax(0,30fr) minmax(0,70fr);gap:10px;padding-inline:10px}
   .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
   .columns input,.columns.filterbar select{width:100%;min-width:0;max-width:none;box-sizing:border-box;height:30px;border:1px solid #d9dfeb;border-radius:7px;padding:4px 8px;font-size:12px}
 
-  .actions{display:flex;align-items:center;gap:4px}
+  .actions{display:flex;align-items:center;align-content:flex-start;flex-wrap:wrap;gap:5px;min-width:0}
+  .actions>.verify,.actions>.order,.actions .addtag{font-size:12px;padding:5px 8px}
+  .actions>.guess{max-width:100%;overflow-wrap:anywhere}
+  .actions .menu.left{min-width:min(240px,80vw)}
   .actions .pick{margin:0;flex:none}
-  .details .addtag{font-size:14px;padding:7px 10px;background:#eef3ff;border:1px solid #b9caf5;color:#264bc3}
+  .actions .addtag{background:#eef3ff;border:1px solid #b9caf5;color:#264bc3}
   .details{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;overflow-wrap:anywhere}
   .details .meta,.purchase{justify-content:flex-start}
   .purchase i{border:1px solid #bdccee}
@@ -1760,10 +1765,12 @@
   .invoiceSender span{font-size:12px;color:#596987}
   .invoiceList .cell{align-self:stretch;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr}
   @container (min-width:761px){
-    .invoiceList li,.invoiceList .columns.filterbar{grid-template-columns:88px 106px minmax(0,30fr) minmax(0,27fr) minmax(0,43fr)}
+    .invoiceList li,.invoiceList .columns.filterbar{grid-template-columns:76px 148px minmax(0,30fr) minmax(0,27fr) minmax(0,43fr)}
   }
   @container (max-width:760px){
     .invoiceSender{grid-column:1/-1}
+    .actions{max-width:calc(100cqw - 100px);justify-content:flex-end}
+    .actions .rel .menu.left{left:auto;right:0;min-width:min(240px,60cqw)}
     li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
     .cell,.details{grid-column:1/-1}
     .columns.filterbar{grid-template-columns:1fr 1fr}
@@ -1771,7 +1778,7 @@
   }
   @container (max-width:330px){
     li{grid-template-columns:minmax(0,1fr)}
-    .actions{flex-wrap:wrap}
+    .actions{max-width:100%;justify-content:flex-start}
   }
   .r1{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.r1 b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.r1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.date time{color:#485879;font-size:13px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   .cell .row{font-size:14px;line-height:1.3}.sender .chip{font-size:12px}.subj{font-weight:600;overflow-wrap:anywhere;text-align:left;display:block;color:#1f2a44}li.unread .subj,li.unread b{font-weight:800}
@@ -1784,7 +1791,7 @@
   .pair{display:flex!important;flex:none!important}.pair>button:first-child{border-radius:7px 0 0 7px}.pair .alt{border-radius:0 7px 7px 0;border-left-width:0;font-size:12px;opacity:.85}.pair .alt:hover{opacity:1}
   .paneBody{display:flex;flex:1;min-height:0}.messageBody{display:flex;flex:1;min-width:0;flex-direction:column}.messageBody.compact>iframe.emailBody{flex:0 0 140px;min-height:80px}.messageBody.empty>.atts{border-bottom:0}.note{margin:0;padding:6px 12px;background:#fff8e6;color:#8a6a1c;font-size:12px}iframe{flex:1;border:0;width:100%;min-height:300px}
   .details .tag,.applied .tag{font-size:15px;font-weight:800;line-height:1.25;padding:2px 9px;overflow-wrap:anywhere}
-  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.meta .who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.meta .who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:color-mix(in srgb,var(--c) 39%,#101828);background:color-mix(in srgb,var(--c) 13%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:14px;font-weight:800;padding:4px 9px;border-radius:7px;color:#734100;border:1px dashed #a76b00;background:#ffecae;white-space:normal;cursor:pointer}.guess:hover{background:#ffdc76}
+  .meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;align-items:center}.who{font-style:normal;font-size:12px;font-weight:600;color:#43516c;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;margin-left:4px}.who .av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:9px;font-weight:800}.tag{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;color:color-mix(in srgb,var(--c) 39%,#101828);background:color-mix(in srgb,var(--c) 13%,#fff);border:1px solid color-mix(in srgb,var(--c) 40%,#fff)}.who{font-style:normal;font-size:11px;color:#53607a;font-weight:600}.guess{font-size:14px;font-weight:800;padding:4px 9px;border-radius:7px;color:#734100;border:1px dashed #a76b00;background:#ffecae;white-space:normal;cursor:pointer}.guess:hover{background:#ffdc76}
   .pane-menu{grid-column:1/-1;height:0;justify-self:start;width:100%}.pane-menu .menu{max-width:100%;box-sizing:border-box;max-height:min(360px,55vh)}
   .rel{position:relative;display:inline-flex}.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:240px;max-height:360px;overflow:auto;background:#fff;border:1px solid #d9dfeb;border-radius:12px;box-shadow:0 10px 30px #1f2a4426;padding:8px;display:grid;gap:4px}
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
