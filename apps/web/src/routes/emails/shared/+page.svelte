@@ -75,6 +75,7 @@
   const api = async (op: string, payload: Record<string, unknown> = {}) => {
     const res = await fetch('/emails/shared/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) }).catch(() => null);
     const b = res ? await res.json().catch(() => ({})) : { error: 'Could not reach AadOS.' };
+    if (op === 'trash' && b.canHideCached) throw new CachedTrashError(b.error);
     if (!res?.ok || b.error) throw new Error(b.error || `HTTP ${res?.status}`);
     return b;
   };
@@ -1118,11 +1119,26 @@
     }, 8000) };
     trashQueue = [...trashQueue,job];
   }
+  class CachedTrashError extends Error {}
+  let failedTrash = $state.raw<Msg | null>(null);
+  async function hideCached(m: Msg) {
+    if (!confirm(`Hide “${m.subject}” in ${m.address} for everyone using this AadOS mailbox? Zoho will be unchanged.`)) return;
+    failedTrash = null;
+    try {
+      await api('hideCached', call(m));
+      if (open?.id === m.id) closeOpen();
+      drop([m.id]);
+      if (m.unread) bump(m, -1);
+      refreshTally();
+      notice = 'Hidden in AadOS only.';
+    } catch (e) { notice = (e as Error).message; }
+  }
   async function bin(m: Msg) {
     const listed = msgs.some((x) => x.id === m.id), counts = unreadList.some((x) => x.id === m.id);
     drop([m.id]); if (m.unread) bump(m, -1);
     try { await api('trash', call(m)); }
     catch (e) {
+      if (e instanceof CachedTrashError) failedTrash = m;
       if (listed && inScope(m)) msgs = [...msgs, m].sort((a, b) => b.at - a.at);
       if (counts) unreadList = [...unreadList, m];
       if (m.unread) bump(m, 1);
@@ -1258,6 +1274,13 @@
     <div class="undo">
       {#each trashQueue as job (job)}<button onclick={() => cancelTrash(job)}>Undo trash · {job.rows.length} (8s)</button>{/each}
       {#if lastTags.length}<button disabled={busy} onclick={undoTags}>Undo tag changes · {lastTags.length}</button><button aria-label="Dismiss undo" onclick={() => (lastTags = [])}>×</button>{/if}
+    </div>
+  {/if}
+  {#if failedTrash && inScope(failedTrash) && msgs.some(m => m.id === failedTrash?.id)}
+    {@const failed = failedTrash}
+    <div class="alert">Zoho rejected Delete for “{failed.subject}”.
+      <button onclick={() => hideCached(failed)}>Hide in AadOS only</button>
+      <button class="link" aria-label="Dismiss" onclick={() => (failedTrash = null)}>✕</button>
     </div>
   {/if}
   {#if notice}<div class="alert">{notice} <button class="link" onclick={() => (notice = '')}>✕</button></div>{/if}

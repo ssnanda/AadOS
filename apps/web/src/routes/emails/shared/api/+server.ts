@@ -7,7 +7,7 @@ import { scopeState } from '$lib/server/scope';
 import { assignShared, createSharedTag, searchShared, setSharedRead, sharedBody, sharedBoxes, sharedDirectory, sharedMessages, sharedFacets, sharedMembers, sharedMeta, sharedTags, tagShared, trashShared } from '$lib/server/zoho-shared';
 import { residentialTemplateForAccount } from '$lib/server/mail-tools';
 import { extractContact } from '$lib/server/lead-contacts';
-import { sendZoho } from '$lib/server/zoho';
+import { sendZoho, ZohoResponseError } from '$lib/server/zoho';
 import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { purchaseVendor } from '$lib/server/shared-purchase-parser';
 import { noteShared, parseSharedReceipt, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
@@ -167,6 +167,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         return json(await withAccount(accountId, (st, a) => sharedBody(st, a, address, id, stored)));
       }
       case 'read': await withAccount(accountId, (st, a) => setSharedRead(st, a, address, id, b.read !== false)); await noteShared(accountId, address, id, { unread: b.read === false }); return json({ ok: true });
+      case 'hideCached': {
+        if (!locals.user?.owner || !visible.some(a => a.id === accountId)) return json({ error: 'Owner access required.' }, { status: 403 });
+        const db = await sharedDb();
+        const result = await db.query(`UPDATE shared_messages SET gone = true, changed_at = $4::bigint
+          WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, Date.now()]);
+        if (!result.rowCount) throw new Error('Cached message unavailable. Refresh the mailbox.');
+        return json({ ok: true });
+      }
       case 'trash': await withAccount(accountId, (st, a) => trashShared(st, a, address, id)); await noteShared(accountId, address, id, { gone: true }); return json({ ok: true });
       // Tags and assignment. `people` = everyone Zoho names in this box's assigned/all views (Zoho has no member list).
       case 'tags': return json(await withAccount(accountId, async (st, a) => { const [tags, members] = await Promise.all([sharedTags(st, a, address), sharedMembers(st, a, address)]); const people = await sharedDirectory(st, a, address); return { tags, people, members }; }));
@@ -231,6 +239,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     return json({ error: 'Unknown action.' }, { status: 400 });
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'Zoho request failed.';
+    if (op === 'trash' && locals.user?.owner && hasDatabase() && e instanceof ZohoResponseError &&
+        e.status === 400 && /\bINVALID_INPUT\b/i.test(msg)) {
+      return json({ error: msg, canHideCached: true }, { status: 400 });
+    }
     return json({ error: /scope|INVALID_OAUTH|permission/i.test(msg) ? `${msg} — Zoho may need an extra permission for shared mailboxes; reconnect the account with “Allow changes”.` : msg }, { status: 400 });
   }
 };
