@@ -1,5 +1,14 @@
 # AadOS — email-first delivery roadmap
 
+## Shared mailbox toolbar and preview (owner browser verification pending)
+1. [x] Group pagination with page size and shorten search.
+2. [x] Border and label View controls.
+3. [x] Match Status controls and use blue for selection.
+4. [x] Move suggestions and correction reports under More.
+5. [x] Compact Shop quick filters.
+6. [x] Show a persistent, scrollable email preview on subject hover.
+7. [x] Clear tag search and restore the full picker after selection.
+
 ## iOS shared mail and Jobs (owner verification pending)
 1. [x] Compare mobile mailbox rules with the web.
 2. [x] Separate Shop, Invoice and Insurance status controls and leave Leads without invoice statuses.

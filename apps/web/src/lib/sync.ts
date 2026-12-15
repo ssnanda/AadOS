@@ -27,10 +27,3 @@ export function startAutoSync(scope: () => LiveScope, onChange: () => unknown, e
   document.addEventListener('visibilitychange', visible);
   return { run, stop: () => { clearInterval(timer); document.removeEventListener('visibilitychange', visible); } };
 }
-
-/** Delete every stored email in AadOS (the mailboxes are not touched). Asks first. Open folders refill on their own. */
-export async function purgeEmails(): Promise<boolean> {
-  if (!confirm('Purge emails?\n\nThis clears the email copies stored in AadOS. Your Gmail and Zoho mailboxes are NOT changed, and open folders re-sync automatically.\nMessages, calendar and finance are not affected.')) return false;
-  const response = await fetch('/sync/purge', { method: 'POST' });
-  return response.ok;
-}

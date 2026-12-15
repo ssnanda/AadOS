@@ -242,8 +242,12 @@ export const actions: Actions = {
     return { toggled: id };
   },
   // Privacy: remove this account's synced copies from AadOS. The mailbox is untouched; a sync brings mail back.
-  purgeAccountData: async ({ request }) => {
-    const id = String((await request.formData()).get('id') || '');
+  purgeAccountData: async ({ request, locals }) => {
+    if (!locals.user?.owner) return fail(403, { error: 'Owner access required.' });
+    const fields = await request.formData();
+    if (fields.get('confirmation') !== 'PURGE') return fail(400, { error: 'Type PURGE to confirm.' });
+    const id = String(fields.get('id') || '');
+    if (!id) return fail(400, { error: 'Select an account.' });
     let removed = 0;
     await updateState((s) => {
       const owner = (item: { pipelineId: string; accountId?: string }) => item.accountId || s.pipelines.find((p) => p.id === item.pipelineId)?.accountId;

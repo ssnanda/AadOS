@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ViewEmail from '$lib/components/ViewEmail.svelte';
   import { connectReports, reportWriter } from './report-folder';
   import { inSellerBlock } from '$lib/receipt-property';
   import { filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
@@ -81,7 +80,7 @@
   };
   const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
-  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  const doc = (b: { html: string; text: string }, hover = false) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${hover ? '' : ' https:'}; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
@@ -136,6 +135,10 @@
   });
   function keyAction(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || compose || asanaFor || filesDialog?.open || suggestionDialog?.open || correctionDialog?.open) return;
+    if (peekPanel?.matches(':popover-open')) {
+      if (e.key === 'Escape') peekPanel.hidePopover();
+      return;
+    }
     if (e.key === 'Escape') {
       if (menu) menu = '';
       else if (preview) preview = null;
@@ -761,7 +764,20 @@
     const rest = Object.entries(draft).filter(([k, add]) => k !== key && !(next && add && bulkKeys.includes(key) && bulkKeys.includes(k)));
     draft = Object.fromEntries(next === undefined ? rest : [...rest, [key, next]]);
   }
-  const pickTag = (key: string) => { if (menu === 'bulk-tag') stage(key); else void applyTag(target, key); };
+  function pickTag(key: string) {
+    if (busy) return;
+    if (menu === 'bulk-tag') stage(key);
+    else void applyTag(target, key);
+    if (!tagQuery) return;
+    tagQuery = '';
+    tagHi = topCount < tagList.length ? topCount : 0;
+    const input = tagInput;
+    queueMicrotask(() => {
+      if (!input?.isConnected || input !== tagInput) return;
+      input.focus({ preventScroll: true });
+      if (input.parentElement) input.parentElement.scrollTop = 0;
+    });
+  }
   function addTag(typed: string) {
     if (menu !== 'bulk-tag') { void createTag(typed); return; }
     const name = typed.trim(), key = norm(name);
@@ -957,6 +973,37 @@
   // instant. Fetching a body never marks it read. Newest 100 kept.
   type Body = { html: string; text: string; note: string };
   const ready = new Map<string, Body>(), pending = new Map<string, Promise<Body>>();
+  let peekPanel: HTMLDivElement;
+  let peekMail = $state.raw<Msg | null>(null);
+  let peekBody = $state.raw<Body | null>(null);
+  let peekTimer: ReturnType<typeof setTimeout>;
+  let peekSequence = 0;
+  function resetPeek() {
+    clearTimeout(peekTimer);
+    peekSequence++;
+    peekMail = peekBody = null;
+  }
+  function schedulePeek(m: Msg, event: PointerEvent) {
+    if (event.pointerType !== 'mouse' || typeof peekPanel.showPopover !== 'function' || peekMail?.id === m.id) return;
+    clearTimeout(peekTimer);
+    const anchor = event.currentTarget as HTMLElement;
+    peekTimer = setTimeout(async () => {
+      if (!anchor.isConnected || !anchor.matches(':hover')) return;
+      const sequence = ++peekSequence;
+      peekMail = m;
+      peekBody = null;
+      const edge = anchor.getBoundingClientRect().left;
+      peekPanel.style.width = Math.min(960, edge > 540 ? edge - 24 : innerWidth - 32) + 'px';
+      peekPanel.style.left = Math.max(12, edge - 976) + 'px';
+      if (!peekPanel.matches(':popover-open')) peekPanel.showPopover();
+      try {
+        const result = await fetchBody(m);
+        if (sequence === peekSequence) peekBody = result;
+      } catch {
+        if (sequence === peekSequence) peekBody = { html: '', text: m.summary, note: 'Full message unavailable.' };
+      }
+    }, 350);
+  }
   function fetchBody(m: Msg): Promise<Body> {
     const hit = ready.get(m.id);
     if (hit) return Promise.resolve(hit);
@@ -1186,7 +1233,7 @@
   async function refresh() {
     await api('sync').catch(() => undefined);
     await loadBoxes();
-    if (!busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
+    if (!peekMail && !busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
   }
   onMount(() => {
     window.addEventListener('pagehide',remember);
@@ -1194,11 +1241,30 @@
     const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 120_000);
     return () => {
       window.removeEventListener('pagehide',remember);
-      clearInterval(t); clearTimeout(again);
+      clearInterval(t); clearTimeout(again); resetPeek();
       for (const job of trashQueue) clearTimeout(job.timer);
     };
   });
 </script>
+
+<div class="mail-peek" popover="auto" bind:this={peekPanel} role="dialog" aria-label="Email preview"
+  onbeforetoggle={(e) => { if ((e as ToggleEvent).newState === 'closed') resetPeek(); }}>
+  {#if peekMail}
+    {@const mail = peekMail}
+    <div class="peek-head">
+      <div><strong>{mail.subject || '(No subject)'}</strong><small>{mail.from} · {new Date(mail.at).toLocaleString()}</small></div>
+      <button onclick={() => { peekPanel.hidePopover(); void show(mail); }}>Open email</button>
+      <button aria-label="Close preview" onclick={() => peekPanel.hidePopover()}>✕</button>
+    </div>
+    {#if peekBody}
+      {#if peekBody.note}<small class="peek-note">{peekBody.note}</small>{/if}
+      {#if peekBody.html || peekBody.text}
+        <!-- No scripts, navigation permissions or remote tracking images on hover. -->
+        <iframe title="Email preview body" sandbox="" srcdoc={doc(peekBody, true)}></iframe>
+      {:else}<p class="pad">No message body available.</p>{/if}
+    {:else}<p class="pad">Loading email…</p>{/if}
+  {/if}
+</div>
 
 <!-- Menus close on a click outside them or on Esc; Esc also closes the filters. -->
 <dialog class="file-dialog" bind:this={filesDialog} aria-label="Attachment preview"
@@ -1235,7 +1301,7 @@
 {#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
   {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}{#if !tagQuery && i === topCount && menuRecent.includes(t.key)}<small class="muted">Recent</small>{/if}
   {#if !tagQuery && i > topCount && menuRecent.includes(tagList[i-1].key) && !menuRecent.includes(t.key)}<small class="muted">Other tags</small>{/if}
-  <label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag" style={`--c:${t.color}`}>{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
+  <label class:hi={i === tagHi} class:cut={i === topCount - 1 && topCount < tagList.length} onmouseenter={() => (tagHi = i)}><input type="checkbox" disabled={busy} checked={d ?? (n > 0 && n === target.length)} indeterminate={d === undefined && n > 0 && n < target.length} onchange={() => pickTag(t.key)}><i class="tag">{t.name}</i>{#if bulk && n}<small class="cnt">{n} of {target.length}</small>{/if}</label>{/each}
   {#if !tagList.length}<small class="muted">{tagQuery.trim() ? `No match · Enter adds “${tagQuery.trim()}”` : 'No tags yet.'}</small>{/if}
   <form class="mrow" onsubmit={(e) => { e.preventDefault(); addTag(newTag); }}><input bind:value={newTag} placeholder="New tag" aria-label="New tag"><button disabled={busy || !newTag.trim()}>Add</button></form>
   {#if bulk}<div class="save">{#each changes as c (c.key)}<span class="chg"><b class:minus={!c.add}>{c.add ? 'Add' : 'Remove'}</b><i class="tag" style={`--c:${c.color}`}>{c.name}</i><small>{c.add ? 'to' : 'from'} {c.count} email{c.count === 1 ? '' : 's'}</small></span>{/each}
@@ -1300,12 +1366,18 @@
     <section class="list" class:invoiceList bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
       <div class="fixed-tools" bind:clientHeight={toolsHeight}>
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
-        <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search subject, sender, recipient, preview or year…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
+        <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search mail…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
           const year = e.currentTarget.value;
           if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
           else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
         }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
-      <label class="page-size">Emails per page
+      <div class="paging" role="group" aria-label="Pagination">
+        {#if pageSize !== 'all' && (pageIndex > 0 || hasNextPage)}
+          <button disabled={loading || !pageIndex} onclick={() => changePage(-1)}>← Previous</button>
+          <small aria-live="polite">Page {pageIndex + 1}</small>
+          <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
+        {/if}
+      <label class="page-size">Per page
         <select aria-label="Emails per page" title="Emails per page" value={pageSize} onchange={(e) => {
           pageSize = e.currentTarget.value;
           picked = [];
@@ -1313,23 +1385,20 @@
         }}>
           {#each ['50', '100', '200', '500', 'all'] as size}<option value={size}>{size === 'all' ? 'All' : size}</option>{/each}
         </select>
-      </label>
+      </label></div>
       </header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
-      <nav class="tabs" aria-label="Message status">
-        {#if pageSize !== 'all' && (pageIndex > 0 || hasNextPage)}
-          <button disabled={loading || !pageIndex} onclick={() => changePage(-1)}>← Previous</button>
-          <small aria-live="polite">Page {pageIndex + 1}</small>
-          <button disabled={loading || !hasNextPage} onclick={() => changePage(1)}>Next →</button>
-        {/if}
-        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}{#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
-        {#if loaded && visibleStatusTags.length}<div class="tiles" role="group" aria-label="Status">
-          {#if shop}<button class="tile" style="--c:#3157de" class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title="Clear all filters and show individual emails" onclick={() => clearFilters(true)}><span>All status</span></button>{/if}
+      <nav class="tabs" aria-label="Mailbox filters">
+        <div class="switches" role="group" aria-label="View"><strong>View</strong>
+        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} aria-pressed={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} aria-pressed={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}</div>
+        {#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
+        {#if loaded && visibleStatusTags.length}<div class="switches" role="group" aria-label="Status"><strong>Status</strong>
+          {#if shop}<button class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title="Clear all filters and show individual emails" onclick={() => clearFilters(true)}>All</button>{/if}
           {#each visibleStatusTags as t (t.key)}
             {#if insurance && t.key === 'paid'}
-              <button class="tile" style="--c:#3157de" class:on={!fTag} aria-pressed={!fTag} title="All insurance statuses" onclick={() => setFilter(fWho, '')}><span>All</span></button>
+              <button class:on={!fTag} aria-pressed={!fTag} title="All insurance statuses" onclick={() => setFilter(fWho, '')}><span>All</span></button>
             {/if}
-            <button class="tile" title={insurance ? insuranceHint(t.key) : undefined} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} style={`--c:${t.color}`} onclick={() => pickStatus(tileKey(t.key))}><b>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</b><span>{t.name}</span></button>{/each}</div>{/if}
+            <button title={insurance ? insuranceHint(t.key) : undefined} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} onclick={() => pickStatus(tileKey(t.key))}>{t.name}<i>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</i></button>{/each}</div>{/if}
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
@@ -1350,6 +1419,7 @@
             <option value="date">Date</option><option value="amount">Amount</option><option value="vendor">Vendor</option><option value="property">Property</option>
           </select>
           <button aria-label="Reverse sort" onclick={() => { review.ascending = !review.ascending; resetSelection(); }}>{review.ascending ? '↑' : '↓'}</button>
+          <details class="extra-tools"><summary>More</summary><div>
           <button title="J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close" aria-label="Keyboard shortcuts" onclick={() => (notice = 'J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close')}>⌨</button>
           <button onclick={() => suggest(picked.length ? pickedMsgs : visibleMsgs)} disabled={busy}>Review suggestions</button>
           {#if canCorrect && (reportNote || latestReport)}
@@ -1357,6 +1427,7 @@
             {#if needsFolder}<button onclick={linkFolder} disabled={syncingReports} title="Choose /Users/sandip/Projects/aados/parser-reports">Save to project</button>{/if}
             {#if latestReport}<button class="link" onclick={downloadReport}>Download report</button>{/if}
           {/if}
+          </div></details>
           {#if pdfProgress}<small>{pdfProgress}</small>{/if}
         </div>
       {/if}
@@ -1414,7 +1485,7 @@
           <div class="meta">
             <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>🏷 Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
             {#if shop && !hasStatus(m,'verified')}
-              <button class="verify" title="Verify (V)" aria-label="Verify" disabled={busy} onclick={() => verify(m)}>✓</button>
+              <button class="verify" title="Mark as verified (V)" disabled={busy} onclick={() => verify(m)}>VERIFIED</button>
             {/if}
             {#if batch && batch.length > 1 && batch[0].id === m.id}
               <button class="order" disabled={busy} onclick={() => groupTag(batch)}>Tag order ({batch.length})</button>
@@ -1471,16 +1542,16 @@
               {#if duplicateIds.has(m.id)}<small class="warning">Possible duplicate</small>{/if}
             </div>
           {/if}
-          {#if invoiceList}
-            <ViewEmail subject={m.subject || '(No subject)'} unread={m.unread} summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
-          {:else}
-            <button class="row subj" onclick={() => show(m)}>{#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject}</button>
-          {/if}
+          <button class="row subj" aria-haspopup="dialog" onpointerenter={(e) => schedulePeek(m, e)}
+            onpointerleave={() => clearTimeout(peekTimer)} onclick={() => { clearTimeout(peekTimer); show(m); }}>
+            {#if shop && d.receipt}<small class="kind">Receipt</small> {:else if shop && d.number}<small class="muted">Order update</small> {/if}{m.subject || '(No subject)'}
+          </button>
           {#if !invoiceList || m.attachments}
             <div class="r1">
               {#if !invoiceList}
                 <button class="row sender" onclick={() => show(m)}><b title={m.from}>{d.vendor}</b>{#if to}<span class="chip" title={m.to}>{to}</span>{/if}</button>
-                <ViewEmail summary={m.summary} load={() => fetchBody(m)} onclick={() => show(m)} />
+                <button class="chip view-body" onpointerenter={(e) => schedulePeek(m, e)}
+                  onpointerleave={() => clearTimeout(peekTimer)} onclick={() => { clearTimeout(peekTimer); show(m); }}>View email</button>
               {/if}
               {#if m.attachments}<button class="chip quick-file" aria-haspopup="dialog" aria-label={`Preview attachments for ${m.subject}`} onclick={() => previewFiles(m)}>📎 Preview</button>{/if}
             </div>
@@ -1568,6 +1639,17 @@
 </AppShell>
 
 <style>
+  .mail-peek{position:fixed;inset:6dvh auto auto 12px;margin:0;padding:0;box-sizing:border-box;height:88dvh;max-width:calc(100vw - 24px);border:1px solid #cbd4e7;border-radius:14px;background:white;color:#202c45;box-shadow:0 14px 56px #16264938;overflow:hidden}
+  .mail-peek:popover-open{display:flex;flex-direction:column}
+  .peek-head{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid #dce2ee;background:#f7f9ff}
+  .peek-head>div{flex:1;min-width:0}
+  .peek-head strong,.peek-head small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .peek-head small{margin-top:3px;color:#596984}
+  .peek-note{padding:6px 12px;color:#874800}
+  .mail-peek iframe{flex:1;width:100%;min-height:0;border:0}
+  .cell .subj{width:100%;cursor:pointer}
+  .cell .subj:hover{color:#3157de}
+  .chip.view-body{background:white;color:#43516c;border:1px solid #d9dfeb;cursor:pointer}
   .chip.quick-file{background:#fff1f2;color:#c11226;font-weight:800}
   .chip.quick-file:hover{text-decoration:underline}
   .file-dialog{position:fixed;inset:0;margin:auto;width:min(94vw,960px);height:min(92dvh,760px);padding:0;border:0;border-radius:12px}
@@ -1583,9 +1665,20 @@
   .boxes{padding:5px;gap:4px}.box span{min-width:0;overflow-wrap:anywhere}.box i{flex:none}.acct{display:flex;flex-direction:column;gap:2px;flex:none}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
   .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:6px;gap:4px}.box.sub{padding:4px 6px;gap:4px;min-height:28px;font-size:13px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:5px 6px 2px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.list header{flex-wrap:wrap;padding:6px 10px}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
-  .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:76px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:7px 9px;cursor:pointer}
-  .tabs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding:5px 10px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:5px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs button.on:not(.tile){background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
-  .tabs .vsep{height:28px;border-left:1px solid #d9dfeb;margin:0 3px}
+  .paging,.switches{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+  .paging{margin-left:auto}
+  .paging button,.switches button{font-size:12px;padding:4px 8px;white-space:nowrap}
+  .switches{border:1px solid #dce2ef;background:#f7f9fd;padding:4px;border-radius:10px}
+  .switches strong{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:#52617b;margin:0 5px}
+  .switches button:not(.on){background:transparent;border-color:transparent}
+  .switches button:not(.on):hover{background:white;border-color:#c0cbea}
+  .extra-tools{position:relative;margin-left:auto}
+  .extra-tools summary{cursor:pointer;font-size:12px;font-weight:650;color:#43516c;padding:4px 7px}
+  .extra-tools>div{display:grid;gap:6px;position:absolute;right:0;top:100%;width:190px;z-index:5;border:1px solid #d9dfeb;border-radius:9px;padding:8px;background:white;box-shadow:0 6px 18px #15234c1c}
+  .extra-tools button{text-align:left}
+  .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:60px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:5px 7px;cursor:pointer}
+  .tabs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding:5px 10px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:5px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs button.on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
+  .tabs .vsep{height:18px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
   .cell{min-width:0;display:grid;gap:4px}.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.box-chip{background:#eef1ff;color:#3157de}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
@@ -1606,9 +1699,10 @@
   .details .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
   .menu .tag{font-size:13px;font-weight:800}
   .review,.suggestions footer,.undo{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-  .review{padding:5px 10px;border-bottom:1px solid #eef0f5}
-  .review button,.review select,.review input,.order{font-size:12px;padding:5px 7px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
-  .review .on,.order{background:#eef3ff;color:#274ec5;border-color:#b9caf5}
+  .review{gap:4px;padding:4px 10px;border-bottom:1px solid #eef0f5}
+  .review button,.review select,.review input,.order{font-size:11px;padding:3px 6px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
+  .review button.on{background:#3157de;color:white;border-color:#3157de}
+  .order{background:#eef3ff;color:#274ec5;border-color:#b9caf5}
   .amount{width:80px}
   .undo{position:fixed;bottom:14px;right:20px;z-index:70;background:#253451;border-radius:10px;padding:6px;max-width:90vw}
   .suggestions{border:0;border-radius:12px;color:#29344c;width:min(560px,92vw);max-height:75vh}
@@ -1681,9 +1775,6 @@
   .menu label{display:flex;gap:7px;align-items:center;cursor:pointer;padding:3px 4px;border-radius:6px}.menu label:hover{background:#f4f6fb}.menu label.hi{background:#eef1ff}.menu .cnt{margin-left:auto;color:#8a95a8;font-size:11px}.save{position:sticky;bottom:-8px;display:grid;gap:4px;margin:0 -8px -8px;padding:8px;background:#fff;border-top:1px solid #eef0f5}.chg{display:flex;gap:6px;align-items:center;font-size:12px}.chg b{color:#168252}.chg b.minus{color:#b43c4c}.chg small{color:#8a95a8}.save .btns{display:flex;justify-content:flex-end;gap:6px}.save .go{background:#3157de;color:#fff;border-color:#3157de}.save button:disabled{opacity:.5}.menu label.cut{margin-bottom:5px;box-shadow:0 5px 0 -4px #d9dfeb}.mi.who{display:flex;gap:8px;align-items:center}.mi.who span:last-child{display:grid}.mi.who small{color:#8a95a8;font-weight:500;font-size:11px}.mi.who .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--h);color:#fff;font-size:10px;font-weight:800;flex:none}
   .assignment{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;flex-wrap:wrap}
   .assignment select{max-width:180px;border:1px solid #d9dfeb;border-radius:7px;background:white;padding:5px;font:inherit;color:inherit}
-  .tiles{display:flex;flex-wrap:wrap;gap:5px;margin-left:auto;justify-content:flex-end;min-width:0}
-  .tile{padding:5px 8px;border-radius:7px;border-left:3px solid var(--c);min-width:0}
-  .tile b{font-size:15px;line-height:1.2;color:var(--c)}.tile span{font-size:10px;font-weight:800;letter-spacing:.3px;color:#5b6a86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile:hover{background:color-mix(in srgb,var(--c) 6%,#fff)}.tile.on{background:color-mix(in srgb,var(--c) 14%,#fff);border-color:var(--c)}
   .filterbar{display:flex;flex-wrap:wrap;align-items:end;gap:7px;padding:6px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filterbar label{display:grid;gap:2px;min-width:130px}.filterbar label span{font-size:10px;font-weight:800;letter-spacing:.35px;text-transform:uppercase;color:#8a95a8}.filterbar select{height:30px;max-width:220px;border:1px solid #d9dfeb;border-radius:7px;background:#fff;padding:3px 26px 3px 8px;font:inherit;font-size:12px;font-weight:650;color:#29344c}
   .bulk{display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5;background:#fff}.menu.left{right:auto;left:0}.pick{width:16px;height:16px;margin:12px 0 0}li.picked{background:#f3f6ff}.link{border:0;background:none;padding:0;color:#3157de;cursor:pointer;font-weight:700}.tfind{border:1px solid #d9dfeb;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;position:sticky;top:-8px;z-index:1;background:#fff}.mi{text-align:left;border:0;background:none;padding:6px 8px;border-radius:7px;font-weight:600}.mi:hover{background:#eef3ff}.mi.cur{background:#eef3ff;color:#3157de}.mrow{display:flex;gap:5px;border-top:1px solid #eef0f5;padding-top:6px}.mrow input{flex:1;min-width:0}
   .atts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-height:35%;overflow:auto;flex-shrink:0;padding:8px 12px;border-bottom:1px solid #e4e9f2;background:#fafbfd}.atts b{font-size:12px;color:#53607a;margin-right:4px}

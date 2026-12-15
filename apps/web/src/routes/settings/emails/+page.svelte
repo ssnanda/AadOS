@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { invalidateAll } from '$app/navigation';
   import { enhance } from '$app/forms';
   import SharedLayoutEditor from '$lib/components/SharedLayoutEditor.svelte';
   import type { SubmitFunction } from '@sveltejs/kit';
@@ -34,6 +35,35 @@
     if (!active.length) return { label: 'Paused', tone: 'paused', title: 'All syncing is paused' };
     return { label: 'Connected', tone: 'ok', title: active.join(', ') };
   };
+  let purgeDialog: HTMLDialogElement;
+  let purgeAccount = $state<{ id: string; email: string } | null>(null);
+  let confirmation = $state('');
+  let purging = $state(false);
+  let purgeError = $state('');
+  let purgeResult = $state('');
+  function askPurge(account: typeof data.accounts[number] | null) {
+    purgeAccount = account ? { id: account.id, email: account.email || account.id } : null;
+    confirmation = purgeError = purgeResult = '';
+    purgeDialog.showModal();
+  }
+  async function submitPurge(event: SubmitEvent) {
+    if (purging || confirmation !== 'PURGE') { event.preventDefault(); return; }
+    if (purgeAccount) return; // Submit the existing account-specific form action.
+    event.preventDefault();
+    purging = true;
+    purgeError = '';
+    try {
+      const response = await fetch('/sync/purge', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmation })
+      });
+      const result = await response.json();
+      if (!response.ok) { purgeError = result.error || 'Purge failed.'; return; }
+      purgeResult = `Removed ${result.purged} local email copies.`;
+      purgeDialog.close();
+      void invalidateAll();
+    } catch { purgeError = 'Could not confirm the result. Refresh before retrying.'; }
+    finally { purging = false; confirmation = ''; }
+  }
 </script>
 {#snippet accountList(list: typeof data.accounts)}{#if list.length}<ul class="accounts">{#each list as a (a.id)}{@const full = a.canModify && a.canSend && ((a.provider !== 'gmail' && a.provider !== 'outlook') || a.canFilter)}
 <li id={`acct-${a.id}`}>
@@ -58,7 +88,7 @@
     <form method="POST" action="?/refreshAccount"><input type="hidden" name="id" value={a.id}><button class="link" title="Reload folders/labels">↻ Reload folders</button></form>
     <span class="sp"></span>
     {#if a.calendar}<form method="POST" action="?/clearCalendar" onsubmit={(e) => { if (!confirm('Remove this account\'s synced calendar data from AadOS?')) e.preventDefault(); }}><input type="hidden" name="id" value={a.id}><button class="quiet danger">Clear calendar</button></form>{/if}
-    <form method="POST" action="?/purgeAccountData" onsubmit={(e) => { if (!confirm('Remove all synced emails of this account from AadOS? A sync brings them back.')) e.preventDefault(); }}><input type="hidden" name="id" value={a.id}><button class="quiet danger" title="Remove local copies">Clear data</button></form>
+    <button type="button" class="quiet danger" onclick={() => askPurge(a)}>Clear data</button>
     <form method="POST" action="?/disconnectAccount"><input type="hidden" name="id" value={a.id}><button class="quiet danger">Disconnect</button></form>
   </div>
 </li>{/each}</ul>{/if}{/snippet}
@@ -136,8 +166,43 @@
 {/if}
 </div></div>
 
+<section class="purge-area">
+  <button type="button" class="quiet danger" onclick={() => askPurge(null)}>Purge emails</button>
+  <small>All accounts · AadOS copies only</small>
+  <span role="status">{purgeResult || (form && 'purged' in form ? `Removed ${form.removed} local email copies.` : '')}</span>
+</section>
+<dialog bind:this={purgeDialog} aria-labelledby="purge-title" oncancel={(e) => { if (purging) e.preventDefault(); }}>
+  <form method="POST" action="?/purgeAccountData" onsubmit={submitPurge}>
+    <h2 id="purge-title">Purge emails from AadOS?</h2>
+    <strong>{purgeAccount?.email ?? 'All accounts'}</strong>
+    <p>This clears local email copies. Your provider’s mailbox and the separate shared mailbox cache stay unchanged.</p>
+    {#if purgeAccount}
+      <input type="hidden" name="id" value={purgeAccount.id}>
+    {:else}
+      <p>Sync history and dismissed email records will reset. Previously dismissed emails may return.</p>
+    {/if}
+    <label>Type <b>PURGE</b> to confirm
+      <input name="confirmation" bind:value={confirmation} autocomplete="off" spellcheck="false" required pattern="PURGE" disabled={purging}>
+    </label>
+    {#if purgeError}<p role="alert">{purgeError}</p>{/if}
+    <footer>
+      <button type="button" class="quiet" disabled={purging} onclick={() => purgeDialog.close()}>Cancel</button>
+      <button class="confirm-purge" disabled={purging || confirmation !== 'PURGE'}>{purging ? 'Purging…' : 'Purge emails'}</button>
+    </footer>
+  </form>
+</dialog>
 </main>
 <style>
+  .purge-area,dialog footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:16px}
+  .purge-area{border-top:1px solid #e1e5ef;padding-top:12px}
+  dialog{width:min(420px,90vw);box-sizing:border-box;border:0;border-radius:14px;padding:22px;color:#25314c}
+  dialog::backdrop{background:#121c3866}
+  dialog h2{margin:0 0 10px;font-size:18px}
+  dialog p{font-size:14px;line-height:1.45}
+  dialog input{display:block;box-sizing:border-box;width:100%;padding:9px;margin-top:6px;border:1px solid #abb7cd;border-radius:6px}
+  dialog footer{justify-content:flex-end}
+  .confirm-purge{background:#b32439;color:white;border:0;border-radius:7px;padding:9px 14px;cursor:pointer}
+  .confirm-purge:disabled{opacity:.45;cursor:not-allowed}
   .sync{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:4px 0 2px}.sync form{margin:0}.sync .chk{display:inline-flex;gap:6px;align-items:center;font-size:13px;font-weight:600;color:#29344c;cursor:pointer}.sync .cal{font-weight:500;font-size:12px;color:#43516c}.sync .cal i{width:9px;height:9px;border-radius:50%}.sync .div{width:1px;height:16px;background:#e3e8f1}
   .link{border:0;background:none;padding:0;color:#3157de;font-size:12px;font-weight:600;cursor:pointer}
   .outer>summary{list-style:none;cursor:pointer}.outer>summary::-webkit-details-marker{display:none}.outer>summary .provider{margin:0}.outer[open]>summary .provider{margin-bottom:17px}
