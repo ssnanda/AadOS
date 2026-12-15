@@ -8,7 +8,7 @@
 // - Body: V2 "Get a message" returns the shared message directly. Fallback for older Zoho responses: request explicit
 //   content fields, then try the member's own delivered copy (v1 search by subject + nearest time).
 import type { AadOSState, MailAccount } from './aados-store';
-import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest } from './zoho';
+import { fetchZohoAttachment, listZohoAttachments, zohoBytes, zohoRequest, ZohoResponseError } from './zoho';
 
 type Raw = Record<string, any>;
 export type SharedBox = { address: string; name: string; total: number; unread: number };
@@ -532,5 +532,24 @@ export async function setSharedRead(state: AadOSState, account: MailAccount, add
 }
 export async function trashShared(state: AadOSState, account: MailAccount, address: string, id: string) {
   forgetFacets(account, address);
-  await zohoRequest(state, account, 'PUT', `/v2/sharedmailbox/${encodeURIComponent(address)}/messages/${encodeURIComponent(id)}/trash`);
+  const path = `${box(address)}/messages/${encodeURIComponent(id)}`;
+  try {
+    await zohoRequest(state, account, 'PUT', `${path}/trash`);
+  } catch (error) {
+    // A stale cached row can outlive the Zoho message. Never infer deletion
+    // from a missing endpoint, a permissions error or a failed connection.
+    if (!(error instanceof ZohoResponseError) || ![400, 404, 410].includes(error.status)) throw error;
+    const missing = /\bmessage[ _-]+(?:not[ _-]+found|does[ _-]+not[ _-]+exist|already[ _-]+(?:deleted|trashed))\b/i;
+    if (!missing.test(error.message)) {
+      try { await zohoRequest(state, account, 'GET', path); }
+      catch (detail) {
+        if (detail instanceof ZohoResponseError && [400, 404, 410].includes(detail.status) && missing.test(detail.message)) {
+          msgCache().delete(`${account.id}|${id}`);
+          return;
+        }
+      }
+      throw error;
+    }
+  }
+  msgCache().delete(`${account.id}|${id}`);
 }

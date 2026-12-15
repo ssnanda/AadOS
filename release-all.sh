@@ -11,8 +11,8 @@
 # Usage:
 #   ./release-all.sh                 table, then ask
 #   ./release-all.sh --status        the table and the changed files; releases nothing (--dry-run works too)
-#   ./release-all.sh --yes           bump patch and release, no question
-#   ./release-all.sh --bump minor    patch|minor|major, no question
+#   ./release-all.sh --yes           catch up or bump patch and release, no question
+#   ./release-all.sh --bump minor    explicit patch|minor|major, no question
 #   ./release-all.sh -nb             no version bump, no question (--no-bump works too)
 #   ./release-all.sh --web           release OpenShift even if unchanged   (--no-web skips it)
 #   ./release-all.sh --mobile        release the IPA even if unchanged     (--no-mobile skips it)
@@ -20,6 +20,8 @@
 #   ./release-all.sh --mark-live     only move the openshift-live tag to HEAD (you deployed outside this script)
 #   ./release-all.sh --help
 #
+# Default for pending edits: match the current version when releasing only the
+# older surface. Otherwise bump patch. --bump overrides the catch-up rule.
 # Logs: build/release/<timestamp>/
 
 # What counts as changed: commits since the marker tag plus uncommitted files.
@@ -70,7 +72,7 @@ box() {
   printf '%s╰%s╯%s\n\n' "$col" "$(rule $((w + 2)))" "$N"
 }
 stop() { box "$R" "✗ STOPPED — NOTHING RELEASED" "$@"; exit 1; }
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ── options ─────────────────────────────────────────────────────────────────────
 
@@ -136,7 +138,23 @@ VERSION="$(tr -d '[:space:]' < VERSION)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "r|VERSION is not valid: '$VERSION'"
 DIRTY=false; [[ -n "$(git status --porcelain --untracked-files=normal)" ]] && DIRTY=true
 # bump.sh only has something to do when there are uncommitted changes; committed work is released at its own version.
-target_version() { if [[ "$DIRTY" == true ]]; then next_version "${BUMP:-patch}"; else echo "$VERSION"; fi; }
+# Re-evaluate after "Choose one by one". Reuse VERSION only if the other
+# surface has already shipped it and the selected marker is strictly older.
+default_bump() {
+  local selected other a b c x y z
+  if [[ "${DO[0]}" == true && "${DO[1]}" == false ]]; then selected=0; other=1
+  elif [[ "${DO[1]}" == true && "${DO[0]}" == false ]]; then selected=1; other=0
+  else echo patch; return; fi
+  if [[ "${OLD[$other]}" == "$VERSION" && "${OLD[$selected]}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    IFS=. read -r a b c <<< "${OLD[$selected]}"
+    IFS=. read -r x y z <<< "$VERSION"
+    if (( 10#$a < 10#$x || (10#$a == 10#$x && (10#$b < 10#$y || (10#$b == 10#$y && 10#$c < 10#$z))) )); then
+      echo none; return
+    fi
+  fi
+  echo patch
+}
+target_version() { if [[ "$DIRTY" == true ]]; then next_version "${BUMP:-$(default_bump)}"; else echo "$VERSION"; fi; }
 
 NAME=('OpenShift' 'Mobile app') TAGS=("$LIVE_TAG" "$IPA_TAG") WANT=(web mobile) JOB=(oc-deploy build-ipa)
 OLD=('' '') FILES=('' '') COUNT=(0 0) DO=(false false)
@@ -232,6 +250,11 @@ choose_each() {
   for i in 0 1; do if ask "Release ${NAME[$i]}?" "${DO[$i]}"; then DO[$i]=true; else DO[$i]=false; fi; done
   [[ "${DO[0]}" == true || "${DO[1]}" == true ]] || cancel
   [[ "$DIRTY" == true ]] || return 0
+  if [[ "$(default_bump)" == none ]]; then
+    echo "  1) Match $VERSION  [Enter]"; echo "  2) Patch  $(next_version patch)"; echo "  3) Minor  $(next_version minor)"; echo "  4) Major  $(next_version major)"
+    pick 4; case "$REPLY" in 1) BUMP=none ;; 2) BUMP=patch ;; 3) BUMP=minor ;; 4) BUMP=major ;; esac
+    return
+  fi
   echo "  1) Patch  $(next_version patch)  [Enter]"; echo "  2) Minor  $(next_version minor)"; echo "  3) Major  $(next_version major)"; echo "  4) No bump"
   pick 4; case "$REPLY" in 1) BUMP=patch ;; 2) BUMP=minor ;; 3) BUMP=major ;; 4) BUMP=none ;; esac
 }
@@ -239,12 +262,20 @@ choose_each() {
 if [[ -z "$BUMP" && "$YES" != true ]]; then
   echo "${B}What do you want to do?${N}"
   if [[ "$DIRTY" == true ]]; then
-    echo "  1) Bump to ${B}$(next_version patch)${N} and release  [Enter]"
-    echo "  2) Release, no bump"
-    echo "  3) Choose one by one"
-    echo "  4) Stop"
-    pick 4
-    case "$REPLY" in 1) BUMP=patch ;; 2) BUMP=none ;; 3) choose_each ;; 4) cancel ;; esac
+    if [[ "$(default_bump)" == none ]]; then
+      echo "  1) Match ${B}$VERSION${N} and release  [Enter]"
+      echo "  2) Choose one by one"
+      echo "  3) Stop"
+      pick 3
+      case "$REPLY" in 1) BUMP=none ;; 2) choose_each ;; 3) cancel ;; esac
+    else
+      echo "  1) Bump to ${B}$(next_version patch)${N} and release  [Enter]"
+      echo "  2) Release, no bump"
+      echo "  3) Choose one by one"
+      echo "  4) Stop"
+      pick 4
+      case "$REPLY" in 1) BUMP=patch ;; 2) BUMP=none ;; 3) choose_each ;; 4) cancel ;; esac
+    fi
   else
     echo "  1) Release ${B}$VERSION${N}  [Enter]"
     echo "  2) Choose one by one"
@@ -253,7 +284,7 @@ if [[ -z "$BUMP" && "$YES" != true ]]; then
     case "$REPLY" in 2) choose_each ;; 3) cancel ;; esac
   fi
 fi
-BUMP="${BUMP:-patch}"
+BUMP="${BUMP:-$(default_bump)}"
 
 # ── logins and tools, before anything is committed ──────────────────────────────
 

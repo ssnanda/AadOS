@@ -54,7 +54,7 @@ export async function saveMessages(db: Db, accountId: string, address: string, l
     FROM jsonb_to_recordset($3::jsonb) AS x(id text, at bigint, unread boolean, subject text, sender text, recipients text, summary text, attachments boolean, threads int, tags text[], assignees text[])
     ON CONFLICT (account_id, address, message_id) DO UPDATE SET
       unread = CASE WHEN m.changed_at + ${GRACE} < $4::bigint THEN excluded.unread ELSE m.unread END,
-      gone = CASE WHEN m.changed_at + ${GRACE} < $4::bigint THEN false ELSE m.gone END,
+      -- Preserve confirmed trash until a full mailbox walk prunes the absent row.
       received_at = excluded.received_at, subject = excluded.subject, sender = excluded.sender, recipients = excluded.recipients, summary = excluded.summary,
       attachments = excluded.attachments, threads = excluded.threads, seen_at = greatest(m.seen_at, excluded.seen_at)
     RETURNING (xmax = 0) AS inserted`, [accountId, address, JSON.stringify(rows), readAt]);

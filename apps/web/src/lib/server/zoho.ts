@@ -7,13 +7,27 @@ import { addFlow, consumeFlow } from './oauth-state';
 const accountsHost = (dc: string) => `https://accounts.zoho.${dc || 'com'}`;
 const mailHost = (dc: string) => `https://mail.zoho.${dc || 'com'}`;
 
+export class ZohoResponseError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+function errorDetail(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (Array.isArray(value)) return value.map(errorDetail).filter(Boolean).join(', ');
+  if (!value || typeof value !== 'object') return '';
+  const fields = value as Record<string, unknown>;
+  return ['code', 'errorCode', 'message', 'description', 'error', 'moreInfo', 'details']
+    .map(key => errorDetail(fields[key])).filter(Boolean).join(' — ');
+}
+
 async function jsonResponse(response: Response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || (body.status?.code && Number(body.status.code) >= 400)) {
     // Zoho puts the useful part (which field is wrong) in data.moreInfo / data.errorCode; "Invalid Input" alone says nothing.
-    const base = body.error || body.message || body.status?.description || `Zoho HTTP ${response.status}`;
-    const more = [body.data?.errorCode, body.data?.moreInfo].filter(Boolean).join(': ');
-    throw new Error(more ? `${base} (${more})` : base);
+    const status = response.ok ? Number(body.status.code) : response.status;
+    const details = [body.error, body.message, body.status?.description, body.data]
+      .map(errorDetail).filter(Boolean);
+    throw new ZohoResponseError([`Zoho HTTP ${status}`, ...new Set(details)].join(' — '), status);
   }
   return body;
 }
