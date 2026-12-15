@@ -45,7 +45,9 @@ export async function sharedBoxes(state: AadOSState, account: MailAccount, fresh
   const probe = async (address: string, name: string): Promise<SharedBox | null> => {
     try {
       const c = (await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/counts`)).data || {};
-      return { address, name, total: Number(c.total || 0), unread: Number(c.unread || 0) };
+      // An absent count must never authorize pruning an entire mailbox.
+      if (!/^\d+$/.test(String(c.total))) return null;
+      return { address, name, total: Number(c.total), unread: Number(c.unread || 0) };
     } catch { return null; } // not a shared mailbox (or no access)
   };
   let boxes: SharedBox[];
@@ -117,9 +119,11 @@ export async function sharedMessages(state: AadOSState, account: MailAccount, ad
   let body: Raw;
   try { body = await zohoRequest(state, account, 'GET', `${base}&fields=${encodeURIComponent(LIST_FIELDS)}`); }
   catch { body = await zohoRequest(state, account, 'GET', base); }
-  const items: Raw[] = Array.isArray(body.data?.messages) ? body.data.messages : [];
+  if (!Array.isArray(body.data?.messages)) throw new Error('Incomplete Zoho message list.');
+  const items: Raw[] = body.data.messages;
   const people = rememberPeople(account, address, body.data);
-  const messages = items.map(toMsg).filter((m) => m.id);
+  const messages = items.map(toMsg);
+  if (messages.some(m => !m.id)) throw new Error('Missing Zoho message ID.');
   for (const m of messages) msgCache().set(`${account.id}|${m.id}`, m);
   return { messages, next: items.length === limit ? start + limit : null, people };
 }

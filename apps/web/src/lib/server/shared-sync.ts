@@ -1,7 +1,7 @@
 import { track, failed, status, skip, recordJob } from './job-monitor.ts';
 // Keeps the stored copy of the Zoho shared mailboxes current (shared-store.ts), including Shop status tagging.
-// Every 5 minutes, and whenever someone has the page open: new emails, read/unread and the list of tags, two or three calls per
-// mailbox. Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
+// Every 5 minutes, and whenever someone has the page open: new mail, deletions, read status and tags.
+// Every 30 minutes: which emails carry which tags and assignees. Once a day: a walk over the full history, which also loads it the
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
 import { busyReason, memoryPressureReason } from './pipeline-scheduler';
@@ -88,14 +88,28 @@ async function latest(force: boolean | "shop") {
 const workerStartedAt = Date.now();
 async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, known: store.StoredBox, force: boolean) {
   const db = await sharedDb(), start = Date.now();
-  // Newest emails, until a page holds one we already have (the first time, the history walk loads the rest).
-  let added = 0;
-  for (let from = 0; ;) {
-    const page = await sharedMessages(state, account, b.address, false, from, 50);
+  // Compare after importing new arrivals: one arrival can mask one deletion in Zoho's total.
+  const idsSeen = new Set<string>();
+  let added = 0, offset = 0, reconcile = force, complete = false;
+  for (;;) {
+    const page = await sharedMessages(state, account, b.address, false, offset, 200);
     const fresh = await store.saveMessages(db, account.id, b.address, page.messages, start);
     added += fresh;
-    if (!known.syncedAt || fresh < page.messages.length || page.next === null || from >= 2000) break;
-    from = page.next;
+    for (const m of page.messages) idsSeen.add(m.id);
+    if (idsSeen.size !== offset + page.messages.length) throw new Error('Overlapping Zoho pages. Retrying next sync.');
+    if (page.next === null) {
+      if (idsSeen.size !== b.total) throw new Error('Zoho mailbox changed or returned an incomplete list. Retrying next sync.');
+      complete = true;
+      break;
+    }
+    if (idsSeen.size === b.total) reconcile = true;
+    if (!reconcile && fresh < page.messages.length) {
+      reconcile = known.total + added > b.total || await store.cachedCount(db, account.id, b.address) > b.total;
+      if (!reconcile) break;
+    }
+    // Initial backfill is handled by the resumable history job.
+    if (!known.syncedAt && !reconcile) break;
+    offset = page.next;
   }
   if (!known.syncedAt || added || b.total !== known.total || b.unread !== known.unread) {
     const ids: string[] = [];
@@ -125,6 +139,7 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
     try { await store.saveBox(db, account.id, b.address, { tags: await sharedTags(state, account, b.address) }); }
     catch (e) { failed('shared', e); console.warn('[aados] shared mailbox tag list unavailable:', b.address, text(e)); }
   }
+  if (complete) await store.reconcileMessages(db, account.id, b.address, idsSeen, b.total, start);
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
 

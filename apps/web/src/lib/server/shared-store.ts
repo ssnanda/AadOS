@@ -77,6 +77,20 @@ export async function applyLabels(db: Db, accountId: string, address: string, li
       AND m.changed_at + ${GRACE} < $4::bigint AND (x.id IS NOT NULL OR cardinality(m.tags) > 0 OR cardinality(m.assignees) > 0)`, [accountId, address, JSON.stringify(list), readAt, who]);
 }
 
+/** Count active rows for comparison with Zoho’s all-mail view. */
+export async function cachedCount(db: Db, accountId: string, address: string): Promise<number> {
+  const result = await db.query('SELECT count(*)::int AS n FROM shared_messages WHERE account_id = $1 AND address = $2 AND NOT gone', [accountId, address]);
+  return result.rows[0].n;
+}
+
+/** Only a complete all-mail snapshot can establish absence. Preserve concurrent updates. */
+export async function reconcileMessages(db: Db, accountId: string, address: string, ids: Set<string>, total: number, start: number) {
+  if (ids.size !== total) return;
+  await db.query(`UPDATE shared_messages SET gone = true, changed_at = $4::bigint
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND seen_at <= $4::bigint AND changed_at < $4::bigint
+      AND NOT (message_id = ANY($3::text[]))`, [accountId, address, [...ids], start]);
+}
+
 /** A full history walk finished: drop stored emails Zoho no longer returned. */
 export async function dropUnseen(db: Db, accountId: string, address: string, since: number) {
   await db.query('DELETE FROM shared_messages WHERE account_id = $1 AND address = $2 AND seen_at < $3::bigint', [accountId, address, since]);
