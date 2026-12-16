@@ -80,7 +80,7 @@
   };
   const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
-  const doc = (b: { html: string; text: string }, hover = false) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${hover ? '' : ' https:'}; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 
@@ -135,10 +135,6 @@
   });
   function keyAction(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || compose || asanaFor || filesDialog?.open || suggestionDialog?.open || correctionDialog?.open) return;
-    if (peekPanel?.matches(':popover-open')) {
-      if (e.key === 'Escape') peekPanel.hidePopover();
-      return;
-    }
     if (e.key === 'Escape') {
       if (menu) menu = '';
       else if (preview) preview = null;
@@ -287,8 +283,6 @@
   let cursors = $state<Cursor[]>([]);
   let unreadPage = $state(0);
   let dateFilter = $state('');
-  const invoiceList = $derived(Boolean(sel && isPaymentBox(sel.name)));
-  const moneyList = $derived(invoiceList || Boolean(sel && norm(sel.name) === 'shop')); // lists with a Total column
   let senderFilter = $state('');
   const senderNeedle = $derived(senderFilter.trim().toLowerCase());
   let subjectFilter = $state('');
@@ -981,55 +975,6 @@
   // instant. Fetching a body never marks it read. Newest 100 kept.
   type Body = { html: string; text: string; note: string };
   const ready = new Map<string, Body>(), pending = new Map<string, Promise<Body>>();
-  let peekPanel: HTMLDivElement;
-  let peekMail = $state.raw<Msg | null>(null);
-  let peekBody = $state.raw<Body | null>(null);
-  let peekTimer: ReturnType<typeof setTimeout>;
-  let peekSequence = 0;
-  // After a close, the row under the pointer stays quiet until the pointer moves to another row ('*' = not known yet).
-  let peekHold = '';
-  function resetPeek() {
-    clearTimeout(peekTimer);
-    peekHold = '*';
-    peekSequence++;
-    peekMail = peekBody = null;
-  }
-  // Resting the mouse anywhere on the right part of a row (From onwards) previews that email.
-  function schedulePeek(m: Msg, event: PointerEvent) {
-    clearTimeout(peekTimer);
-    if (event.pointerType !== 'mouse' || event.buttons || menu || typeof peekPanel.showPopover !== 'function') return;
-    if (peekHold === '*') peekHold = m.id;
-    if (peekHold === m.id) return;
-    peekHold = '';
-    if (peekMail?.id === m.id || open?.id === m.id) return;
-    const row = event.currentTarget as HTMLElement, target = event.target as Element;
-    const cell = row.querySelector('.cell');
-    if (!cell || target.closest('.date,.actions')) return;
-    // While an email is open the window would cover it, so only the subject triggers it.
-    if (open && !target.closest('.subj')) return;
-    if (event.clientX < (row.querySelector('.from') ?? cell).getBoundingClientRect().left) return;
-    // Right half of the screen, over the Subject column only: From, Tags and Total stay reachable.
-    const half = innerWidth < 760 ? 12 : innerWidth / 2;
-    const minWidth = Math.min(480, innerWidth - 12 - half);
-    const left = Math.min(Math.max(half, cell.getBoundingClientRect().left), innerWidth - 12 - minWidth);
-    // Never cover a control the pointer is resting on.
-    const control = target.closest('.sub button');
-    if (control && control.getBoundingClientRect().right > left) return;
-    peekTimer = setTimeout(async () => {
-      if (!row.isConnected || !row.matches(':hover') || menu || document.querySelector('dialog[open]')) return;
-      const sequence = ++peekSequence;
-      peekMail = m;
-      peekBody = null;
-      peekPanel.style.left = left + 'px';
-      if (!peekPanel.matches(':popover-open')) peekPanel.showPopover();
-      try {
-        const result = await fetchBody(m);
-        if (sequence === peekSequence) peekBody = result;
-      } catch {
-        if (sequence === peekSequence) peekBody = { html: '', text: m.summary, note: 'Full message unavailable.' };
-      }
-    }, 250);
-  }
   function fetchBody(m: Msg): Promise<Body> {
     const hit = ready.get(m.id);
     if (hit) return Promise.resolve(hit);
@@ -1066,7 +1011,6 @@
     } finally { parsingMail.delete(m.id); }
   }
   async function show(m: Msg) {
-    clearTimeout(peekTimer);
     focusId = m.id;
     if (open && held[open.id] !== undefined) held[open.id] = Date.now();
     open = m; menu = '';
@@ -1261,7 +1205,7 @@
   async function refresh() {
     await api('sync').catch(() => undefined);
     await loadBoxes();
-    if (!peekMail && !busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
+    if (!busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
   }
   onMount(() => {
     window.addEventListener('pagehide',remember);
@@ -1269,40 +1213,11 @@
     const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 120_000);
     return () => {
       window.removeEventListener('pagehide',remember);
-      clearInterval(t); clearTimeout(again); resetPeek();
+      clearInterval(t); clearTimeout(again);
       for (const job of trashQueue) clearTimeout(job.timer);
     };
   });
 </script>
-
-{#snippet amount(m: Msg, total: string)}
-  {#if canParse(m)}
-    {@const indicator = receiptIndicator(m)}
-    <span class="state" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>
-    {#if shop && canCorrect}
-      <button class="amt" class:none={!total} title={(m.manualTotal ? 'Entered manually. ' : '') + 'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{total || 'Add total'}{#if m.manualTotal}<small>Manual</small>{/if}</button>
-    {:else if total}<span class="amt">{total}</span>{/if}
-  {/if}
-{/snippet}
-
-<div class="mail-peek" popover="auto" bind:this={peekPanel} role="dialog" aria-label="Email preview"
-  onbeforetoggle={(e) => { if ((e as ToggleEvent).newState === 'closed') resetPeek(); }}>
-  {#if peekMail}
-    {@const mail = peekMail}
-    <div class="peek-head">
-      <div><strong>{mail.subject || '(No subject)'}</strong><small>{mail.from} · {toLabel(mail) || 'To ' + mail.address} · {new Date(mail.at).toLocaleString()}</small></div>
-      <button onclick={() => { peekPanel.hidePopover(); void show(mail); }}>Open email</button>
-      <button aria-label="Close preview" onclick={() => peekPanel.hidePopover()}>✕</button>
-    </div>
-    {#if peekBody}
-      {#if peekBody.note}<small class="peek-note">{peekBody.note}</small>{/if}
-      {#if peekBody.html || peekBody.text}
-        <!-- No scripts, navigation permissions or remote tracking images on hover. -->
-        <iframe title="Email preview body" sandbox="" srcdoc={doc(peekBody, true)}></iframe>
-      {:else}<p class="pad">No message body available.</p>{/if}
-    {:else}<p class="pad">Loading email…</p>{/if}
-  {/if}
-</div>
 
 <!-- Menus close on a click outside them or on Esc; Esc also closes the filters. -->
 <dialog class="file-dialog" bind:this={filesDialog} aria-label="Attachment preview"
@@ -1401,7 +1316,7 @@
         {/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
-    <section class="list" class:money={moneyList} bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
+    <section class="list" bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
       <div class="fixed-tools" bind:clientHeight={toolsHeight}>
       <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
         <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search mail…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
@@ -1511,7 +1426,6 @@
           <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
           <label><span>From</span><input type="search" placeholder="Sender or recipient" bind:value={senderFilter} oninput={resetSelection}></label>
           <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
-          {#if moneyList}<div class="total-head">Total</div>{/if}
           <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
         </div>
       {/if}
@@ -1521,12 +1435,11 @@
         {@const guesses = guessesFor(m)}
         {@const d = detailsOf(m)}
         {@const batch = orders.get(d.key)}
-        <li use:openRow={m} data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}
-          onpointermove={(e) => schedulePeek(m, e)} onpointerleave={() => clearTimeout(peekTimer)}>
+        <li use:openRow={m} data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
         <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
-        <button class="ic" title={m.unread ? 'Mark read' : 'Mark unread'} aria-label={m.unread ? 'Mark read' : 'Mark unread'} onclick={() => mark(m, m.unread)}><MailRowIcon plain kind={m.unread ? 'unread' : 'read'} /></button><button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon plain kind="trash" /></button>
+        <button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon plain kind="trash" /></button>
             <span class="rel"><button class="chip addtag" class:on={menu === `row:${m.id}`} onclick={() => toggleMenu(`row:${m.id}`, [m])}>Tag</button>{#if menu === `row:${m.id}`}{@render tagMenu(true)}{/if}</span>
             {#if shop && !hasStatus(m,'verified')}
               <button class="verify" title="Mark as verified (V)" disabled={busy} onclick={() => verify(m)}>Verify</button>
@@ -1545,10 +1458,22 @@
             <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
           {/each}
         </div>
-        {#if moneyList}<div class="money-cell">{@render amount(m, d.total)}</div>{/if}
         <div class="cell">
+          <div class="headline">
+          {#if canParse(m)}
+            {@const indicator = receiptIndicator(m)}
+            <div class="lead">
+              <span class="state" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>
+              {#if shop && canCorrect}
+                <button class="amt" class:none={!d.total} title={(m.manualTotal ? 'Entered manually. ' : '') + 'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'}{#if m.manualTotal}<small>Manual</small>{/if}</button>
+              {:else if d.total}<span class="amt">{d.total}</span>{/if}
+            </div>
+          {/if}
           <button class="row subj" title={m.subject} onclick={() => show(m)}>{m.subject || '(No subject)'}</button>
-          <div class="sub">
+            {#if shop && d.receipt}<span class="receipt">Receipt</span>{:else if shop && d.number}<span>Order update</span>{/if}
+            {#if duplicateIds.has(m.id)}<span class="warning">Possible duplicate</span>{/if}
+          </div>
+          <div class="facts">
             {#if shop && batch && batch.length > 1 && batch[0].id === m.id}
               <button aria-expanded={expanded.includes(d.key)} onclick={() => {
                 expanded = expanded.includes(d.key) ? expanded.filter(k => k !== d.key) : [...expanded,d.key];
@@ -1557,10 +1482,8 @@
               <button disabled={busy} onclick={() => groupTag(batch)}>Tag order</button>
               <button disabled={busy || batch.every(row => hasStatus(row,'verified'))} onclick={() => verifyOrder(batch)}>Verify order</button>
             {/if}
-            {#if shop && d.receipt}<span class="receipt">Receipt</span>{:else if shop && d.number}<span>Order update</span>{/if}
-            {#if duplicateIds.has(m.id)}<span class="warning">Possible duplicate</span>{/if}
+            {#if shop && d.number && !(batch && batch.length > 1 && batch[0].id === m.id) && !m.subject.includes(d.number)}<span>Order {d.number}</span>{/if}
             {#if canParse(m)}
-              {#if !moneyList}{@render amount(m, d.total)}{/if}
               {#if d.po && !d.combined}<span>PO {d.po}</span>{/if}
               {#if d.property}
                 <button title="Filter by property" onclick={() => { review.query = review.query === d.property ? '' : d.property; resetSelection(); }}>{d.combined ? 'PO / Property' : 'Property'} {d.property}</button>
@@ -1574,6 +1497,7 @@
             {#if m.assignees.length}<span>Assigned to {assignee(m)}</span>{/if}
             {#if m.threadCount > 1}<span>{m.threadCount} in thread</span>{/if}
             {#if !sel}<button title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}
+            <span class="snippet" title={m.summary}>{[toLabel(m), bodyText({ html: '', text: m.summary || '', note: '' })].filter(Boolean).join(' · ')}</span>
           </div>
         </div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || senderNeedle || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
@@ -1655,15 +1579,6 @@
 </AppShell>
 
 <style>
-  .mail-peek{position:fixed;inset:6dvh 12px auto auto;width:auto;margin:0;padding:0;box-sizing:border-box;height:88dvh;border:1px solid #cbd4e7;border-radius:14px;background:white;color:#202c45;box-shadow:0 14px 56px #16264938;overflow:hidden}
-  .mail-peek:popover-open{display:flex;flex-direction:column}
-  .peek-head{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid #dce2ee;background:#f7f9ff}
-  .peek-head>div{flex:1;min-width:0}
-  .peek-head strong,.peek-head small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  .peek-head small{margin-top:3px;color:#596984}
-  .peek-note{padding:6px 12px;color:#874800}
-  .mail-peek iframe{flex:1;width:100%;min-height:0;border:0}
-  .cell .subj:hover{color:#3157de}
   .file-dialog{position:fixed;inset:0;margin:auto;width:min(94vw,960px);height:min(92dvh,760px);padding:0;border:0;border-radius:12px}
   .file-dialog[open]{display:flex;flex-direction:column}
   .file-dialog::backdrop{background:rgb(15 23 42 / 52%)}
@@ -1737,7 +1652,7 @@
   .columns .select-all input{width:16px;height:16px;margin:0}
   @container (max-width:760px){.fixed-tools{position:static}.page-summary{width:100%;padding:0;border:0}.paging{margin-left:0;padding-left:0}.page-size{border:0;padding:0}}
   @media(max-height:630px){.fixed-tools{position:static}}
-  li,.columns.filterbar{display:grid;grid-template-columns:72px 192px minmax(0,24fr) minmax(0,14fr) minmax(0,62fr);gap:12px;padding-inline:10px}
+  li,.columns.filterbar{display:grid;grid-template-columns:72px 160px minmax(0,24fr) minmax(0,14fr) minmax(0,62fr);gap:12px;padding-inline:10px}
   .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
   .columns input,.columns.filterbar select{width:100%;min-width:0;max-width:none;box-sizing:border-box;height:30px;border:1px solid #d9dfeb;border-radius:7px;padding:4px 8px;font-size:12px}
 
@@ -1750,9 +1665,7 @@
     .actions{max-width:calc(100cqw - 100px);justify-content:flex-end}
     .actions .rel .menu.left{left:auto;right:0;min-width:min(240px,60cqw)}
     li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
-    .cell,.details,.from,.money-cell{grid-column:1/-1}
-    .money-cell{justify-content:flex-start}
-    .total-head{display:none}
+    .cell,.details,.from{grid-column:1/-1}
     .columns.filterbar{grid-template-columns:1fr 1fr}
 
   }
@@ -1762,39 +1675,42 @@
   }
   .date time{color:#485879;font-size:13px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
   /* Rows: plain table text on white. Colour is kept for tags, status dots and warnings. */
-  li[data-mail]{padding-block:4px;align-items:center;border-top:1px solid #e6eaf1;font-size:13px;line-height:18px;color:#27324a}
+  li[data-mail]{padding-block:6px;align-items:center;border-top:1px solid #e6eaf1;font-size:13px;line-height:18px;color:#27324a}
   li .row{font-size:13px;line-height:18px}
   .from{width:100%}
-  .row.from{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#27324a}
+  .row.from{color:#27324a;grid-template-columns:minmax(0,1fr)}
+  .from b,.from span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .from b{font-weight:500}
-  .from span{margin-left:6px;font-size:12px;color:#6a7690}
-  /* Subject and its facts share one line; they wrap only when they do not fit. */
-  .cell{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px}
-  .row.subj{display:block;max-width:100%;font-weight:500;color:#17213a;cursor:pointer;overflow-wrap:anywhere}
+  .from span{font-size:12px;color:#6a7690}
+  /* Two lines per email: total, subject and kind; then order, PO, property, recipient and as much message text as fits. */
+  .cell{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+  .headline{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px}
+  .headline>span{flex:none;font-size:12px;color:#6a7690}
+  .subj{min-width:0;max-width:100%}
+  .row.subj{display:block;font-weight:500;color:#17213a;cursor:pointer;overflow-wrap:anywhere}
   li.unread .row.subj,li.unread .from b{font-weight:700}
-  .sub{display:contents;font-size:12px;color:#6a7690}
-  .sub>span{overflow-wrap:anywhere}
-  .sub button{border:0;background:none;padding:0;font-size:12px;font-weight:500;line-height:18px;color:#3157de;text-align:left;overflow-wrap:anywhere}
-  .sub button:disabled{color:#9aa4b8;cursor:default}
-  .sub button:hover:enabled,button.amt:hover{text-decoration:underline}
-  .sub .receipt{color:#147644}
-  .sub .warning{color:#a05200;font-weight:500}
+  .facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;min-height:18px;font-size:12px;color:#6a7690}
+  .facts .snippet{flex:1 1 0;width:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8791a6}
+  .facts>span{overflow-wrap:anywhere}
+  .facts button{border:0;background:none;padding:0;font-size:12px;font-weight:500;line-height:18px;color:#3157de;text-align:left;overflow-wrap:anywhere}
+  .facts button:disabled{color:#9aa4b8;cursor:default}
+  .facts button:hover:enabled,button.amt:hover{text-decoration:underline}
+  .headline .receipt{color:#147644}
+  .headline .warning,.facts .warning{color:#a05200;font-weight:500}
   .details{display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;min-width:0}
   .details .tag{max-width:100%;box-sizing:border-box;font-size:12px;font-weight:600;line-height:16px;padding:1px 7px;border-radius:4px;overflow-wrap:anywhere}
   .details .guess{border:1px dashed #c3ccdc;background:none;padding:0 6px;font-size:12px;font-weight:500;line-height:16px;border-radius:4px;color:#596987;max-width:100%;overflow-wrap:anywhere}
-  .money-cell{display:flex;align-items:baseline;justify-content:flex-end;gap:7px;min-width:0}
+  .lead{display:flex;align-items:baseline;gap:7px;min-width:78px}
   .state{width:7px;height:7px;border-radius:50%;flex:none;align-self:center}
-  .amt{border:0;background:none;padding:0;font-size:13px;font-weight:600;line-height:18px;color:#17213a;text-align:right;font-variant-numeric:tabular-nums}
+  .amt{border:0;background:none;padding:0;font-size:13px;font-weight:600;line-height:18px;color:#17213a;font-variant-numeric:tabular-nums}
   .amt.none{font-weight:500;color:#3157de}
   .amt small{margin-left:4px;font-size:11px;font-weight:400;color:#6a7690}
-  .total-head{font-size:10px;font-weight:800;letter-spacing:.35px;text-transform:uppercase;color:#8a95a8;text-align:right;align-self:start}
   .actions>.verify,.actions .addtag{font-size:12px;font-weight:500;line-height:16px;padding:2px 8px;border:1px solid #d3dae6;border-radius:5px;background:#fff;color:#33405a}
   .actions>.verify:hover:enabled,.actions .addtag:hover{border-color:#3157de;color:#3157de}
   .actions .ic{color:#6a7690}.actions .ic:hover{color:#17213a}
-  li.unread .ic:first-of-type{color:#3157de}
   @container (min-width:761px){
+    .headline{flex-wrap:nowrap}.lead{flex:none}
     .row.subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .money li,.money .columns.filterbar{grid-template-columns:72px 192px minmax(0,24fr) minmax(0,14fr) 128px minmax(0,62fr)}
   }
   .bulk{flex-wrap:wrap}.bulk .parse{background:#3157de;color:white;border-color:#3157de}
   .purchase{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.purchase i{font-style:normal;font-size:12px;font-weight:650;color:#43516c;background:#eef3ff;border-radius:6px;padding:2px 7px}.purchase i b{color:#3157de;margin-right:3px}
