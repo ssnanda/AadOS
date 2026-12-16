@@ -18,20 +18,9 @@
   // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
   type Ref = { accountId: string; address: string };
   type Box = { address: string; name: string; total: number; unread: number };
-  const receiptStates = {
-    parsed: ['#178447', 'Parsed — receipt details found'],
-    missing: ['#ce7600', 'Missing details — no total, PO or property found'],
-    failed: ['#d22e42', 'Extraction failed — select this email and click Parse to retry'],
-    pending: ['#2369de', 'Pending — awaiting extraction'],
-    skipped: ['#858c99', 'Skipped — unsupported vendor']
-  } as const;
-  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: Exclude<keyof typeof receiptStates, 'pending'> };
-  function receiptIndicator(m: Msg) {
-    const p = m.purchase;
-    if (p?.outcome) return receiptStates[p.outcome];
-    if (p) return p.total || p.po || p.propertyAddress ? receiptStates.parsed : receiptStates.missing;
-    return m.supportedReceipt ? receiptStates.pending : receiptStates.skipped;
-  }
+  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
+  /** Only what needs attention: a finished read shows nothing. */
+  const readState = (m: Msg) => m.purchase?.outcome === 'failed' ? 'Reading failed' : !m.purchase && m.supportedReceipt ? 'Not read yet' : '';
   type Raw = { manualTotal?: string; id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; supportedReceipt?: boolean; purchase?: Purchase };
   type Msg = Raw & Ref & { mid: string; box: string };
   const bk = (r: Ref) => `${r.accountId}|${r.address}`;
@@ -1469,17 +1458,16 @@
         </div>
         <div class="cell">
           <div class="headline">
-          {#if canParse(m)}
-            {@const indicator = receiptIndicator(m)}
+          {#if canParse(m) && (d.total || (shop && canCorrect && d.receipt))}
             <div class="lead">
-              <span class="state" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>
-              {#if shop && canCorrect && (d.receipt || d.total)}
+              {#if shop && canCorrect}
                 <button class="amt" class:none={!d.total} title={(m.manualTotal ? 'Entered manually. ' : '') + 'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'}{#if m.manualTotal}<small>Manual</small>{/if}</button>
-              {:else if d.total}<span class="amt">{d.total}</span>{/if}
+              {:else}<span class="amt">{d.total}</span>{/if}
             </div>
           {/if}
           <button class="row subj" title={m.subject} onclick={() => show(m)}>{m.subject || '(No subject)'}</button>
             {#if shop && d.receipt}<span class="receipt">Receipt</span>{:else if shop && d.number}<span>Order update</span>{/if}
+            {#if canParse(m) && readState(m)}<strong class="read-state" class:failed={m.purchase?.outcome === 'failed'} title={m.purchase?.outcome === 'failed' ? 'Select this email and click Parse to retry' : 'Waiting for the receipt job'}>{readState(m)}</strong>{/if}
             {#if duplicateIds.has(m.id)}<span class="warning">Possible duplicate</span>{/if}
           </div>
           <div class="facts">
@@ -1684,7 +1672,7 @@
     .actions{max-width:100%;justify-content:flex-start}
   }
   .date time{color:#485879;font-size:13px;font-weight:600;flex:none;font-variant-numeric:tabular-nums}.search input.year{flex:0 0 76px;width:76px;box-sizing:border-box}.search{flex-wrap:wrap}.search input:first-child{min-width:120px}
-  /* Rows: plain table text on white. Colour is kept for tags, status dots and warnings. */
+  /* Rows: plain table text on white. Colour is kept for tags and warnings. */
   li[data-mail]{padding-block:6px;align-items:center;border-top:1px solid #e6eaf1;font-size:13px;line-height:18px;color:#27324a}
   li .row{font-size:13px;line-height:18px}
   .from{width:100%}
@@ -1710,8 +1698,8 @@
   .details{display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;min-width:0}
   .details .tag{max-width:100%;box-sizing:border-box;font-size:12px;font-weight:600;line-height:16px;padding:1px 7px;border-radius:4px;overflow-wrap:anywhere}
   .details .guess{border:1px dashed #c3ccdc;background:none;padding:0 6px;font-size:12px;font-weight:500;line-height:16px;border-radius:4px;color:#596987;max-width:100%;overflow-wrap:anywhere}
-  .lead{display:flex;align-items:baseline;gap:7px;min-width:78px}
-  .state{width:7px;height:7px;border-radius:50%;flex:none;align-self:center}
+  .lead{min-width:66px}
+  .read-state{flex:none;font-size:12px;font-weight:700;color:#33405a}.read-state.failed{color:#b3261e}
   .amt{border:0;background:none;padding:0;font-size:13px;font-weight:600;line-height:18px;color:#17213a;font-variant-numeric:tabular-nums}
   .amt.none{font-weight:500;color:#3157de}
   .amt small{margin-left:4px;font-size:11px;font-weight:400;color:#6a7690}

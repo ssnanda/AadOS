@@ -1,8 +1,10 @@
-import { receiptField, inSellerBlock } from '../receipt-property';
-export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; order?: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
+import { receiptField, inSellerBlock } from '../receipt-property.ts';
+export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; order?: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; parser?: number };
+/** Raise after fixing totals: Lowe's receipts stored without one by an older parser are then read again automatically. */
+export const PARSER_VERSION = 1;
 
 const empty = (vendor = ''): PurchaseDetails => ({ vendor, total: '', po: '', propertyAddress: '' });
-const decode = (s: string) => s.replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) <= 0x10ffff ? Number(n) : 0xfffd));
+const decode = (s: string) => s.replace(/&#x([0-9a-f]{1,6});/gi, (_, n) => `&#${parseInt(n, 16)};`).replace(/&#(?:8203|8204|8205|65279|173);|&(?:shy|zwnj|zwj);|[\u200b-\u200d\ufeff\u00ad]/gi, '').replace(/&nbsp;|&#160;|\u00a0/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) <= 0x10ffff ? Number(n) : 0xfffd));
 export const readableEmailText = (html: string, text: string) => (text || decode(html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>|<\/tr>/gi, '\n').replace(/<[^>]+>/g, ' '))).replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
 const oneLine = (v = '') => v.replace(/\s+/g, ' ').replace(/^[#:\-\s]+|[|,;\s]+$/g, '').trim().slice(0, 240);
@@ -75,6 +77,8 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
       // Register receipts print the invoice number first: "INVOICE 12345 TOTAL: 10.00".
       || source.match(/^\s*invoice\s*#?\s*\d+\s+total\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
       || source.match(/^\s*(?:total(?: charged| paid)?|amount (?:paid|charged|due))\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
+      // Sales receipts print Fulfillment, Tender and Payment side by side, so "Total:" can follow other columns on its line.
+      || [...source.matchAll(/(?<!\bsub[ -]?)\btotal\s*:\s*\$\s*([\d,]+\.\d{2})\b/gi)].at(-1)?.[1]
       || source.match(/^\s*payment\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1] || ''
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
     // Floor & Decor order confirmations and emailed store receipts.

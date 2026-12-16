@@ -11,7 +11,9 @@
 12. [x] Merge the toolbar into two rows.
 13. [x] Move Actions next to Zoho tags.
 14. [x] Remove the hover preview and the row's Mark read button.
-15. [ ] Owner: recheck UNVERIFIED Shop receipts in Jobs, then correct one "Your Sales Receipt" if totals are still missing, to create a parser report.
+15. [x] Read the total on Lowe's "Your Sales Receipt" (side-by-side columns, hidden characters) and reread receipts an older parser stored without one.
+16. [ ] Owner: confirm Sales Receipt totals on live mail.
+17. [x] Replace the status dots with bold Reading failed / Not read yet.
 
 ## Shared mailbox toolbar and preview (owner browser verification pending)
 1. [x] Group pagination with page size and shorten search.

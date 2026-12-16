@@ -213,13 +213,16 @@ export async function unverifiedReceipts(db: Db, accountId: string, address: str
   return result.rows.map(row => row.message_id);
 }
 
+// Lowe's receipts an older parser stored without a real total. Each is read once per parser version.
+const OUTDATED = `(lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
+  AND coalesce((purchase_details->>'parser')::int, 0) < $6::int)`;
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
-export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing'): Promise<PurchaseCandidate[]> {
+export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
-      AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : 'purchase_parsed_at = 0'} AND received_at >= $4 AND received_at < $5
+      AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND received_at >= $4 AND received_at < $5
       AND ${VENDOR}
-    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : [])]);
+    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : retry ? [] : [parser])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }
 

@@ -8,7 +8,7 @@ import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, SHOP_STATUSES, SHOP_TAGS, tagKey } from '$lib/shared-groups';
-import { depotPdf, mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
+import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
 import { floorReceiptText, scannedReceiptText } from './receipt-ocr';
@@ -190,7 +190,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
       for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
         if (!remaining || Date.now() >= deadline) return;
         if (!isPaymentBox(b.name) && !isShop(b.name)) continue;
-        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, retry);
+        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, retry, PARSER_VERSION);
         job.total += candidates.length;
         for (const message of candidates) {
           const reason = pressure();
@@ -318,7 +318,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       console.warn('[aados] shared purchase parse failed:', address, id, text(e));
     }
   }
-  await store.savePurchase(db, account.id, address, id, result);
+  await store.savePurchase(db, account.id, address, id, { ...result, parser: PARSER_VERSION });
   return result;
 }
 
