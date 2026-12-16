@@ -1,6 +1,6 @@
 import { parseMailbox } from '$lib/server/shared-mail-parser';
 import { randomUUID } from 'node:crypto';
-import { receiptInfo } from '../receipts';
+import { messageKey, receiptInfo } from '../receipts';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { readState, updateStateDetached, type AadOSState, type MailAccount } from '$lib/server/aados-store';
 import { scopeState } from '$lib/server/scope';
@@ -79,14 +79,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         });
         const corrections = new Map<string,string>();
         if (rows.length && boxes.some(x => isShopBox(x.name))) {
-          const keys = rows.map(row => receiptInfo(row).correctionKey);
+          // An email corrected before its order number was recognised keeps that total.
+          const keys = [...new Set(rows.flatMap(row => [receiptInfo(row).correctionKey, messageKey(row)]))];
           const overrides = await db.query<{scope_key:string;total:string}>(`SELECT DISTINCT ON (scope_key) scope_key,total
             FROM receipt_corrections WHERE scope_key = ANY($1::text[]) ORDER BY scope_key,id DESC`, [keys]);
           for (const row of overrides.rows) corrections.set(row.scope_key,row.total);
         }
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
         return json({
-          messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) : undefined, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
+          messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) ?? corrections.get(messageKey(m)) : undefined, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
           waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
           dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)

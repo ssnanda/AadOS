@@ -1,7 +1,7 @@
 <script lang="ts">
   import { connectReports, reportWriter } from './report-folder';
   import { inSellerBlock } from '$lib/receipt-property';
-  import { filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
+  import { cleanSummary, filteredTotal, receiptInfo, propertySuggestions, quickFilters, emptyReview, type Quick } from './receipts';
   import { onMount, untrack, tick } from 'svelte';
   import { beforeNavigate, afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
@@ -25,7 +25,7 @@
     pending: ['#2369de', 'Pending — awaiting extraction'],
     skipped: ['#858c99', 'Skipped — unsupported vendor']
   } as const;
-  type Purchase = { vendor: string; total: string; po: string; propertyAddress: string; outcome?: Exclude<keyof typeof receiptStates, 'pending'> };
+  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: Exclude<keyof typeof receiptStates, 'pending'> };
   function receiptIndicator(m: Msg) {
     const p = m.purchase;
     if (p?.outcome) return receiptStates[p.outcome];
@@ -342,13 +342,14 @@
     void scan();
     return () => controller.abort();
   });
+  let quickMenu = $state<HTMLDetailsElement>(), moreMenu = $state<HTMLDetailsElement>();
   const quickKeys = Object.keys(quickFilters) as Quick[];
   function qualifies(m: Msg, flag: Quick) {
     const d = detailsOf(m);
     switch (flag) {
       case 'untagged': return !m.tags.length;
       case 'property': return !d.property;
-      case 'total': return !d.total;
+      case 'total': return d.receipt && !d.total;
       case 'duplicate': return duplicateIds.has(m.id);
       case 'receipt': return d.receipt;
       case 'pdf': return pdf[m.id] === true;
@@ -713,10 +714,17 @@
     });
     done();
   }
+  // Tagging one Shop email tags the loaded emails of the same order too. Statuses (Verified, Junk, Old) stay per email.
+  function orderMates(m: Msg): Msg[] {
+    const key = norm(m.box) === 'shop' ? detailsOf(m).key : '';
+    return key ? msgs.filter((x) => x.id !== m.id && !queuedIds.includes(x.id) && detailsOf(x).key === key) : [];
+  }
   async function applyTag(list: Msg[], key: string, force = false) {
-    const done = recordTags(list);
     const keys = commonKeys(list);
-    const can = list.filter((m) => tagIn(m, key)), add = keys.includes(key) || force || tagged(can, key) < can.length, skipped = list.length - can.length;
+    const add = keys.includes(key) || force || tagged(list, key) < list.filter((m) => tagIn(m, key)).length;
+    if (add && list.length === 1 && !statusKeysFor(list[0].box).includes(key)) list = [list[0], ...orderMates(list[0])];
+    const done = recordTags(list);
+    const can = list.filter((m) => tagIn(m, key)), skipped = list.length - can.length;
     await each(can.filter((m) => m.tags.includes(tagIn(m, key)) !== add), async (m) => {
       const before = m.tags, id = tagIn(m, key);
       m.tags = add ? [...m.tags, id] : m.tags.filter((x) => x !== id);
@@ -848,10 +856,12 @@
   async function approveSuggestions() {
     const selected = proposals.filter(p => approved.includes(p.m.id + ':' + p.tag.id));
     suggestionDialog?.close();
-    const rows = [...new Set(selected.map(p => p.m))].filter(m => !detailsOf(m).uncertain);
+    const wanted = new Map<Msg, Set<string>>();
+    for (const p of selected) if (!detailsOf(p.m).uncertain) for (const m of [p.m, ...orderMates(p.m)]) wanted.set(m, (wanted.get(m) ?? new Set()).add(p.tag.id));
+    const rows = [...wanted.keys()];
     const done = recordTags(rows);
     await each(rows,async m => {
-      const tagIds = selected.filter(p => p.m === m && !m.tags.includes(p.tag.id)).map(p => p.tag.id);
+      const tagIds = [...wanted.get(m)!].filter(id => !m.tags.includes(id));
       if (!tagIds.length) return;
       await api('tag',{...call(m),tagIds,add:true});
       m.tags = [...m.tags,...tagIds];
@@ -1249,7 +1259,7 @@
   {/if}
 </dialog>
 
-<svelte:window onclick={(e) => { if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={keyAction} onfocusin={(e) => { const id = (e.target as Element)?.closest?.("li[data-mail]")?.getAttribute("data-mail"); if (id) focusId = id; }} />
+<svelte:window onclick={(e) => { for (const d of [quickMenu, moreMenu]) if (d?.open && !d.contains(e.target as Node)) d.open = false; if (menu === 'bulk-tag' && changes.length) return; /* unsaved ticks: only Save, Cancel or Esc close it */ if (menu && !(e.target as Element | null)?.closest?.('.rel')) menu = ''; }} onkeydown={keyAction} onfocusin={(e) => { const id = (e.target as Element)?.closest?.("li[data-mail]")?.getAttribute("data-mail"); if (id) focusId = id; }} />
 
 {#snippet tagMenu(left: boolean, bulk = false)}<div class="menu" class:left><input class="tfind" bind:this={tagInput} bind:value={tagQuery} oninput={() => (tagHi = 0)} onkeydown={tagKey} placeholder="Find a tag" title="Type to find · Space ticks · Esc closes" aria-label="Find a tag">
   {#each tagList as t, i (t.key)}{@const n = tagged(target, t.key)}{@const d = bulk ? draft[t.key] : undefined}{#if !tagQuery && i === topCount && menuRecent.includes(t.key)}<small class="muted">Recent</small>{/if}
@@ -1318,12 +1328,14 @@
     </aside>
     <section class="list" bind:this={listPane} style:scroll-padding-top={toolsHeight + "px"}>
       <div class="fixed-tools" bind:clientHeight={toolsHeight}>
-      <header><strong>{sel?.name || groupName(group)}</strong>{#if sel}<small>{sel.address}</small>{/if}
+      <header><strong title={sel?.address}>{sel?.name || groupName(group)}</strong>
         <form class="search" onsubmit={(e) => { e.preventDefault(); searchMail(); }}><input type="search" bind:value={q} placeholder="Search mail…" aria-label="Search shared mail" oninput={() => { if (!q.trim() && searchInfo) loadList(); }}><input class="year" type="search" aria-label="Received year" placeholder="Year" inputmode="numeric" maxlength="4" pattern="(19|20)[0-9]{2}" value={selectedYear} oninput={(e) => {
           const year = e.currentTarget.value;
           if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
           else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
         }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
+        <div class="switches" role="group" aria-label="View">
+        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} aria-pressed={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} aria-pressed={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}</div>
       <div class="paging" role="group" aria-label="Pagination">
         {#if pageSize !== 'all' && (pageIndex > 0 || hasNextPage)}
           <div class="page-nav">
@@ -1344,10 +1356,8 @@
       </header>
       {#if showFilters}<form class="filters" onsubmit={(e) => { e.preventDefault(); closeOpen(); loadList(); }}><label>Sender<input bind:value={filter.sender} placeholder="name or address"></label><label>From<input type="date" bind:value={filter.from}></label><label>To<input type="date" bind:value={filter.to}></label><label class="chk"><input type="checkbox" bind:checked={filter.attachments}> 📎 Attachments</label><button class="send" disabled={loading}>Apply</button>{#if hasFilter}<button type="button" class="link" onclick={() => { filter = { ...NO_FILTER }; loadList(); }}>Clear</button>{/if}</form>{/if}
       <nav class="tabs" aria-label="Mailbox filters">
-        <div class="switches" role="group" aria-label="View"><strong>View</strong>
-        {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} aria-pressed={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} aria-pressed={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}</div>
         {#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
-        {#if loaded && visibleStatusTags.length}<div class="switches" role="group" aria-label="Status"><strong>Status</strong>
+        {#if loaded && visibleStatusTags.length}<div class="switches" role="group" aria-label="Status">
           {#if shop}<button class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title="Clear all filters and show individual emails" onclick={() => clearFilters(true)}>All</button>{/if}
           {#each visibleStatusTags as t (t.key)}
             {#if insurance && t.key === 'paid'}
@@ -1359,28 +1369,26 @@
         {/if}
         {#if review.query}<button class="chip" onclick={() => { review.query = ''; resetSelection(); }}>{review.query} ×</button>{/if}
         {#if fWho || fTag || dateFilter || senderNeedle || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
-      </nav>
       {#if shop}
-        <div class="review">
+        <div class="tools">
           <div class="page-summary">
-          <small>{history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded'} · {matchingMsgs.length}</small>
-          <strong class="subtotal" title="One amount per identified order. Receipts take priority. Unlinked messages count separately.">{subtotal.conflicts && !subtotal.counted ? 'Total unresolved' : 'Total ' + subtotal.value}</strong>
+          <strong class="subtotal" title={(history(tab) && pageSize !== 'all' ? 'This page' : 'Loaded') + `: ${matchingMsgs.length} emails. One amount per identified order. Receipts take priority. Unlinked messages count separately.`}>{subtotal.conflicts && !subtotal.counted ? 'Total unresolved' : 'Total ' + subtotal.value}</strong>
           {#if subtotal.conflicts}<small class="warning">{subtotal.conflicts} conflicting totals excluded</small>{/if}
           {#if subtotal.missing}<small class="muted">{subtotal.missing} without amounts</small>{/if}
           </div>
-          <div class="quick-options">
+          <details class="extra-tools quick" bind:this={quickMenu}><summary class:on={review.flags.length > 0}>{review.flags.length === 1 ? quickFilters[review.flags[0]] : review.flags.length ? `${review.flags.length} quick filters` : 'Quick filters'}</summary><div>
           {#each quickKeys as key (key)}
-            <button class:on={review.flags.includes(key)} aria-pressed={review.flags.includes(key)} onclick={() => chooseFlag(key)}>{quickFilters[key]}{key !== 'pdf' ? ' ' + baseMsgs.filter(m => qualifies(m,key)).length : ''}</button>
+            <button class:on={review.flags.includes(key)} aria-pressed={review.flags.includes(key)} onclick={() => chooseFlag(key)}>{quickFilters[key]}{#if key !== 'pdf'}<i>{baseMsgs.filter(m => qualifies(m,key)).length}</i>{/if}</button>
           {/each}
+          </div></details>
           <button class:on={review.grouped} aria-pressed={review.grouped} onclick={() => { review.grouped = !review.grouped; resetSelection(); }}>Group orders</button>
-          </div>
           <div class="sort-options">
           <select aria-label="Sort by" bind:value={review.sort} onchange={resetSelection}>
             <option value="date">Date</option><option value="amount">Amount</option><option value="vendor">Vendor</option><option value="property">Property</option>
           </select>
           <button aria-label="Reverse sort" onclick={() => { review.ascending = !review.ascending; resetSelection(); }}>{review.ascending ? '↑' : '↓'}</button>
           </div>
-          <details class="extra-tools"><summary>More</summary><div>
+          <details class="extra-tools" bind:this={moreMenu}><summary>More</summary><div>
           <button title="J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close" aria-label="Keyboard shortcuts" onclick={() => (notice = 'J/K move · T tag · V verify · Shift+V verify and next · X select · P preview · Esc close')}>⌨</button>
           <button onclick={() => suggest(picked.length ? pickedMsgs : visibleMsgs)} disabled={busy}>Review suggestions</button>
           {#if canCorrect && (reportNote || latestReport)}
@@ -1392,6 +1400,7 @@
           {#if pdfProgress}<small>{pdfProgress}</small>{/if}
         </div>
       {/if}
+      </nav>
       {#if showFilters}
         <div class="review">
           {#if shop}
@@ -1423,8 +1432,8 @@
       {#if loaded}
         <div class="columns filterbar">
           <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
-          <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
           <label><span>From</span><input type="search" placeholder="Sender or recipient" bind:value={senderFilter} oninput={resetSelection}></label>
+          <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
           <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
           <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
         </div>
@@ -1437,6 +1446,10 @@
         {@const batch = orders.get(d.key)}
         <li use:openRow={m} data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
+        <button class="row from" onclick={() => show(m)} title={`${m.from}\n${toLabel(m) || 'To ' + m.address}`}>
+          <b>{shop ? d.vendor : senderName(m)}</b>
+          {#if senderAddress(m)}<span>{senderAddress(m)}</span>{/if}
+        </button>
         <div class="actions">
         <input type="checkbox" class="pick" aria-label="Select" checked={picked.includes(m.id)} onchange={(e) => (picked = e.currentTarget.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}>
         <button class="ic" title="Move to Trash" aria-label="Delete" onclick={() => trash(m)}><MailRowIcon plain kind="trash" /></button>
@@ -1445,10 +1458,6 @@
               <button class="verify" title="Mark as verified (V)" disabled={busy} onclick={() => verify(m)}>Verify</button>
             {/if}
         </div>
-        <button class="row from" onclick={() => show(m)} title={`${m.from}\n${toLabel(m) || 'To ' + m.address}`}>
-          <b>{shop ? d.vendor : senderName(m)}</b>
-          {#if senderAddress(m)}<span>{senderAddress(m)}</span>{/if}
-        </button>
         <div class="details">
           {#each m.tags as t (t)}
             {@const tag = mailboxTag(m,t)}
@@ -1464,7 +1473,7 @@
             {@const indicator = receiptIndicator(m)}
             <div class="lead">
               <span class="state" role="img" aria-label={indicator[1]} title={indicator[1]} style:background={indicator[0]}></span>
-              {#if shop && canCorrect}
+              {#if shop && canCorrect && (d.receipt || d.total)}
                 <button class="amt" class:none={!d.total} title={(m.manualTotal ? 'Entered manually. ' : '') + 'Edit total · Parsed ' + (m.purchase?.total || 'missing')} disabled={busy} onclick={() => editTotal(m)}>{d.total || 'Add total'}{#if m.manualTotal}<small>Manual</small>{/if}</button>
               {:else if d.total}<span class="amt">{d.total}</span>{/if}
             </div>
@@ -1497,7 +1506,7 @@
             {#if m.assignees.length}<span>Assigned to {assignee(m)}</span>{/if}
             {#if m.threadCount > 1}<span>{m.threadCount} in thread</span>{/if}
             {#if !sel}<button title={`Open ${m.address}`} onclick={() => choose({ accountId: m.accountId, address: m.address, name: m.box })}>{m.box} · {m.address}</button>{/if}
-            <span class="snippet" title={m.summary}>{[toLabel(m), bodyText({ html: '', text: m.summary || '', note: '' })].filter(Boolean).join(' · ')}</span>
+            <span class="snippet" title={cleanSummary(m.summary)}>{[toLabel(m), cleanSummary(m.summary)].filter(Boolean).join(' · ')}</span>
           </div>
         </div>
       </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || senderNeedle || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
@@ -1599,7 +1608,6 @@
   .page-size{border-left:1px solid #dce2ef;padding-left:12px}
   .paging button,.switches button{font-size:12px;padding:4px 8px;white-space:nowrap}
   .switches{border:1px solid #dce2ef;background:#f7f9fd;padding:5px;gap:6px;border-radius:10px}
-  .switches strong{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:#52617b;margin:0 5px}
   .switches button:not(.on){background:transparent;border-color:transparent}
   .switches button:not(.on):hover{background:white;border-color:#c0cbea}
   .extra-tools{position:relative;margin-left:auto}
@@ -1607,8 +1615,8 @@
   .extra-tools>div{display:grid;gap:6px;position:absolute;right:0;top:100%;width:190px;z-index:5;border:1px solid #d9dfeb;border-radius:9px;padding:8px;background:white;box-shadow:0 6px 18px #15234c1c}
   .extra-tools button{text-align:left}
   .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:60px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:5px 7px;cursor:pointer}
-  .tabs{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-bottom:1px solid #eef0f5}.tabs button{display:inline-flex;gap:5px;align-items:center}.tabs i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}.tabs button.on{background:#3157de;border-color:#3157de;color:#fff}.tabs .on i{background:#ffffff33;color:#fff}
-  .tabs .vsep{height:18px;border-left:1px solid #d9dfeb;margin:0 3px}
+  .tabs{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5}:is(.tabs,.switches) button{display:inline-flex;gap:5px;align-items:center}:is(.tabs,.switches) i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}:is(.tabs,.switches) button.on{background:#3157de;border-color:#3157de;color:#fff}:is(.tabs,.switches) .on i{background:#ffffff33;color:#fff}
+  .switches .vsep{height:18px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
   .chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:5px 10px;font-weight:700;color:#43516c;cursor:pointer;font-size:12px}.link{border:0;background:none;color:#3157de;padding:0}
@@ -1626,13 +1634,15 @@
   .actions .menu,.bulk .menu{max-height:min(360px,45vh);max-width:calc(100cqw - 20px);box-sizing:border-box}
   .menu .tag{font-size:13px;font-weight:800}
   .review,.suggestions footer,.undo{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-  .page-summary,.quick-options{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
-  .page-summary>* ,.quick-options button{white-space:nowrap}
-  .page-summary{padding-right:12px;border-right:1px solid #dce2ef}
-  .quick-options{gap:6px}
+  .page-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
+  .page-summary>*{white-space:nowrap}
+  .tools{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
+  .tools>button,.tools select,.sort-options button,.quick summary{font-size:12px;font-weight:600;line-height:16px;padding:4px 8px;border:1px solid #d9dfeb;border-radius:7px;background:#fff;color:#43516c}
+  .tools .quick{margin-left:0}.tools .quick>div{right:auto;left:0}
+  .tools .quick summary.on{background:#eef1ff;border-color:#b9c6f5;color:#3157de}
+  .quick button{justify-content:space-between}
   .review{gap:8px 12px;padding:7px 12px;border-bottom:1px solid #eef0f5}
-  .review button,.review select,.review input{font-size:11px;padding:3px 6px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
-  .review button.on{background:#3157de;color:white;border-color:#3157de}
+  .review button,.review input{font-size:11px;padding:3px 6px;border:1px solid #d9dfeb;border-radius:6px;color:#43516c}
   .amount{width:80px}
   .undo{position:fixed;bottom:14px;right:20px;z-index:70;background:#253451;border-radius:10px;padding:6px;max-width:90vw}
   .suggestions{border:0;border-radius:12px;color:#29344c;width:min(560px,92vw);max-height:75vh}
@@ -1650,9 +1660,9 @@
   .purchase button{color:#43516c;background:#eef3ff;border-color:#bdccee;padding:2px 7px;overflow-wrap:anywhere}
   .columns.filterbar .select-all span:last-child{display:flex;gap:5px;align-items:center;height:30px;color:#53607a;text-transform:none}
   .columns .select-all input{width:16px;height:16px;margin:0}
-  @container (max-width:760px){.fixed-tools{position:static}.page-summary{width:100%;padding:0;border:0}.paging{margin-left:0;padding-left:0}.page-size{border:0;padding:0}}
+  @container (max-width:760px){.fixed-tools{position:static}.page-summary{width:100%}.paging{margin-left:0;padding-left:0}.page-size{border:0;padding:0}}
   @media(max-height:630px){.fixed-tools{position:static}}
-  li,.columns.filterbar{display:grid;grid-template-columns:72px 160px minmax(0,24fr) minmax(0,14fr) minmax(0,62fr);gap:12px;padding-inline:10px}
+  li,.columns.filterbar{display:grid;grid-template-columns:72px minmax(0,24fr) 160px minmax(0,14fr) minmax(0,62fr);gap:12px;padding-inline:10px}
   .columns.filterbar label{min-width:0;grid-template-columns:minmax(0,1fr)}
   .columns input,.columns.filterbar select{width:100%;min-width:0;max-width:none;box-sizing:border-box;height:30px;border:1px solid #d9dfeb;border-radius:7px;padding:4px 8px;font-size:12px}
 
@@ -1665,7 +1675,7 @@
     .actions{max-width:calc(100cqw - 100px);justify-content:flex-end}
     .actions .rel .menu.left{left:auto;right:0;min-width:min(240px,60cqw)}
     li,.columns.filterbar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
-    .cell,.details,.from{grid-column:1/-1}
+    .cell,.details,.from{grid-column:1/-1;order:1}
     .columns.filterbar{grid-template-columns:1fr 1fr}
 
   }

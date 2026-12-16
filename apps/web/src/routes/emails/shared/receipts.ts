@@ -3,10 +3,23 @@ import { receiptField, sameField, inSellerBlock } from '$lib/receipt-property';
 type Mail = {
   id: string; accountId: string; address: string; subject: string; from: string; summary: string; at: number;
   manualTotal?: string;
-  purchase?: { total: string; po: string; propertyAddress: string; vendor: string };
+  purchase?: { order?: string; total: string; po: string; propertyAddress: string; vendor: string };
 };
 
 const cleanField = (s?: string) => !s || /^(n\/?a|none|null|-)$/i.test(s.trim()) ? '' : s.trim();
+
+// Zoho's summaries drop the space between HTML blocks: "Out For DeliveryPlaced 09/10/2026ORDER # 1".
+const unglueOrder = (s: string) => s.replace(/([a-z\d])(?=(?:Order|ORDER)\b)/g, '$1 ');
+/** Summary text for the list: glued words split, entities decoded, store menu links dropped. */
+export function cleanSummary(s = '') {
+  return s.replace(/&nbsp;|&#(?:32|160);|&#x(?:20|a0);|[\u200b-\u200f\u2060\ufeff\u00ad\u034f]/gi, ' ')
+    .replace(/&quot;|&#34;/gi, '"').replace(/&#39;|&apos;|&rsquo;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&amp;/gi, '&')
+    .replace(/^\s*TOOLS\s+BATHROOM\s+DAILY DEALS\s+APPLIANCES\s*/, '')
+    .replace(/([a-z]{3})([A-Z][a-z]{2})/g, '$1 $2').replace(/([a-z]{3})(?=(?:ORDER|INVOICE|PO)\b)/g, '$1 ').replace(/(\d{4})([A-Z][A-Za-z]{3})/g, '$1 $2')
+    .replace(/\s+/g, ' ').trim();
+}
+/** The key of a correction saved for one email, before (or without) a known order number. */
+export const messageKey = (m: { accountId: string; address: string; id: string }) => JSON.stringify([m.accountId, m.address, 'message', m.id]);
 
 export function receiptInfo(m: Mail) {
   const domain = m.from.match(/@([\w.-]+)/)?.[1]?.toLowerCase() || '';
@@ -14,12 +27,16 @@ export function receiptInfo(m: Mail) {
   const vendor = brand === 'lowes' ? "Lowe's" : brand === 'homedepot' ? 'Home Depot' :
     brand === 'flooranddecor' ? 'Floor & Decor' : m.purchase?.vendor || m.from || '—';
   const order = /\border(?:\s+(?:number|no\.?|id))?\s*[!:(#-]*\s*#?([a-z0-9-]{5,})\b/gi;
-  const explicit = [...(m.subject + ' ' + m.summary).matchAll(order)].find(x => /\d{4}/.test(x[1]));
+  const explicit = [...unglueOrder(m.subject + ' ' + m.summary).matchAll(order)].find(x => /\d{4}/.test(x[1]));
   // Pickup notifications often put the order number in parentheses after the store name.
-  const pickup = /\b(?:order|pick\s*up)\b/i.test(m.subject) ? m.subject.match(/#([a-z0-9-]*\d{5,})\b/i) : null;
-  const number = (explicit || pickup)?.[1].toUpperCase() || '';
+  // Stores also write "Track Them Now #1" and "receipt for # 1". "PO#" is the customer's own reference, never the order.
+  const named = (brand ? /\b(?:order|pick\s*up|receipt|track|items?)\b/i : /\b(?:order|pick\s*up)\b/i).test(m.subject);
+  const pickup = named ? m.subject.replace(/\bP\.?O\.?\s*#\s*\S+/gi, ' ').match(/#\s*([a-z0-9-]*\d{5,})\b/i) : null;
+  const number = ((explicit || pickup)?.[1] || m.purchase?.order || '').toUpperCase();
   const receipt = /\b(?:receipts?|e-?receipt|invoice)\b/i.test(m.subject) && !/\b(?:pending|ready for pickup|reminder)\b/i.test(m.subject);
-  const total = m.manualTotal || cleanField(m.purchase?.total);
+  // Shipping updates list $0.00 fees, not a charge. A zero entered by hand stays.
+  const parsedTotal = cleanField(m.purchase?.total);
+  const total = m.manualTotal || (/[1-9]/.test(parsedTotal) ? parsedTotal : '');
   const amount = total ? Number(total.replace(/[$,\s]/g, '')) : NaN;
   const po = receiptField(cleanField(m.purchase?.po));
   const extracted = receiptField(cleanField(m.purchase?.propertyAddress));
@@ -29,7 +46,7 @@ export function receiptInfo(m: Mail) {
   const combined = sameField(po,property);
   const scope = JSON.stringify([m.accountId, m.address, brand || domain || vendor]);
   const key = number ? scope + ':' + number : '';
-  const correctionKey = key || JSON.stringify([m.accountId,m.address,'message',m.id]);
+  const correctionKey = key || messageKey(m);
   // Equal amounts alone are weak evidence. Require the same order or a property and calendar day.
   const fingerprint = receipt && (key || (property && Number.isFinite(amount))) ?
     key || JSON.stringify([scope, property.toLowerCase(), amount, new Date(m.at).toDateString()]) : '';

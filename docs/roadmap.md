@@ -1,5 +1,18 @@
 # AadOS — email-first delivery roadmap
 
+## Shared mailbox table (owner browser verification pending)
+1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).
+2. [x] Hide $0.00 totals.
+3. [x] Offer Add total on receipts only.
+4. [x] Recognise order numbers in tracking subjects, joined summary words and receipt bodies.
+5. [x] Copy a new property tag to the loaded emails of the same order.
+6. [ ] Choose a property from "No property" (owner undecided).
+9. [x] Clean the message text in rows.
+12. [x] Merge the toolbar into two rows.
+13. [x] Move Actions next to Zoho tags.
+14. [x] Remove the hover preview and the row's Mark read button.
+15. [ ] Owner: recheck UNVERIFIED Shop receipts in Jobs, then correct one "Your Sales Receipt" if totals are still missing, to create a parser report.
+
 ## Shared mailbox toolbar and preview (owner browser verification pending)
 1. [x] Group pagination with page size and shorten search.
 2. [x] Border and label View controls.

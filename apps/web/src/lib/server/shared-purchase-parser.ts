@@ -1,5 +1,5 @@
 import { receiptField, inSellerBlock } from '../receipt-property';
-export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
+export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; order?: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
 
 const empty = (vendor = ''): PurchaseDetails => ({ vendor, total: '', po: '', propertyAddress: '' });
 const decode = (s: string) => s.replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) <= 0x10ffff ? Number(n) : 0xfffd));
@@ -71,7 +71,9 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   // Lowe's payment rows can start with card digits. Require a monetary value
   // directly after the label, and prefer the order total over any tender.
   const vendorTotal = vendor === 'lowes'
-    ? source.match(/^\s*(?:order|grand|invoice)\s+total\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
+    ? source.match(/^\s*(?:order|grand|invoice|transaction)\s+total\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
+      // Register receipts print the invoice number first: "INVOICE 12345 TOTAL: 10.00".
+      || source.match(/^\s*invoice\s*#?\s*\d+\s+total\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
       || source.match(/^\s*(?:total(?: charged| paid)?|amount (?:paid|charged|due))\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1]
       || source.match(/^\s*payment\s*[:\-]?\s*\$?\s*([\d,]+\.\d{2})\b/im)?.[1] || ''
     : vendor === 'home-depot' ? source.match(/\bcharged\s+\$?\s*([\d,]+\.\d{2})/i)?.[1] || ''
@@ -83,6 +85,11 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
   out.total = money(total);
   // Some HTML receipts put the amount in the next table cell after a heading.
   if (!out.total) out.total = money(source.match(/(?:^|\n)\s*(?:grand total|order total|invoice total|total charged|amount paid|total)\s*[:#-]?\s*\$?\s*([\d,]+\.\d{2})\b/i)?.[1]);
+  // Some receipts name the order only in the body. Two different numbers are ambiguous, so use neither.
+  if (vendor === 'lowes') {
+    const numbers = new Set([...source.matchAll(/order\s*(?:number|no\.?|#)\s*[:#]?\s*(\d{9,20})\b/gi)].map((x) => x[1]));
+    if (numbers.size === 1) out.order = [...numbers][0];
+  }
   if (vendor === 'home-depot') {
     const jobName = source.split(/\r?\n/).map(depotJob).find(Boolean) || '';
     return { ...out, po: jobName, propertyAddress: jobName };
@@ -100,5 +107,6 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
 
 export function mergePurchase(...parts: PurchaseDetails[]): PurchaseDetails {
   const first = parts.find((p) => p.vendor) || empty();
-  return { vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
+  const order = parts.find((p) => p.order)?.order;
+  return { ...(order ? { order } : {}), vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
 }

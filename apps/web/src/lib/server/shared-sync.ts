@@ -256,7 +256,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       if (depot) { parts[0].po = ''; parts[0].propertyAddress = ''; }
       let incomplete = Boolean(body.note || (!body.html && !body.text));
       if (incomplete) report?.('Body unavailable');
-      if (message.attachments && (vendor !== 'lowes' || !parts[0].total && !parts[0].po && !parts[0].propertyAddress)) {
+      if (message.attachments && (vendor !== 'lowes' || !parts[0].total)) {
         const { attachments, note } = await sharedAttachments(state, account, address, id);
         if (note) report?.('Attachment list unavailable');
         incomplete ||= Boolean(note);
@@ -302,7 +302,8 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress;
       result = { ...(previous ? mergePurchase(fresh, previous) : fresh), outcome: found ? 'parsed' : incomplete ? 'failed' : 'missing' };
       if (vendor === 'lowes' && !incomplete) {
-        // A complete reparse must retire stale store addresses from older parsers.
+        // A complete reparse must retire stale totals and store addresses from older parsers.
+        result.total = fresh.total;
         result.propertyAddress = fresh.propertyAddress;
         result.po = fresh.po;
       }
