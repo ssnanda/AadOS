@@ -2,6 +2,6 @@ defmodule AadOS.Api.Controllers.HealthController do
   use Phoenix.Controller, formats: [:json]
 
   def index(conn, _params) do
-    json(conn, %{status: "ok", service: "aados-api", version: "0.2.41"})
+    json(conn, %{status: "ok", service: "aados-api", version: "0.2.42"})
   end
 end

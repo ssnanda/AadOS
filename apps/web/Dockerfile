@@ -1,7 +1,9 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# No package needs its install script here. The optional "canvas" package (PDF page images, unused) downloads a binary from
+# GitHub with no time limit, and a stalled connection held a release for over 9 minutes.
+RUN npm ci --no-audit --no-fund --ignore-scripts --fetch-timeout=30000 --fetch-retries=4
 COPY . .
 RUN npm run check && npm run build
 
