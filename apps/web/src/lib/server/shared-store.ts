@@ -117,7 +117,9 @@ export async function changeMessage(db: Db, accountId: string, address: string, 
 export type FeedQuery = {
   boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; junk?: boolean; from?: number; to?: number; attachments?: boolean;
   /** Tag IDs (any of them); who = member ID, 'none' = unassigned, '?' = assigned to nobody in `members`. */
-  tags?: string[]; withoutTags?: string[]; who?: string; members?: string[]; before?: { at: number; id: string } | null; limit: number;
+  tags?: string[]; withoutTags?: string[];
+  /** A second tag the email must also carry: a property tag on top of a status. */
+  alsoTags?: string[]; who?: string; members?: string[]; before?: { at: number; id: string } | null; limit: number;
 };
 export type FeedRow = StoredMessage & { accountId: string; address: string };
 const SCOPE = '(m.account_id, m.address) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND NOT m.gone';
@@ -195,6 +197,7 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   if (q.to) where.push(`m.received_at < ${put(q.to)}::bigint`);
   if (q.attachments) where.push('m.attachments');
   if (q.tags) where.push(`m.tags && ${put(q.tags)}::text[]`);
+  if (q.alsoTags) where.push(`m.tags && ${put(q.alsoTags)}::text[]`);
   if (q.withoutTags) where.push(`NOT (m.tags && ${put(q.withoutTags)}::text[])`);
   if (q.who === 'none') where.push('cardinality(m.assignees) = 0');
   else if (q.who === '?') where.push(`cardinality(m.assignees) > 0 AND NOT (m.assignees && ${put(q.members || [])}::text[])`);
@@ -238,7 +241,13 @@ export async function countWithout(db: Db, scope: FeedQuery['boxes'], tagIds: st
 }
 
 /** `unset`: Shop emails with neither VERIFIED nor JUNK (set by the feed API). */
-export type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number };
+export type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number; scoped?: Record<string, number> };
+/** Emails per tag ID among those with (or without) the given status tags, for the tag list beside a chosen status. */
+export async function tagCounts(db: Db, scope: FeedQuery['boxes'], statusIds: string[], without: boolean): Promise<Record<string, number>> {
+  const r = await db.query(`SELECT t AS id, count(*)::int AS n FROM shared_messages m, unnest(m.tags) t
+    WHERE ${SCOPE} AND (m.tags && $3::text[]) <> $4::boolean GROUP BY t`, [scope.map((b) => b.accountId), scope.map((b) => b.address), statusIds, without]);
+  return Object.fromEntries(r.rows.map((x) => [x.id, x.n]));
+}
 /** Emails per tag ID and per assignee over everything stored for these mailboxes. */
 export async function tally(db: Db, scope: FeedQuery['boxes'], members: string[]): Promise<Tally> {
   const r = await db.query(`WITH s AS (SELECT m.tags, m.assignees FROM shared_messages m WHERE ${SCOPE})

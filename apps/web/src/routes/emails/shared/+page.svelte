@@ -93,12 +93,14 @@
     catch { notice = 'Browser storage unavailable.'; }
   }
   function viewState() {
-    return { tab, q, filter, fWho, fTag, dateFilter, subjectFilter, senderFilter, pageSize, review };
+    return { tab, q, filter, fWho, fTag, fPlace, dateFilter, subjectFilter, senderFilter, pageSize, review };
   }
   type View = ReturnType<typeof viewState>;
   let saved = $state<{ name:string; view:View }[]>([]);
   function restore(v: View) {
-    tab = v.tab; q = v.q; filter = {...v.filter}; fWho = shop ? '' : v.fWho; fTag = v.fTag;
+    tab = v.tab; q = v.q; filter = {...v.filter}; fWho = shop ? '' : v.fWho; fTag = v.fTag; fPlace = v.fPlace ?? '';
+    // Views saved before the tag filter was separate kept either one in fTag.
+    if (v.fPlace === undefined && fTag && fTag !== unsetKey && !(sel && statusKeysFor(sel.name).includes(fTag))) { fPlace = fTag; fTag = ''; }
     dateFilter = v.dateFilter; subjectFilter = v.subjectFilter; senderFilter = v.senderFilter ?? ''; pageSize = v.pageSize;
     review = {...emptyReview(),...v.review,flags:[...v.review.flags]};
     defaulted = false;
@@ -172,7 +174,7 @@
     viewReady = false; review = emptyReview(); expanded = []; focusId = ''; lastTags = [];
     dateFilter = subjectFilter = senderFilter = '';
     sel = b && { accountId: b.accountId, address: b.address, name: b.name }; if (!b) group = g;
-    q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
+    q = ''; searchInfo = ''; filter = { ...NO_FILTER }; open = null; body = null; moreOpen = false; fWho = ''; fTag = ''; fPlace = ''; picked = []; menu = ''; next = null; cursors = []; unreadPage = 0;
     if (defaulted) { tab = 'unread'; defaulted = false; }
     unlabeled = null; if (tab === 'nolabel' && !(sel && isPaymentBox(sel.name))) tab = 'unread';
     if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
@@ -249,9 +251,11 @@
 
   // Dashboard tiles: tags first, then members with Unassigned last. Unread tabs count the list here (it is complete); All
   // mail is counted and filtered by the server over the whole stored history.
-  type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number };
+  type Tally = { tag: Record<string, number>; who: Record<string, number>; none: number; rest: number; unset?: number; scoped?: Record<string, number> };
   let allTally = $state<Tally | null>(null), loaded = $state(false), status = $state('');
   let fWho = $state(''), fTag = $state(''); // fWho: member id, '?' = assigned to someone not listed, 'none' = unassigned
+  let fPlace = $state(''); // Zoho tag list: narrows the status (fTag), never replaces it
+  function setPlace(key: string) { resetSelection(); fPlace = key; if (key && shop && filter.junk) filter.junk = false; if (history(tab)) void loadList(); }
   function setFilter(who: string, tag: string) { resetSelection(); fWho = who; fTag = tag; if (history(tab)) void loadList(); }
   /** Status tile: click to filter, again to clear. No Status emails carry none, so from there it opens All mail. */
   function pickStatus(key: string) { if (shop && filter.junk) filter.junk = false; const tag = fTag === key ? '' : key; if (tag && tab === 'nolabel') tab = 'all'; setFilter(fWho, tag); }
@@ -263,7 +267,7 @@
   /** Shop's UNVERIFIED status means no explicit Shop status tag is present. */
   const hasStatus = (m: Msg, key: string) => { const keys = tagKeys(m); return key === SHOP_DEFAULT && norm(m.box) === 'shop' ? !SHOP_TAGS.some((k) => keys.has(k)) : keys.has(key); };
   const other = (m: Msg) => m.assignees.length > 0 && !m.assignees.some((a) => memberIds.has(a));
-  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || (fTag === unsetKey ? hasStatus(m, SHOP_DEFAULT) : tagKeys(m).has(fTag)));
+  const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || (fTag === unsetKey ? hasStatus(m, SHOP_DEFAULT) : tagKeys(m).has(fTag))) && (!fPlace || tagKeys(m).has(fPlace));
   // Unread views: an email read here stays until 5 s after you move off it.
   let held = $state<Record<string, number>>({});
   const stays = (m: Msg) => history(tab) || m.unread || held[m.id] !== undefined || open?.id === m.id;
@@ -371,7 +375,7 @@
     review = emptyReview(); q = dateFilter = subjectFilter = senderFilter = '';
     if (allStatus) { tab = 'all'; defaulted = false; review.grouped = false; expanded = []; }
     filter = {...NO_FILTER}; closeOpen(); resetSelection();
-    fWho = fTag = ''; void loadList();
+    fWho = fTag = fPlace = ''; void loadList();
   }
   const sizeLimit = $derived(Number(pageSize) || Infinity);
   const pageIndex = $derived(history(tab) ? cursors.length : Math.min(unreadPage, Math.max(0, Math.ceil(matchingMsgs.length / sizeLimit) - 1)));
@@ -538,6 +542,13 @@
     }
     return out;
   });
+  // Counts beside each Zoho tag: only emails with the chosen status.
+  const placeCounts = $derived.by(() => {
+    const out: Record<string, number> = {};
+    if (history(tab)) for (const [id, n] of Object.entries(allTally?.scoped ?? allTally?.tag ?? {})) { const t = tagById.get(id); if (t) out[norm(t.name)] = (out[norm(t.name)] || 0) + n; }
+    else for (const m of unreadList) if (m.unread && inScope(m) && inAge(m) && (!fTag || hasStatus(m, fTag === unsetKey ? SHOP_DEFAULT : fTag))) for (const t of tagKeys(m)) out[t] = (out[t] || 0) + 1;
+    return out;
+  });
   const groupTags = (list: Tag[]) => [...new Map(list.map((t) => [norm(t.name), { key: norm(t.name), name: t.name, color: t.color }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const scopeTags = $derived(groupTags(scopeMeta.flatMap((x) => x.tags)));
   const shop = $derived(sel && norm(sel.name) === 'shop');
@@ -553,6 +564,8 @@
   const visibleStatusTags = $derived(sel && isPaymentBox(sel.name)
     ? PAYMENT_STATUSES.map(s => scopeTags.find(t => t.key === s.key) ?? s)
     : sel ? statusesFor(sel.name) : []);
+  // Statuses have their own buttons, so the tag list leaves them out.
+  const placeTags = $derived(scopeTags.filter((t) => !sel || !statusKeysFor(sel.name).includes(t.key)));
   const insuranceHint = (key: string) => INSURANCE_STATUSES.find(t => t.key === key)?.hint;
   function readerStatuses(m: Msg) {
     const statuses = statusesFor(m.box);
@@ -601,7 +614,7 @@
   // Counts over the whole history (All mail tiles, No Status tab) after tags or assignees changed.
   function refreshTally() {
     if (!history(tab) && unlabeled === null) return;
-    void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tallyOnly: true }).then((r) => { if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; }, () => undefined);
+    void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', tallyOnly: true }).then((r) => { if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; }, () => undefined);
   }
   async function each(list: Msg[], fn: (m: Msg) => Promise<unknown>, extra = '') {
     busy = true;
@@ -862,16 +875,26 @@
     menu = '';
     void tick().then(() => toggleMenu('bulk-tag',rows));
   }
-  async function verifyOrder(rows: Msg[]) {
+  // Ticked rows, plus the hidden emails of a ticked order that is still collapsed.
+  const pickedWithOrders = $derived([...new Set(pickedMsgs.flatMap((m) => { const key = detailsOf(m).key, batch = orders.get(key); return batch && !expanded.includes(key) ? batch : [m]; }))]);
+  const toVerify = $derived(shop ? pickedWithOrders.filter((m) => !hasStatus(m, 'verified')) : []);
+  async function verifyPicked() {
+    const rows = toVerify, hidden = rows.length - rows.filter((m) => picked.includes(m.id)).length;
+    await verifyRows(rows, `Verify ${rows.length} emails?${hidden ? ` Includes ${hidden} more from the ticked orders.` : ''} This replaces any Junk or Old status.`);
+  }
+  const verifyOrder = (rows: Msg[]) => rows.length ? verifyRows(rows, "Verify " + rows.filter(m => !hasStatus(m,'verified')).length + " messages in this filtered order group for #" + detailsOf(rows[0]).number + "? This replaces any Junk or Old status.") : undefined;
+  async function verifyRows(rows: Msg[], question: string) {
     if (busy || !shop || !rows.length) return;
     const pending = rows.filter(m => !hasStatus(m,'verified'));
     const spec = SHOP_STATUSES.find(t => t.key === 'verified');
     if (!spec || !pending.length) return;
-    if (!confirm("Verify " + pending.length + " messages in this filtered order group for #" + detailsOf(rows[0]).number + "? This replaces any Junk or Old status.")) return;
+    if (!confirm(question)) return;
     busy = true;
     try {
       await ensureTag(pending,spec.name,spec.color);
       await applyTag(pending,spec.key,true);
+      picked = [];
+      if (history(tab) && !open) await loadList(cursors); // the next emails of this filter move up
     } catch (e) { notice = (e as Error).message; }
     finally { busy = false; }
   }
@@ -937,7 +960,7 @@
     const seq = ++listSeq, unreadOnly = !history(tab), term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', cursor: pageCursors.at(-1) ?? null };
+      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? SHOP_DEFAULT : fTag, tagOnly: fTag !== unsetKey, alsoTag: fPlace, unlabeled: tab === 'nolabel', cursor: pageCursors.at(-1) ?? null };
 
       const r = await api('feed', request);
       // Unread counts and filters need the full list before slicing it for display.
@@ -1088,7 +1111,7 @@
   const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
   function shopVendor(sender: string, junk = false) {
-    const status = junk ? '' : fTag; // a vendor keeps the status; Junk looks at every status
+    const status = junk ? '' : fTag; if (junk) fPlace = ''; // a vendor keeps the status and tag; Junk looks at every status
     q = ''; filter = { ...NO_FILTER, sender, junk }; fWho = ''; fTag = status; tab = 'all'; picked = []; closeOpen(); next = null;
     void loadList();
   }
@@ -1357,7 +1380,7 @@
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
         {#if review.query}<button class="chip" onclick={() => { review.query = ''; resetSelection(); }}>{review.query} ×</button>{/if}
-        {#if fWho || fTag || dateFilter || senderNeedle || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
+        {#if fWho || fTag || fPlace || dateFilter || senderNeedle || subjectFilter || hasFilter || activeReview || searchInfo}<button class="link" onclick={() => clearFilters()}>Clear filters</button>{/if}
       {#if shop}
         <div class="tools">
           <div class="page-summary">
@@ -1409,6 +1432,7 @@
       {#if status}<small class="muted cnote">{status}</small>{/if}
       {#if picked.length}
         <div class="bulk"><b>{picked.length} selected</b>
+          {#if toVerify.length}<button class="parse" disabled={busy} onclick={verifyPicked}>Verify ({toVerify.length})</button>{/if}
           {#if pickedMsgs.length && pickedMsgs.every(canParse)}
             <button class="parse" disabled={busy} onclick={parseSelected} title="Extract receipt details again for the selected emails">{parseProgress || 'Parse'}</button>
           {/if}
@@ -1423,7 +1447,7 @@
           <label><span>Date</span><input type="search" placeholder="Nov 24" bind:value={dateFilter} oninput={resetSelection}></label>
           <label><span>From</span><input type="search" placeholder="Sender or recipient" bind:value={senderFilter} oninput={resetSelection}></label>
           <label class="select-all"><span>Actions</span><span><input type="checkbox" checked={allShown} aria-label="Select all shown" onchange={(e) => { const ids = visibleMsgs.map((m) => m.id); picked = e.currentTarget.checked ? [...new Set([...picked, ...ids])] : picked.filter((id) => !ids.includes(id)); }}> All shown</span></label>
-          <label><span>{secondaryTagLabel}</span><select value={scopeTags.some((t) => t.key === fTag) ? fTag : ''} onchange={(e) => setFilter(fWho, e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each scopeTags as t (t.key)}<option value={t.key}>{t.name} ({tally.tag[t.key] || 0})</option>{/each}</select></label>
+          <label><span>{secondaryTagLabel}</span><select value={placeTags.some((t) => t.key === fPlace) ? fPlace : ''} onchange={(e) => setPlace(e.currentTarget.value)}><option value="">All {secondaryTagLabel.toLowerCase()}</option>{#each placeTags as t (t.key)}<option value={t.key}>{t.name} ({placeCounts[t.key] || 0})</option>{/each}</select></label>
           <label><span>Subject</span><input type="search" placeholder="Filter loaded subjects" bind:value={subjectFilter} oninput={resetSelection}></label>
         </div>
       {/if}
@@ -1497,7 +1521,7 @@
             <span class="snippet" title={cleanSummary(m.summary)}>{[toLabel(m), cleanSummary(m.summary)].filter(Boolean).join(' · ')}</span>
           </div>
         </div>
-      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || senderNeedle || subjectFilter ? 'No matches.' : fWho || fTag ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
+      </li>{:else}{#if !loading && !loadingBoxes}<li class="muted pad">{searchInfo || activeReview || dateFilter || senderNeedle || subjectFilter ? 'No matches.' : fWho || fTag || fPlace ? 'No emails match this filter.' : tab === 'nolabel' ? 'Every email has an invoice status.' : tab === 'all' ? 'No messages.' : 'No unread mail.'}</li>{/if}{/each}</ul>
 
     </section>
     {#if open}{@const o = open}<section class="pane">

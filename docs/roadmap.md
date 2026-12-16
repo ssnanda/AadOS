@@ -14,6 +14,7 @@
 15. [x] Read the total on Lowe's "Your Sales Receipt" (side-by-side columns, hidden characters) and reread receipts an older parser stored without one.
 16. [ ] Owner: confirm Sales Receipt totals on live mail.
 17. [x] Replace the status dots with bold Reading failed / Not read yet.
+18. [x] Keep the status when a Zoho tag is chosen, count tags within that status, and add bulk Verify.
 
 ## Shared mailbox toolbar and preview (owner browser verification pending)
 1. [x] Group pagination with page size and shorten search.

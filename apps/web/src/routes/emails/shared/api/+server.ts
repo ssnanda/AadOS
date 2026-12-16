@@ -72,10 +72,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         // Older clients send only the status name. Explicit tag filters always use Zoho IDs.
         const unverified = shopBox && b.tagOnly !== true && tagKey(tag) === SHOP_DEFAULT;
         if (counts && shopBox) counts.unset = await store.countWithout(db, boxes, shopIds);
+        const named = (name: string) => boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(name)).map((t) => t.id);
+        // The web sends a property tag separately, so it narrows the chosen status instead of replacing it.
+        const also = s(b.alsoTag, 200);
+        if (counts && (tag || unlabeled)) counts.scoped = await store.tagCounts(db, boxes, unlabeled ? payIds : unverified ? shopIds : named(tag), unlabeled || unverified);
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
           boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
-          ...(unreadOnly ? {} : { tags: tag && !unverified ? boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(tag)).map((t) => t.id) : undefined, withoutTags: unlabeled ? payIds : unverified ? shopIds : undefined, who: s(b.who, 320) || undefined, members })
+          ...(unreadOnly ? {} : { tags: tag && !unverified ? named(tag) : undefined, alsoTags: also ? named(also) : undefined, withoutTags: unlabeled ? payIds : unverified ? shopIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const corrections = new Map<string,string>();
         if (rows.length && boxes.some(x => isShopBox(x.name))) {
