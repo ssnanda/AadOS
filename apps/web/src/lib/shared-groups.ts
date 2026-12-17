@@ -55,7 +55,10 @@ export const PAYMENT_STATUSES = [
   { key: 'quote', name: 'QUOTE', color: '#e8862a' },
   { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
 ];
-export const PAYMENT_TAGS = PAYMENT_STATUSES.map((t) => t.key);
+/** z-invoice@ also gets vendor notices that are no invoices at all (pool service summaries). */
+const Z_INVOICE_STATUSES = [...PAYMENT_STATUSES, { key: 'junk', name: 'JUNK', color: '#6b7280' }];
+/** Every status of either invoice mailbox. */
+export const PAYMENT_TAGS = Z_INVOICE_STATUSES.map((t) => t.key);
 export const INSURANCE_STATUSES = [
   { key: 'posted', name: 'POSTED', color: '#3157de', hint: 'Renters insurance posted' },
   { key: 'unpaid', name: 'UNPAID', color: '#d83a3a', hint: 'Property insurance unpaid' },
@@ -96,7 +99,7 @@ export type MailboxProfile = {
   computed?: string;
   /** The status the "All" button sits in front of; without it the row has no All. */
   allBefore?: string;
-  /** Choosing a view clears the chosen status. */
+  /** Choosing a view clears the chosen status; the status row's All opens All mail (a search stays). */
   viewClearsStatus?: boolean;
   /** Open on All mail with this status: every time, or only when nothing is unread. Otherwise the mailbox opens on Unread. */
   opensOn?: { status: string; when: 'always' | 'nothing unread' };
@@ -106,9 +109,11 @@ export type MailboxProfile = {
 const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
 /** Mailboxes named in no profile. */
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
+const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], hideEmptyUnread: true, statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
   { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], hideEmptyUnread: true, statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
-  { id: 'invoice', boxes: PAYMENT_BOXES, views: ['nolabel', ...AGE_VIEWS], hideEmptyUnread: true, statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' },
+  INVOICE_PROFILE,
+  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid' },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
   { id: 'leads', boxes: ['leads'], views: AGE_VIEWS, statuses: [], parser: 'leads' }
 ];
@@ -123,7 +128,7 @@ export function tagKey(name: string) {
   const k = name.trim().toLowerCase(), spaced = k.replace(/[\s_-]+/g, ' ');
   return STATUS_KEYS.has(spaced) ? spaced : k;
 }
-export const isPaymentBox = (boxName: string) => profileOf(boxName).id === 'invoice';
+export const isPaymentBox = (boxName: string) => profileOf(boxName).parser === 'invoice';
 
 /**
  * Property (invoice@) / community (z-invoice@) guessed from an email's text; same rules as the Flutter app's
@@ -141,6 +146,8 @@ const GENERIC_PLACE_WORDS = new Set([
   'the', 'of', 'at', 'and', 'hoa', 'poa', 'coa', 'association', 'assoc', 'assn', 'community', 'communities', 'homeowners',
   'homeowner', 'owners', 'property', 'properties', 'condominium', 'condominiums', 'condo', 'condos', 'inc', 'llc', 'unit'
 ]);
+/** Communities whose tag is an abbreviation: the tag, and the name that mail and bills spell out. */
+const COMMUNITY_NAMES = [{ tag: 'FG', name: 'fountaingrove' }];
 const placeWords = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean).map((w) => STREET_WORDS[w] ?? w);
 const placePhrases = new Map<string, string[]>();
 function phrasesOf(name: string) {
@@ -148,17 +155,27 @@ function phrasesOf(name: string) {
   let out = placePhrases.get(k);
   if (!out) {
     const words = placeWords(name), core = words.filter((w) => !GENERIC_PLACE_WORDS.has(w)).join(' ');
-    out = [...new Set([words.join(' '), words.length >= 2 && /^\d+$/.test(words[0]) ? `${words[0]} ${words[1]}` : '', core.length >= 3 ? core : ''])].filter(Boolean);
+    out = [...new Set([words.join(' '), words.length >= 2 && /^\d+$/.test(words[0]) ? `${words[0]} ${words[1]}` : '', core.length >= 3 ? core : '', ...COMMUNITY_NAMES.filter((c) => key(c.tag) === k).map((c) => c.name)])].filter(Boolean);
     placePhrases.set(k, out);
   }
   return out;
 }
-export function guessPlaces<T extends { id: string; name: string }>(msg: { subject: string; summary: string; from: string; tags: string[] }, boxTags: T[]): T[] {
+type GuessMail = { subject: string; summary: string; from: string; tags: string[]; purchase?: { vendor: string; bill?: { customer: string } } };
+/** The community tag a bill's customer name calls for when the mailbox does not have it yet ('' = none). */
+export function newCommunity(msg: GuessMail, boxTags: { name: string }[]) {
+  const customer = ` ${placeWords(msg.purchase?.bill?.customer ?? '').join(' ')} `;
+  const tag = COMMUNITY_NAMES.find((c) => customer.includes(` ${c.name} `))?.tag ?? '';
+  return tag && !boxTags.some((t) => key(t.name) === key(tag)) ? tag : '';
+}
+export function guessPlaces<T extends { id: string; name: string }>(msg: GuessMail, boxTags: T[]): T[] {
   const places = boxTags.filter((t) => !PAYMENT_TAGS.includes(tagKey(t.name)));
-  if (!places.length || msg.tags.some((id) => places.some((t) => t.id === id))) return [];
-  const text = ` ${placeWords(`${msg.subject} ${msg.summary} ${msg.from.replace(/<[^>]*>/g, ' ')}`).join(' ')} `;
+  const bill = msg.purchase?.bill;
+  // A bill can need two tags (vendor and community), so the first one does not end the suggestions.
+  if (!places.length || (!bill && msg.tags.some((id) => places.some((t) => t.id === id)))) return [];
+  const text = ` ${placeWords(`${msg.subject} ${msg.summary} ${msg.from.replace(/<[^>]*>/g, ' ')} ${bill ? `${msg.purchase?.vendor} ${bill.customer}` : ''}`).join(' ')} `;
   const hits = new Map<string, { tag: T; len: number }>();
   for (const t of places) {
+    if (msg.tags.includes(t.id)) continue;
     const p = phrasesOf(t.name).find((x) => text.includes(` ${x} `));
     if (p && (hits.get(key(t.name))?.len ?? 0) < p.length) hits.set(key(t.name), { tag: t, len: p.length });
   }

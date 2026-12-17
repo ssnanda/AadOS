@@ -28,7 +28,7 @@
     insurance: { scope: 'Insurance · Z-Insurance', steps: ['Check renters and property coverage, insured location, policy number and expiration.', 'Flag ambiguous certificates and unreadable PDFs for review.'] },
     leads: { scope: 'Shared Leads', steps: ['Extract prospect name, email and phone from the message.'] },
     purchases: { scope: ['Shop', ...PAYMENT_BOXES.map(name => name.replace(/(^|-)[a-z]/g, part => part.toUpperCase()))].join(' · '), steps: [
-      'Check unprocessed Lowe’s, Home Depot and Floor & Decor emails across all statuses.',
+      'Check unprocessed Lowe’s, Home Depot, Floor & Decor and Charlotte Water emails across all statuses.',
       'Read email bodies, supported PDFs and Floor & Decor receipt images.',
       'Save totals, POs and property addresses in AadOS. Zoho tags stay unchanged.',
       'Retry failed and Retry missing each target only the selected outcome.'

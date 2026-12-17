@@ -10,7 +10,7 @@
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
-  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, PLAIN_PROFILE, profileOf, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profileOf, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
   let { data }: { data: PageData } = $props();
@@ -19,7 +19,7 @@
   // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
   type Ref = { accountId: string; address: string };
   type Box = { address: string; name: string; total: number; unread: number };
-  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped' };
+  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; bill?: { customer: string; account: string; due: string; billed: string } };
   /** Only what needs attention: a finished read shows nothing. */
   const readState = (m: Msg) => m.purchase?.outcome === 'failed' ? 'Reading failed' : !m.purchase && m.supportedReceipt ? 'Not read yet' : '';
   type Raw = { manualTotal?: string; id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; supportedReceipt?: boolean; purchase?: Purchase };
@@ -736,8 +736,21 @@
     done();
   }
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
-  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : (isPaymentBox(m.box) ? guessPlaces(m, meta[bk(m)]?.tags ?? []) : []);
-  const applyGuess = (m: Msg, t: Tag) => applyTag([m], norm(t.name), true);
+  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : (isPaymentBox(m.box) ? invoiceGuesses(m) : []);
+  function invoiceGuesses(m: Msg): Tag[] {
+    const tags = meta[bk(m)]?.tags;
+    if (!tags) return [];
+    const name = newCommunity(m, tags); // not in Zoho yet: no id, created when it is applied
+    return [...(name ? [{ id: '', name, color: colorFor(norm(name)) }] : []), ...guessPlaces(m, tags)];
+  }
+  async function applyGuess(m: Msg, t: Tag) {
+    if (busy) return;
+    if (!t.id) {
+      busy = true;
+      try { await ensureTag([m], t.name, t.color); } catch (e) { notice = (e as Error).message; return; } finally { busy = false; }
+    }
+    await applyTag([m], norm(t.name), true);
+  }
   const colorFor = (key: string) => scopeTags.find((t) => t.key === key)?.color || ['#d83a3a', '#e8862a', '#2a9d5c', '#2f7cf6', '#6a4fe0', '#d4628c'][scopeTags.length % 6];
   /** Create the tag in each of the emails' mailboxes that lacks it. */
   async function ensureTag(list: Msg[], name: string, color: string) {
@@ -1366,7 +1379,7 @@
         {#if searchInfo}<small class="muted">{searchInfo}</small>{/if}
         {#if loaded && profile.statuses.length}<div class="switches" role="group" aria-label="Status">
           {#each profile.statuses as t (t.key)}
-            {#if t.key === profile.allBefore}<button class:on={!fTag && !filter.junk} aria-pressed={!fTag && !filter.junk} title={shop ? 'Clear all filters and show individual emails' : 'All statuses'} onclick={() => shop ? clearFilters(true) : setFilter(fWho, '')}>All</button>{/if}
+            {#if t.key === profile.allBefore}{@const on = !fTag && !filter.junk && (!profile.viewClearsStatus || tab === 'all')}<button class:on={on} aria-pressed={on} title={shop ? 'Clear all filters and show individual emails' : profile.viewClearsStatus ? 'Every status, read and unread' : 'All statuses'} onclick={() => shop ? clearFilters(true) : profile.viewClearsStatus ? setTab('all') : setFilter(fWho, '')}>All</button>{/if}
             <button title={t.hint} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} onclick={() => pickStatus(tileKey(t.key))}>{t.name}<i>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</i></button>{/each}</div>{/if}
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
@@ -1452,7 +1465,7 @@
         <li use:openRow={m} data-mail={m.id} class:focused={focusId === m.id} class:unread={m.unread} class:on={open?.id === m.id} class:picked={picked.includes(m.id)}>
         <button class="row date" onclick={() => show(m)}><time title={m.at ? new Date(m.at).toLocaleString() : undefined}>{when(m.at)}</time></button>
         <button class="row from" onclick={() => show(m)} title={`${m.from}\n${toLabel(m) || 'To ' + m.address}`}>
-          <b>{shop ? d.vendor : senderName(m)}</b>
+          <b>{shop || m.purchase?.bill ? d.vendor : senderName(m)}</b>
           {#if senderAddress(m)}<span>{senderAddress(m)}</span>{/if}
         </button>
         <div class="actions">
@@ -1503,6 +1516,9 @@
               {:else if d.uncertain}<span class="warning">Store address excluded</span>
               {:else if shop && (d.receipt || d.total)}<span class="warning">No property</span>{/if}
             {/if}
+            {#if m.purchase?.bill}{@const bill = m.purchase.bill}
+              {#if bill.customer}<span>{bill.customer}</span>{/if}{#if bill.account}<span>Account {bill.account}</span>{/if}{#if bill.due}<span>Due {bill.due}</span>{/if}
+            {/if}
             {#if mailboxParser(m.box) === 'insurance'}
               {#each parsedMail[m.id] ?? [] as [label, value]}{#if label === 'Coverage' || label === 'Property'}<span>{value}</span>{/if}{/each}
             {/if}
@@ -1551,7 +1567,7 @@
             {/each}
           {/if}
         </div>
-        {#if parsedMail[o.id]?.length}
+        {#if parsedMail[o.id]?.length && !o.purchase?.bill}
           <div class="purchase">
             {#each parsedMail[o.id] as [label, value]}<i><b>{label}</b> {value}</i>{/each}
           </div>
@@ -1569,6 +1585,9 @@
             {#if r.po && !r.combined}<i><b>PO</b> {r.po}</i>{:else if warn && !r.po}<small class="muted">No PO</small>{/if}
             {#if r.property}<i><b>{r.combined ? 'PO / Property' : 'Property'}</b> {r.property}</i>
             {:else if warn}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
+            {#if o.purchase?.bill}{@const bill = o.purchase.bill}
+              {#each [['Customer', bill.customer], ['Account', bill.account], ['Due', bill.due], ['Billed', bill.billed]] as [label, value]}{#if value}<i><b>{label}</b> {value}</i>{/if}{/each}
+            {/if}
             {#if duplicateIds.has(o.id)}<strong class="warning">Possible duplicate</strong>{/if}
             {#if o.purchase?.outcome === 'failed'}<strong class="warning">Extraction failed</strong>{/if}
           </div>

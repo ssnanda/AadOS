@@ -1,5 +1,7 @@
 import { receiptField, inSellerBlock } from '../receipt-property.ts';
-export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; order?: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; parser?: number };
+export type PurchaseDetails = { vendor: string; total: string; po: string; propertyAddress: string; order?: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; parser?: number; bill?: UtilityBill };
+/** What a utility bill names besides its amount. Dates as printed (MM/DD/YY). */
+export type UtilityBill = { customer: string; account: string; due: string; billed: string };
 /** Raise after fixing totals: Lowe's receipts stored without one by an older parser are then read again automatically. */
 export const PARSER_VERSION = 1;
 
@@ -15,11 +17,13 @@ const money = (v = '') => {
 const street = /\b\d{1,6}\s+[A-Z0-9][A-Z0-9.'’\- ]{1,80}\b(?:ST(?:REET)?|AVE(?:NUE)?|RD|ROAD|DR(?:IVE)?|LN|LANE|BLVD|BOULEVARD|CT|COURT|PL(?:ACE)?|PKWY|PARKWAY|HWY|HIGHWAY|WAY|TRL|TRAIL|CIR(?:CLE)?|TER(?:RACE)?)(?:\s*(?:#|APT|UNIT|STE|SUITE)\s*[A-Z0-9-]+)?\b/i;
 const labeled = (text: string, labels: string) => text.match(new RegExp(`(?:^|\\n)\\s*(?:${labels})\\s*(?:#|number|no\\.?)?\\s*[:\\-]?\\s*([^\\n]{2,240})`, 'im'))?.[1] || '';
 
-export type PurchaseVendor = 'lowes' | 'home-depot' | 'floor-decor';
-export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", 'home-depot': 'Home Depot', 'floor-decor': 'Floor & Decor' };
+export type PurchaseVendor = 'lowes' | 'home-depot' | 'floor-decor' | 'charlotte-water';
+export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", 'home-depot': 'Home Depot', 'floor-decor': 'Floor & Decor', 'charlotte-water': 'Charlotte Water' };
 
 export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor {
   const hay = `${from} ${subject}`.toLowerCase();
+  // By sender only: other mail can mention the city or its water bill.
+  if (/\bcustomercare@ci\.charlotte\.nc\.us\b/i.test(from)) return 'charlotte-water';
   if (/\blowe['’]?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
   if (/\bhome\s*depot\b|@[^\s>]*homedepot\.com\b/.test(hay)) return 'home-depot';
   if (/\bfloor\s*(?:&|and)\s*d[eé]cor\b|@[^\s>]*flooranddecor\.com\b/.test(hay)) return 'floor-decor';
@@ -57,10 +61,25 @@ export async function depotPdf(bytes: Uint8Array): Promise<PurchaseDetails> {
   } finally { await pdf.destroy(); }
 }
 
+/** Charlotte Water eBill: label and value share a line, or sit in neighbouring table cells. The email body has everything. */
+function waterBill(text: string): PurchaseDetails {
+  const flat = text.replace(/\s+/g, ' ');
+  const date = (label: string) => flat.match(new RegExp(`\\b${label}\\s*:?\\s*(\\d{1,2}/\\d{1,2}/\\d{2,4})\\b`, 'i'))?.[1] || '';
+  const bill = {
+    customer: oneLine(flat.match(/\bCustomer Name\s*:?\s*(.{2,160}?)[\s,]*\bAccount Number\b/i)?.[1]),
+    account: flat.match(/\bAccount Number\s*:?\s*(\d[\d-]{3,30}\d)/i)?.[1] || '',
+    due: date('Due Date'), billed: date('Bill Date')
+  };
+  // A credit ("-12.00") is not an amount due, so it stays empty.
+  const total = money(flat.match(/\bAmount Due\s*:?\s*\$?\s*(\d[\d,]*(?:\.\d{2})?)(?![\d.]*\d)/i)?.[1]);
+  return { ...empty(VENDOR_NAMES['charlotte-water']), total, ...(Object.values(bill).some(Boolean) ? { bill } : {}) };
+}
+
 /** Extract stable invoice facts. A property-style PO is itself the property identifier; otherwise use an address label. */
 export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDetails {
   const out = empty(VENDOR_NAMES[vendor]);
   const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
+  if (vendor === 'charlotte-water') return waterBill(source);
   const floorPayment = vendor === 'floor-decor'
     ? source.match(/requesting payment for an order\s*\(\s*([^;)\n]+)(?:;[^)]*)?\)/i)
     : null;
@@ -111,6 +130,6 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
 
 export function mergePurchase(...parts: PurchaseDetails[]): PurchaseDetails {
   const first = parts.find((p) => p.vendor) || empty();
-  const order = parts.find((p) => p.order)?.order;
-  return { ...(order ? { order } : {}), vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
+  const order = parts.find((p) => p.order)?.order, bill = parts.find((p) => p.bill)?.bill;
+  return { ...(order ? { order } : {}), ...(bill ? { bill } : {}), vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
 }

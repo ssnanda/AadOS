@@ -256,7 +256,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
       if (depot) { parts[0].po = ''; parts[0].propertyAddress = ''; }
       let incomplete = Boolean(body.note || (!body.html && !body.text));
       if (incomplete) report?.('Body unavailable');
-      if (message.attachments && (vendor !== 'lowes' || !parts[0].total)) {
+      if (message.attachments && vendor !== 'charlotte-water' && (vendor !== 'lowes' || !parts[0].total)) {
         const { attachments, note } = await sharedAttachments(state, account, address, id);
         if (note) report?.('Attachment list unavailable');
         incomplete ||= Boolean(note);

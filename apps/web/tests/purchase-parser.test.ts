@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePurchase, readableEmailText } from '../src/lib/server/shared-purchase-parser.ts';
+import { parsePurchase, purchaseVendor, readableEmailText } from '../src/lib/server/shared-purchase-parser.ts';
 
 // Invented values in the layout of Lowe's "Your Sales Receipt": three columns side by side.
 const row = (...cells: string[]) => `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
@@ -21,4 +21,20 @@ test("Lowe's sales receipt: hidden characters before the amount", () => {
 });
 test('subtotal, tax and savings are never the total', () => {
   assert.equal(parse(`<p>Sub Total: $100.00</p><p>Total Tax: $7.00</p><p>Total Savings : $5.00</p>`).total, '');
+});
+
+// Invented values in the layout of a Charlotte Water eBill notice.
+const water = { customer: 'SAMPLE GROVE HOMEOWNERS ASSOC OF MECKLENBURG', account: '1000001-200002', due: '01/14/27', billed: '12/15/26' };
+test('Charlotte Water eBill: one label and value per line', () => {
+  const r = parsePurchase(readableEmailText('', `Your current Charlotte Water eBill is now ready.\n\neBill Information:\n\nCustomer Name ${water.customer},\n\nAccount Number ${water.account}\n\nAmount Due 1712.71\n\nDue Date 01/14/27,\n\nBill Date 12/15/26`), 'charlotte-water');
+  assert.deepEqual([r.vendor, r.total, r.bill], ['Charlotte Water', '$1,712.71', water]);
+});
+test('Charlotte Water eBill: table cells', () => {
+  const r = parsePurchase(readableEmailText(`<table>${row('Customer Name', water.customer)}${row('Account Number', water.account)}${row('Amount Due', '$1,712.71')}${row('Due Date', water.due)}${row('Bill Date', water.billed)}</table>`, ''), 'charlotte-water');
+  assert.deepEqual([r.total, r.bill], ['$1,712.71', water]);
+});
+test('Charlotte Water: a credit is not an amount due, and only its own address counts', () => {
+  assert.equal(parsePurchase('Amount Due -12.00', 'charlotte-water').total, '');
+  assert.equal(purchaseVendor('Charlotte Water <customercare@ci.charlotte.nc.us>'), 'charlotte-water');
+  assert.equal(purchaseVendor('someone@example.com', 'Charlotte Water eBill'), '');
 });

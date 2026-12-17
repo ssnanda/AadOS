@@ -147,7 +147,7 @@ const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|pur
 
 /** Shop marketing emails that never had a status tag, newest first. */
 export type Window = { from: number; to: number };
-const VENDOR = "(lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
+const VENDOR = "(lower(sender) LIKE '%customercare@ci.charlotte.nc.us%' OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
 // Vendor mail includes promotions. Keep attachments and receipt-like subjects eligible.
 const missingDetails = (promo: number, receipt: number) => `(attachments OR subject !~* $${promo} OR subject ~* $${receipt}) AND (purchase_details->>'outcome' = 'missing' OR
   (attachments AND purchase_details->>'vendor' = 'Home Depot' AND

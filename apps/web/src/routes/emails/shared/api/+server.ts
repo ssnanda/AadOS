@@ -13,7 +13,7 @@ import { purchaseVendor } from '$lib/server/shared-purchase-parser';
 import { noteShared, parseSharedReceipt, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupIn, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
+import { groupIn, isPaymentBox, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
