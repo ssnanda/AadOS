@@ -9,7 +9,7 @@ import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAt
 import { extractText } from './documents/extract';
 import { isPaymentBox, profileOf, SHOP_STATUSES, SHOP_TAGS, statusTags, tagKey } from '$lib/shared-groups';
 import { checkCommunities, communityFor } from '$lib/community-accounts';
-import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
+import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, pdfLines, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
 import { floorReceiptText, scannedReceiptText } from './receipt-ocr';
@@ -318,6 +318,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
               parts.unshift(await depotPdf(bytes));
               continue;
             }
+            if (vendor === 'duke-energy') parts.push(parsePurchase(await pdfLines(bytes), vendor, accounts));
             const extracted = await extractText(bytes, 'application/pdf');
             if (extracted.status === 'done') parts.push(parsePurchase(extracted.text, vendor, accounts));
             else if (extracted.status === 'unsupported') {
@@ -349,7 +350,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
         }
       }
       const fresh = mergePurchase(...parts);
-      const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress || fresh.bill?.account;
+      const found = depot ? fresh.po : receipt ? fresh.total : fresh.total || fresh.po || fresh.propertyAddress || fresh.bill?.account || fresh.bill?.accounts?.length;
       result = { ...(previous ? mergePurchase(fresh, previous) : fresh), outcome: found ? 'parsed' : incomplete ? 'failed' : 'missing' };
       if (vendor === 'lowes' && !incomplete) {
         // A complete reparse must retire stale totals and store addresses from older parsers.
@@ -477,22 +478,26 @@ export async function runEnrichment(id: 'shop' | 'purchases' | 'community', manu
     else retryAfter.delete(id);
   }
 }
-/** Puts the community tag on bills whose account number is in the owner's list (Settings). One already tagged with a listed
- *  community is left alone, and a tag taken off by hand is not put back. */
+/** Puts the community tag on bills whose account number is in the owner's list (Settings); a consolidated statement gets the
+ *  tag of every community on it. A bill for one account that already has a listed community is left alone, and a tag taken off
+ *  by hand is not put back. */
 async function tagCommunities(only?: Set<string>) {
   const db = await sharedDb();
   await withAccounts(async (state, accounts) => {
     const { list } = checkCommunities(state.communityAccounts), names = new Set(list.map((c) => tagKey(c.tag))), deadline = Date.now() + BUDGET;
-    const work: { account: MailAccount; b: store.StoredBox; id: string; tag: string }[] = [];
+    const work: { account: MailAccount; b: store.StoredBox; id: string; names: string[]; labelled: string[]; several: boolean }[] = [];
     let reason = list.length ? 'No new bills to label' : 'No account numbers in Settings';
     const listedIn = (b: store.StoredBox) => b.tags.filter((t) => names.has(tagKey(t.name))).map((t) => t.id);
     if (list.length) for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
       if (!profileOf(b.name).communityBills || (only && !only.has(`${account.id}|${b.address}`))) continue;
       if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
       const listed = listedIn(b);
-      for (const row of await store.unlabelledBills(db, account.id, b.address)) {
-        const tag = communityFor(row.account, list);
-        if (tag && !row.tags.some((t) => listed.includes(t))) work.push({ account, b, id: row.id, tag });
+      for (const row of await store.accountBills(db, account.id, b.address)) {
+        const several = row.accounts.length > 0;
+        if (!several && (row.labelled.length || row.tags.some((t) => listed.includes(t)))) continue;
+        const has = new Set([...row.labelled, ...b.tags.filter((t) => row.tags.includes(t.id)).map((t) => t.name)].map(tagKey));
+        const wanted = [...new Set((several ? row.accounts : [row.account]).map((n) => communityFor(n, list)))].filter((n) => n && !has.has(tagKey(n)));
+        if (wanted.length) work.push({ account, b, id: row.id, names: wanted, labelled: row.labelled, several });
       }
     }
     if (!work.length) { skip('community', reason); return; }
@@ -501,26 +506,30 @@ async function tagCommunities(only?: Set<string>) {
       let failures = 0;
       job.total = batch.length;
       if (work.length > batch.length) job.detail = `${work.length - batch.length} more next run`;
-      for (const { account, b, id, tag: name } of batch) {
+      for (const { account, b, id, names: wanted, labelled, several } of batch) {
         if (Date.now() > deadline || busyReason()) { job.detail = 'Paused until next check'; break; }
         try {
           const live = await sharedMeta(state, account, b.address, id);
-          if (live.tags?.some((t) => listedIn(b).includes(t))) {
+          if (!several && live.tags?.some((t) => listedIn(b).includes(t))) {
             await store.changeMessage(db, account.id, b.address, id, { tags: live.tags });
             job.total--;
           } else {
-            let tag = b.tags.find((t) => tagKey(t.name) === tagKey(name));
-            if (!tag) {
-              // The stored tag list can be older than a tag made in Zoho just now.
-              b.tags = await sharedTags(state, account, b.address);
-              tag = b.tags.find((t) => tagKey(t.name) === tagKey(name)) ?? await createSharedTag(state, account, b.address, name, '#2a9d5c');
-              if (!tag.id) throw new Error('Missing Zoho tag ID');
-              if (!b.tags.some((t) => t.id === tag!.id)) b.tags = [...b.tags, tag];
-              await store.saveBox(db, account.id, b.address, { tags: b.tags });
+            const add: string[] = [];
+            for (const name of wanted) {
+              let tag = b.tags.find((t) => tagKey(t.name) === tagKey(name));
+              if (!tag) {
+                // The stored tag list can be older than a tag made in Zoho just now.
+                b.tags = await sharedTags(state, account, b.address);
+                tag = b.tags.find((t) => tagKey(t.name) === tagKey(name)) ?? await createSharedTag(state, account, b.address, name, '#2a9d5c');
+                if (!tag.id) throw new Error('Missing Zoho tag ID');
+                if (!b.tags.some((t) => t.id === tag!.id)) b.tags = [...b.tags, tag];
+                await store.saveBox(db, account.id, b.address, { tags: b.tags });
+              }
+              add.push(tag.id);
             }
-            await tagShared(state, account, b.address, id, [tag.id], true);
-            await store.changeMessage(db, account.id, b.address, id, { addTags: [tag.id] });
-            await store.markLabelled(db, account.id, b.address, id, tag.name);
+            await tagShared(state, account, b.address, id, add, true);
+            await store.changeMessage(db, account.id, b.address, id, { addTags: add });
+            await store.markLabelled(db, account.id, b.address, id, [...labelled, ...wanted]);
             job.done++;
           }
           failures = 0;

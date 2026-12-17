@@ -41,7 +41,7 @@
     ] },
     community: { scope: 'Z-Invoice · bills with an account number', steps: [
       'Match the account number to the list in Settings → Mail & People → Zoho.',
-      'Write the community tag to Zoho. Bills that have a listed community, or had the tag removed by hand, are skipped.'
+      'Write the community tag to Zoho. A consolidated statement gets every community on it. Single bills that have a listed community, or had the tag removed by hand, are skipped.'
     ] },
     unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [
       'Exclude messages tagged VERIFIED, JUNK or OLD.',

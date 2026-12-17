@@ -89,10 +89,8 @@ export type MailboxProfile = {
   id: string;
   /** Zoho mailbox names, lower case. */
   boxes: string[];
-  /** Row 1, in order. Age views still hide when empty or when they equal Unread. */
+  /** Row 1, in order. Unread hides at 0; age views hide when empty or when they equal Unread. */
   views: MailboxView[];
-  /** Unread hides at 0, unless it is the open view. */
-  hideEmptyUnread?: boolean;
   /** Row 2, in order. An email has at most one of these. */
   statuses: MailboxStatus[];
   /** The status that is no Zoho tag: it means none of the others is present. */
@@ -113,9 +111,9 @@ export type MailboxProfile = {
 const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
 /** Mailboxes named in no profile. */
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
-const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], hideEmptyUnread: true, statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' };
+const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
-  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], hideEmptyUnread: true, statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
+  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
   INVOICE_PROFILE,
   { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid', junkSubject: 'aquatech%visit summary%', communityBills: true },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
@@ -151,7 +149,7 @@ const GENERIC_PLACE_WORDS = new Set([
   'homeowner', 'owners', 'property', 'properties', 'condominium', 'condominiums', 'condo', 'condos', 'inc', 'llc', 'unit'
 ]);
 /** Communities whose tag is an abbreviation: the tag, and the name that mail and bills spell out. */
-const COMMUNITY_NAMES = [{ tag: 'FG', name: 'fountaingrove' }, { tag: 'GRE', name: 'grenelefe' }];
+const COMMUNITY_NAMES = [{ tag: 'FG', name: 'fountaingrove' }, { tag: 'GRE', name: 'grenelefe' }, { tag: 'LUX', name: 'luxity' }];
 const placeWords = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean).map((w) => STREET_WORDS[w] ?? w);
 const placePhrases = new Map<string, string[]>();
 function phrasesOf(name: string) {

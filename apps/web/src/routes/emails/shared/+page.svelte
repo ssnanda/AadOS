@@ -19,7 +19,7 @@
   // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
   type Ref = { accountId: string; address: string };
   type Box = { address: string; name: string; total: number; unread: number };
-  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; bill?: { customer: string; account: string; due: string; billed: string } };
+  type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; bill?: { customer: string; account: string; due: string; billed: string; accounts?: { number: string; amount: string }[] } };
   /** Only what needs attention: a finished read shows nothing. */
   const readState = (m: Msg) => m.purchase?.outcome === 'failed' ? 'Reading failed' : !m.purchase && m.supportedReceipt ? 'Not read yet' : '';
   type Raw = { manualTotal?: string; id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; supportedReceipt?: boolean; purchase?: Purchase };
@@ -114,7 +114,9 @@
   }
   function remember() {
     if (!viewReady || loading) return;
-    storeLocal('position:'+scopeKey(),{view:viewState(),top:listPane?.scrollTop || 0,cursors,unreadPage,expanded});
+    // All mail opened by itself because nothing was unread: come back to Unread once there is some.
+    const auto = defaulted && !fTag;
+    storeLocal('position:'+scopeKey(),{view:{...viewState(),tab:auto ? 'unread' : tab},top:auto ? 0 : listPane?.scrollTop || 0,cursors:auto ? [] : cursors,unreadPage,expanded});
     storeLocal('last:'+(sel && groupOf(sel.name) || group),sel ? bk(sel) : '');
   }
   type Position = {view:View; top:number; cursors:Cursor[]; unreadPage:number; expanded:string[]};
@@ -195,6 +197,8 @@
     saved = readLocal('views:'+scopeKey(),[]);
     recent = readLocal('recent',[]);
     if (pos) restore(pos.view);
+    // Nothing unread: there is no Unread view to open.
+    if (!history(tab) && !boxUnread) { tab = 'all'; defaulted = true; if (opens && !fTag) fTag = tileKey(opens.status); }
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -230,13 +234,13 @@
   const inAge = (m: Msg, t: Tab = tab) => { const d = dayStart; return t === 'today' ? m.at >= d : t === 'week' ? m.at >= d - 7 * DAY && m.at < d : t === 'month' ? m.at >= d - 30 * DAY && m.at < d - 7 * DAY : t === 'older' ? m.at >= d - 60 * DAY && m.at < d - 30 * DAY : true; };
   const tabCounts = $derived.by(() => { const n: Record<string, number> = { unread: 0, today: 0, week: 0, month: 0, older: 0 }; for (const m of unreadList) if (m.unread && inScope(m)) for (const t of Object.keys(n)) if (inAge(m, t as Tab)) n[t]++; return n; });
   // The mailbox list's count covers unread mail that arrived while only the history is loaded.
-  const boxUnread = $derived(sel ? (allBoxes.find((b) => b.address === sel?.address)?.unread ?? 0) : 0);
+  const boxUnread = $derived(allBoxes.reduce((n, b) => n + (inScope({ ...b, box: b.name }) ? b.unread : 0), 0));
   const unreadCount = $derived(Math.max(tabCounts.unread, boxUnread));
   let defaulted = false; // the All mail tab was opened by choose(), not by a click: the next mailbox starts on Unread again
   // Which views and statuses the open mailbox has: its profile in lib/shared-groups.ts.
   const profile = $derived(sel ? profileOf(sel.name) : PLAIN_PROFILE);
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
-  const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || t === 'nolabel' || (t === 'unread' ? unreadCount > 0 || !profile.hideEmptyUnread : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
+  const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || t === 'nolabel' || (t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
@@ -512,9 +516,9 @@
     }
     return out;
   });
-  // Shop, last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
+  // Last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
-    if (!shop || tab !== 'unread' || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
+    if (history(tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
     untrack(() => { setTab('all'); defaulted = true; });
   });
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
@@ -992,7 +996,7 @@
         const ids = new Set(msgs.map((m) => m.id));
         unreadList = [...unreadList.filter((m) => !inScope(m) && !ids.has(m.id)), ...msgs];
         unreadKnown[scopeKey()] = true;
-        for (const a of accounts) for (const b of a.boxes) if (sel && b.address === sel.address) b.unread = msgs.length; // the count can be older than this list
+        for (const a of accounts) for (const b of a.boxes) if (sel ? b.address === sel.address : groupOf(b.name) === group) b.unread = msgs.filter((m) => m.address === b.address).length; // the count can be older than this list
       }
       if (r.errors.length) notice = `Couldn't check ${r.errors.join(' · ')}`;
       // First start: mailboxes appear as the server finishes loading them.
@@ -1539,7 +1543,7 @@
               {:else if shop && (d.receipt || d.total)}<span class="warning">No property</span>{/if}
             {/if}
             {#if m.purchase?.bill}{@const bill = m.purchase.bill}
-              {#if bill.customer}<span>{bill.customer}</span>{/if}{#if bill.account}<span>Account {bill.account}</span>{/if}{#if bill.due}<span>Due {bill.due}</span>{/if}
+              {#if bill.customer}<span>{bill.customer}</span>{/if}{#if bill.account}<span>Account {bill.account}</span>{:else if bill.accounts}<span title={bill.accounts.map((a) => `${a.number} ${a.amount}`).join('\n')}>{bill.accounts.length} accounts</span>{/if}{#if bill.due}<span>Due {bill.due}</span>{/if}
             {/if}
             {#if mailboxParser(m.box) === 'insurance'}
               {#each parsedMail[m.id] ?? [] as [label, value]}{#if label === 'Coverage' || label === 'Property'}<span>{value}</span>{/if}{/each}
@@ -1609,6 +1613,7 @@
             {:else if warn}<strong class="warning">{r.seller ? 'Store address excluded · check property' : 'Missing property'}</strong>{/if}
             {#if o.purchase?.bill}{@const bill = o.purchase.bill}
               {#each [['Customer', bill.customer], ['Account', bill.account], ['Due', bill.due], ['Billed', bill.billed]] as [label, value]}{#if value}<i><b>{label}</b> {value}</i>{/if}{/each}
+              {#each bill.accounts ?? [] as a (a.number)}<i><b>{a.number}</b> {a.amount || '—'}</i>{/each}
             {/if}
             {#if duplicateIds.has(o.id)}<strong class="warning">Possible duplicate</strong>{/if}
             {#if o.purchase?.outcome === 'failed'}<strong class="warning">Extraction failed</strong>{/if}

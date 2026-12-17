@@ -189,19 +189,20 @@ export async function subjectCandidates(db: Db, accountId: string, address: stri
     ORDER BY received_at DESC LIMIT $5`, [accountId, address, statusIds, like, limit]);
   return result.rows;
 }
-/** Bills with an account number that were not labelled by it before, newest first. A label taken off by hand stays off. */
-export async function unlabelledBills(db: Db, accountId: string, address: string): Promise<{ id: string; tags: string[]; account: string }[]> {
-  const r = await db.query(`SELECT message_id AS id, tags, purchase_details->'bill'->>'account' AS account FROM shared_messages
-    WHERE account_id = $1 AND address = $2 AND NOT gone AND coalesce(purchase_details->'bill'->>'account', '') <> '' AND NOT purchase_details ? 'labelled'
+/** Bills with account numbers, newest first. `labelled`: community tags this job put on them before (one taken off by hand
+ *  stays off). */
+export async function accountBills(db: Db, accountId: string, address: string): Promise<{ id: string; tags: string[]; account: string; accounts: string[]; labelled: string[] }[]> {
+  const r = await db.query(`SELECT message_id AS id, tags, purchase_details->'bill'->>'account' AS account, purchase_details->'bill'->'accounts' AS accounts, purchase_details->'labelled' AS labelled FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND (coalesce(purchase_details->'bill'->>'account', '') <> '' OR purchase_details->'bill'->'accounts' IS NOT NULL)
     ORDER BY received_at DESC`, [accountId, address]);
-  return r.rows;
+  return r.rows.map((x) => ({ id: x.id, tags: x.tags, account: x.account ?? '', accounts: (x.accounts ?? []).map((a: { number: string }) => a.number), labelled: x.labelled ? [x.labelled].flat() : [] }));
 }
-export async function markLabelled(db: Db, accountId: string, address: string, id: string, tag: string) {
-  await db.query(`UPDATE shared_messages SET purchase_details = purchase_details || jsonb_build_object('labelled', $4::text) WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, tag]);
+export async function markLabelled(db: Db, accountId: string, address: string, id: string, tags: string[]) {
+  await db.query(`UPDATE shared_messages SET purchase_details = purchase_details || jsonb_build_object('labelled', $4::jsonb) WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(tags)]);
 }
 /** The account list changed: Duke Energy emails read without finding an account number are read again. */
 export async function rereadBills(db: Db, accountId: string, address: string) {
-  await db.query(`UPDATE shared_messages SET purchase_parsed_at = 0 WHERE account_id = $1 AND address = $2 AND NOT gone AND purchase_parsed_at > 0 AND ${DUKE} AND coalesce(purchase_details->'bill'->>'account', '') = ''`, [accountId, address]);
+  await db.query(`UPDATE shared_messages SET purchase_parsed_at = 0 WHERE account_id = $1 AND address = $2 AND NOT gone AND purchase_parsed_at > 0 AND ${DUKE} AND coalesce(purchase_details->'bill'->>'account', '') = '' AND purchase_details->'bill'->'accounts' IS NULL`, [accountId, address]);
 }
 /** Remember which emails have had a status, so one taken off by hand is not put back by the next run. */
 export async function markStatusSeen(db: Db, accountId: string, address: string, statusIds: string[]) {
@@ -241,9 +242,11 @@ export async function unverifiedReceipts(db: Db, accountId: string, address: str
   return result.rows.map(row => row.message_id);
 }
 
-// Lowe's receipts an older parser stored without a real total. Each is read once per parser version.
-const OUTDATED = `(lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
-  AND coalesce((purchase_details->>'parser')::int, 0) < $6::int)`;
+// Emails an older parser stored without details, read once more: Lowe's receipts without a real total (parser 1) and Duke
+// Energy bills without an account (consolidated statements, current parser).
+const OUTDATED = `((${DUKE} AND coalesce(purchase_details->'bill'->>'account', '') = '' AND purchase_details->'bill'->'accounts' IS NULL
+  AND coalesce((purchase_details->>'parser')::int, 0) < $6::int) OR (lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
+  AND coalesce((purchase_details->>'parser')::int, 0) < 1))`;
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
 export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing', parser = 0, bills = false): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
