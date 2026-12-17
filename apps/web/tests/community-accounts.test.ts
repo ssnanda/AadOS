@@ -8,6 +8,11 @@ test('pasted numbers: commas, lines, spaces, duplicates', () => {
   assert.deepEqual(splitAccounts('100020003000 100020004000'), ['100020003000', '100020004000']);
   assert.deepEqual(splitAccounts('1000 2000 3000'), ['1000 2000 3000']);
 });
+test('the first year is kept when it is one', () => {
+  const of = (since: unknown) => checkRules([{ box: 'Bills', since, list: [] }]).rules[0];
+  assert.deepEqual(of(2024), { box: 'Bills', list: [], since: 2024 });
+  for (const none of [undefined, 0, 'x', 99]) assert.deepEqual(of(none), { box: 'Bills', list: [] });
+});
 test('the list is checked before it is stored', () => {
   assert.deepEqual(checkCommunities([{ tag: ' AA ', accounts: ['100020003000'] }, { tag: '', accounts: [] }]).list, [{ tag: 'AA', accounts: ['100020003000'] }]);
   for (const bad of [[{ tag: '', accounts: ['100020003000'] }], [{ tag: 'AA', accounts: ['12'] }], [{ tag: 'Paid', accounts: [] }], [{ tag: 'AA', accounts: ['100020003000'] }, { tag: 'BB', accounts: ['1000-2000-3000'] }], [{ tag: 'AA', accounts: [] }, { tag: 'aa', accounts: [] }]]) assert.notEqual(checkCommunities(bad, ['paid']).error, '');

@@ -150,8 +150,10 @@ const VENDOR = `(${WATER} OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|fl
 const DUKE = "(lower(sender) ~ 'duke[ -]?energy' OR lower(subject) ~ 'duke[ -]?energy')";
 /** What is read in a mailbox. `receipts`: store receipts and Charlotte Water (Shop and the invoice mailboxes). `bills`: utility
  *  bills, because the owner has them labelled by account number there. */
-export type Reads = { receipts: boolean; bills: boolean };
+export type Reads = { receipts: boolean; bills: boolean; /** Bills from this time on, also from before the receipts' window. */ billsFrom?: number };
 const vendorSql = (r: Reads) => `(${[r.receipts ? VENDOR : '', r.bills ? `${WATER} OR ${DUKE}` : ''].filter(Boolean).join(' OR ') || 'false'})`;
+/** Receipts are read for the window only; bills that Parsing Logic labels, from the year chosen there. */
+const readable = (r: Reads, from: number, to: number) => `received_at < $${to} AND (received_at >= $${from}${r.bills ? ` OR (received_at >= ${Math.trunc(r.billsFrom ?? 0)} AND (${WATER} OR ${DUKE}))` : ''})`;
 // Vendor mail includes promotions. Keep attachments and receipt-like subjects eligible.
 const missingDetails = (promo: number, receipt: number) => `(attachments OR subject !~* $${promo} OR subject ~* $${receipt}) AND (purchase_details->>'outcome' = 'missing' OR
   (attachments AND purchase_details->>'vendor' = 'Home Depot' AND
@@ -169,9 +171,9 @@ export async function backlog(db: Db, accountId: string, address: string, status
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0)::int AS attempted,
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
     count(*) FILTER (WHERE ${vendor} AND (${missingDetails(4, 5)}))::int AS missing,
-    count(*) FILTER (WHERE ${MATCHES})::int AS promos,
-    count(*) FILTER (WHERE ${MATCHES} AND (status_seen OR tags && $3::text[]))::int AS handled
-    FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND received_at >= $6 AND received_at < $7`,
+    count(*) FILTER (WHERE received_at >= $6 AND ${MATCHES})::int AS promos,
+    count(*) FILTER (WHERE received_at >= $6 AND ${MATCHES} AND (status_seen OR tags && $3::text[]))::int AS handled
+    FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND ${readable(reads, 6, 7)}`,
     [accountId,address,statusIds,marketing.has,marketing.not,range.from,range.to]);
   return r.rows[0];
 }
@@ -186,15 +188,21 @@ export async function subjectCandidates(db: Db, accountId: string, address: stri
 }
 /** Bills with account numbers, and emails whose subject or customer matches `names` (namesSql), newest first. `labelled`: community tags this job put on them before (one taken off by hand
  *  stays off). */
-export async function accountBills(db: Db, accountId: string, address: string, names = ''): Promise<{ id: string; tags: string[]; subject: string; customer: string; account: string; accounts: string[]; labelled: string[] }[]> {
+export async function accountBills(db: Db, accountId: string, address: string, names = '', from = 0): Promise<{ id: string; tags: string[]; subject: string; customer: string; account: string; accounts: string[]; labelled: string[] }[]> {
   const r = await db.query(`SELECT message_id AS id, tags, subject, purchase_details->'bill'->>'customer' AS customer, purchase_details->'bill'->>'account' AS account, purchase_details->'bill'->'accounts' AS accounts, purchase_details->'labelled' AS labelled FROM shared_messages
-    WHERE account_id = $1 AND address = $2 AND NOT gone AND (coalesce(purchase_details->'bill'->>'account', '') <> '' OR purchase_details->'bill'->'accounts' IS NOT NULL
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND received_at >= $4 AND (coalesce(purchase_details->'bill'->>'account', '') <> '' OR purchase_details->'bill'->'accounts' IS NOT NULL
       OR ($3 <> '' AND concat_ws(' ', subject, purchase_details->'bill'->>'customer') ~* $3))
-    ORDER BY received_at DESC`, [accountId, address, names]);
+    ORDER BY received_at DESC`, [accountId, address, names, from]);
   return r.rows.map((x) => ({ id: x.id, tags: x.tags, subject: x.subject, customer: x.customer ?? '', account: x.account ?? '', accounts: (x.accounts ?? []).map((a: { number: string }) => a.number), labelled: x.labelled ? [x.labelled].flat() : [] }));
 }
 export async function markLabelled(db: Db, accountId: string, address: string, id: string, tags: string[]) {
   await db.query(`UPDATE shared_messages SET purchase_details = purchase_details || jsonb_build_object('labelled', $4::jsonb) WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(tags)]);
+}
+/** Utility bills from a time on, and how many of them were read. */
+export async function billProgress(db: Db, accountId: string, address: string, from: number): Promise<{ total: number; done: number }> {
+  const r = await db.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE purchase_parsed_at > 0)::int AS done FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND received_at >= $3 AND (${WATER} OR ${DUKE})`, [accountId, address, from]);
+  return r.rows[0];
 }
 /** The account list changed: Duke Energy emails read without finding an account number are read again. */
 export async function rereadBills(db: Db, accountId: string, address: string) {
@@ -247,7 +255,7 @@ export type PurchaseCandidate = { id: string; subject: string; from: string; att
 export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, reads: Reads, marketing: SubjectRule, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
-      AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND received_at >= $4 AND received_at < $5
+      AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND ${readable(reads, 4, 5)}
       AND ${vendorSql(reads)}
     ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [marketing.has, marketing.not] : retry ? [] : [parser])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));

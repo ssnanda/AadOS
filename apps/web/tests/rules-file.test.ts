@@ -13,6 +13,7 @@ test('the file gives back the same lists', () => {
   assert.deepEqual(rules, base);
   assert.equal(rulesText(rules), rulesText(base));
   assert.equal(parseRules(rulesText(noRules())).error, '');
+  assert.equal(parseRules(rulesText({ ...base, parsing: [{ ...base.parsing[0], since: 2024 }] })).rules.parsing[0].since, 2024);
 });
 test('a broken file is an error, never empty lists', () => {
   for (const bad of ['', '{', 'null', '[]', '{"version":2,"parsing":[],"statuses":[]}', '{"version":1,"parsing":[]}', '{"version":1,"parsing":[{"box":"Bills"}],"statuses":[]}', '{"version":1,"parsing":[{"list":[]}],"statuses":[]}']) assert.notEqual(parseRules(bad).error, '', bad);

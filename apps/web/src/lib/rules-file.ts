@@ -10,7 +10,7 @@ export const noRules = (): Rules => ({ parsing: [], statuses: [] });
 /** The file. Only what the owner can change: a status's key and hint come back from its name. */
 export const rulesText = (r: Rules) => JSON.stringify({
   version: 1,
-  parsing: r.parsing.map(({ box, list }) => ({ box, list: list.map(({ tag, accounts }) => ({ tag, accounts })) })),
+  parsing: r.parsing.map(({ box, list, since }) => ({ box, ...(since ? { since } : {}), list: list.map(({ tag, accounts }) => ({ tag, accounts })) })),
   statuses: r.statuses.map(({ box, statuses }) => ({ box, statuses: statuses.map(({ name, color, auto, except }) => ({ name, color, ...(auto?.length ? { auto } : {}), ...(except?.length ? { except } : {}) })) }))
 }, null, 2) + '\n';
 

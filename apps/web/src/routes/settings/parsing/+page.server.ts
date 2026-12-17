@@ -4,10 +4,10 @@ import { readState, updateState } from '$lib/server/aados-store';
 import { boxRules, checkRules } from '$lib/community-accounts';
 import { profilesOf, statusTags, tagKey } from '$lib/shared-groups';
 import { boxes } from '$lib/server/shared-store';
-import { communitiesChanged, sharedDb } from '$lib/server/shared-sync';
+import { communitiesChanged, parsingProgress, readAllBills, readingBills, sharedDb } from '$lib/server/shared-sync';
 import { rulesSaved } from '$lib/server/rules-sync';
 
-const start = () => void communitiesChanged().catch((e) => console.warn('[aados] community labels:', e instanceof Error ? e.message : e));
+const start = (work = communitiesChanged) => void work().catch((e) => console.warn('[aados] community labels:', e instanceof Error ? e.message : e));
 
 export const load: PageServerLoad = async () => {
   const state = await readState(), profileOf = profilesOf(state.statusRules), found = new Map<string, Set<string>>();
@@ -18,7 +18,7 @@ export const load: PageServerLoad = async () => {
       found.set(b.name, tags);
     }
   } catch { /* no stored mailboxes: the saved rules still show */ }
-  return { rules: boxRules(state), boxes: [...found].map(([name, tags]) => ({ name, tags: [...tags].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => a.name.localeCompare(b.name)) };
+  return { rules: boxRules(state), progress: await parsingProgress().catch(() => ({})) as Record<string, { total: number; done: number }>, reading: readingBills(), boxes: [...found].map(([name, tags]) => ({ name, tags: [...tags].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => a.name.localeCompare(b.name)) };
 };
 
 export const actions: Actions = {
@@ -35,5 +35,5 @@ export const actions: Actions = {
     // The sync may have brought in other mailboxes' lists.
     return { rules: boxRules(await readState()), github };
   },
-  run: async () => { start(); return { started: true }; }
+  run: async () => { start(readAllBills); return { started: true }; }
 };

@@ -47,7 +47,7 @@ function jobs() {
   add('invoice','Invoice · Parse invoice number, balance and due date','Invoice · Z-Invoice','parsed', null);
   add('insurance','Insurance · Identify coverage and insured property','Insurance · Z-Insurance','parsed', null);
   add('leads','Leads · Extract prospect contact details','Shared Leads','parsed', null);
-  add('purchases','Shop & Invoice · Extract vendor receipt totals, POs and addresses',enrichmentYear + ' · up to 12','checked', () => runEnrichment('purchases', true, false, retryOnly.get('purchases')), 'shared');
+  add('purchases','Shop & Invoice · Extract vendor receipt totals, POs and addresses',enrichmentYear + ', Parsing Logic bills from its chosen year · up to 12','checked', () => runEnrichment('purchases', true, false, retryOnly.get('purchases')), 'shared');
   add('unverifiedReceipts','Recheck all UNVERIFIED Shop receipts','All years · includes previous attempts','processed', parseUnverifiedShop, 'shared');
   add('history','Reconcile stored mail with Zoho history','Shared mailboxes','rows', () => runHistory(true), 'shared');
   add('live','Download new regular inbox mail','Open folder · Run now checks inboxes','', async () => {

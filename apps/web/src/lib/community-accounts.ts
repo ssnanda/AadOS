@@ -3,7 +3,8 @@
 // it is unit-tested with `node --test`.
 /** `accounts` holds both kinds of entry: account numbers, and names (anything with a letter). */
 export type CommunityAccounts = { tag: string; accounts: string[] };
-export type BoxRule = { box: string; list: CommunityAccounts[] };
+/** `since`: the first year whose emails it applies to; unset = all. */
+export type BoxRule = { box: string; list: CommunityAccounts[]; since?: number };
 
 const boxKey = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
 /** What is saved. Up to v0.2.49 one list (communityAccounts) served every chosen mailbox (communityBoxes, unset = z-invoice):
@@ -56,7 +57,8 @@ export function checkRules(raw: unknown, reserved: (box: string) => string[] = (
     if (!box || ruleOf(box, rules)) continue;
     const { list, error } = checkCommunities(row.list, reserved(box));
     if (error) return { rules: [], error: `${box}: ${error}` };
-    rules.push({ box, list });
+    const since = Number(row.since);
+    rules.push({ box, list, ...(Number.isInteger(since) && since >= 2000 && since <= 2100 ? { since } : {}) });
   }
   return { rules, error: '' };
 }

@@ -215,7 +215,12 @@ export function enrichmentProgress(): Promise<Backlogs> {
   return cached.value;
 }
 /** What the receipt job reads in a mailbox: receipts in Shop and the invoice mailboxes, utility bills where the owner wants them labelled. */
-export const readsIn = (state: AadOSState, name: string): store.Reads => ({ receipts: isShop(name) || isPaymentBox(name), bills: Boolean(ruleOf(name, boxRules(state))) });
+export const readsIn = (state: AadOSState, name: string): store.Reads => ({ receipts: isShop(name) || isPaymentBox(name), bills: Boolean(ruleOf(name, boxRules(state))), billsFrom: parsingFrom(state, name) });
+/** When a mailbox's Parsing Logic starts: the year chosen in Settings, 0 = all. */
+function parsingFrom(state: AadOSState, name: string) {
+  const since = ruleOf(name, boxRules(state))?.since;
+  return since ? Date.parse(rangeUtc([`${since}-01-01`, `${since}-12-31`], state.prefs.timeZone).from) : 0;
+}
 async function readBacklogs() {
   const db = await sharedDb(), state = await readState(), range = yearWindow(state);
   const purchases = { total: 0, done: 0, failures: 0, missing: 0 }, shop = { total: 0, done: 0 };
@@ -504,7 +509,7 @@ async function tagCommunities(only?: Set<string>) {
       if (!list.length || (only && !only.has(`${account.id}|${b.address}`))) continue;
       if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
       const listed = listedIn(b);
-      for (const row of await store.accountBills(db, account.id, b.address, namesSql(list))) {
+      for (const row of await store.accountBills(db, account.id, b.address, namesSql(list), parsingFrom(state, b.name))) {
         const several = row.accounts.length > 0;
         if (!several && (row.labelled.length || row.tags.some((t) => listed.includes(t)))) continue;
         const has = new Set([...row.labelled, ...b.tags.filter((t) => row.tags.includes(t.id)).map((t) => t.name)].map(tagKey));
@@ -554,13 +559,45 @@ async function tagCommunities(only?: Set<string>) {
     });
   });
 }
-/** Settings saved Parsing Logic, or its Run now: read the bills it may now recognise, then label. Runs in the background. */
+/** Bills in each Parsing Logic mailbox, by its name, and how many were read. */
+export async function parsingProgress(): Promise<Record<string, { total: number; done: number }>> {
+  const db = await sharedDb(), state = await readState(), rules = boxRules(state), out: Record<string, { total: number; done: number }> = {};
+  for (const b of await store.boxes(db, zohoAccounts(state).map((a) => a.id))) {
+    if (!ruleOf(b.name, rules)) continue;
+    const n = await store.billProgress(db, b.accountId, b.address, parsingFrom(state, b.name)), sum = out[b.name] ??= { total: 0, done: 0 };
+    sum.total += n.total; sum.done += n.done;
+  }
+  return out;
+}
+/** Settings saved Parsing Logic: read the bills it may now recognise, then label. Runs in the background. */
 export async function communitiesChanged() {
   const db = await sharedDb(), state = await readState(), rules = boxRules(state);
   for (const b of await store.boxes(db, zohoAccounts(state).map((a) => a.id))) if (ruleOf(b.name, rules)) await store.rereadBills(db, b.accountId, b.address);
   await runEnrichment('community', true);
   await runEnrichment('purchases', true);
   await runEnrichment('community', true);
+}
+let reading = false;
+export const readingBills = () => reading;
+/** Parsing Logic's Run now: reads and labels batch after batch while bills wait; the timed jobs do what is left. */
+export async function readAllBills() {
+  if (reading) return;
+  reading = true;
+  try {
+    const waiting = async () => Object.values(await parsingProgress()).reduce((n, p) => n + p.total - p.done, 0);
+    let left = await waiting();
+    if (!left) return await communitiesChanged(); // all read: look again at bills without an account number
+    await runEnrichment('community', true);
+    for (let stalls = 0; left && stalls < 10;) {
+      await runEnrichment('purchases', true);
+      await runEnrichment('community', true);
+      const now = await waiting();
+      // A mail sync may be running, or the batch was all receipts: try again a few times.
+      if (now < left) stalls = 0;
+      else { stalls++; await new Promise((done) => setTimeout(done, 30_000)); }
+      left = now;
+    }
+  } finally { reading = false; }
 }
 
 /** Gives a status where none is or was set: each status's subject words (Settings → Statuses), Shop's JUNK only this year

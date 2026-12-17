@@ -466,3 +466,4 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] `release-all.sh` clones or pulls the local copy (`../aados-rules`) before the release table
 - [~] Statuses: the tick list shows the mailbox's own Zoho tags apart from other mailboxes' statuses, and no built-in status that is a tag nowhere in Zoho. Waiting on verification
 - [ ] Other settings in the same file (Rules, Views)
+- [~] Parsing Logic: "Emails from" per mailbox (All years or a first year; was: bills of 2026 only), count of bills read, Run now goes on until all are read. Waiting on verification
