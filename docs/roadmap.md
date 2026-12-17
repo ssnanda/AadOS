@@ -24,6 +24,7 @@
 21. [x] Settings → Statuses: tick, order and color each mailbox's statuses. The web and the Flutter app use the same lists.
 22. [x] Settings → Statuses: subject words that set a status automatically (was the AquaTech JUNK rule in code).
 23. [x] Shop's marketing JUNK words and their exceptions are edited in Settings → Statuses.
+24. [x] Shared sync no longer fails a mailbox when Zoho's count and list disagree; the job log names the mailbox and both numbers.
 
 ## Shared mailbox table (owner browser verification pending)
 1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).
@@ -459,3 +460,8 @@ Keep scope small: deliver useful inbox access before extending to household task
 ### Email reader matches Gmail (2026-12-17)
 - [~] Web: bare web addresses in an email are clickable, and logos sized only by height keep their size (`lib/email-html.ts`, Emails and shared mailboxes)
 - [ ] App: same two fixes in `email/body_view.dart`
+
+### Rules in GitHub (2026-12-17)
+- [~] Settings → GitHub: Parsing Logic and Statuses kept as `rules.json` in a separate private repository. Every save is committed, every copy of AadOS checks for changes every 5 minutes (job "Sync Parsing Logic and Statuses with GitHub"), older versions can be restored. A repository that is not private is refused. Waiting on verification
+- [~] `release-all.sh` pulls the local clone (`../aados-rules`) before the release table
+- [ ] Other settings in the same file (Rules, Views)

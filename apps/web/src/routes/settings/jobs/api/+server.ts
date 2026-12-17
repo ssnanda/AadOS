@@ -4,6 +4,7 @@ import { status, failed, recordJob, jobLog, skip } from '$lib/server/job-monitor
 import { hasDatabase, hasAccount, readState, updateState, refreshMirror, updateStateDetached } from '$lib/server/aados-store';
 import { calendarPass } from '$lib/server/pipeline-scheduler';
 import { enrichmentProgress, invalidateBacklogs, parseUnverifiedShop, runHistory, runEnrichment, syncShared } from '$lib/server/shared-sync';
+import { syncRules } from '$lib/server/rules-sync';
 import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '$lib/server/sync-job';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { runRules } from '$lib/server/mail-rules';
@@ -27,7 +28,7 @@ const triggers: Record<string,string> = {
   unverifiedReceipts: 'On demand', full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
   contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
 };
-const order = ['shared','labels','history','live','full','invoice','insurance','leads','purchases','shop','community','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','mirror'];
+const order = ['shared','labels','history','live','full','invoice','insurance','leads','purchases','shop','community','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','github','mirror'];
 function jobs() {
   const list: { id: string; name: string; cadence: string; unit: string; run: (() => Promise<unknown> | void) | null; next: number; group: string }[] = [];
   function add(id: string, name: string, cadence: string, unit: string, run: (() => Promise<unknown> | void) | null, group = id) {
@@ -54,6 +55,7 @@ function jobs() {
     await updateStateDetached(async s => { added = (await syncLive(s, { force: true })).added; });
     if (added && !queue.includes('rules')) await runRules();
   }, 'mail');
+  add('github','Sync Parsing Logic and Statuses with GitHub','Also on every save','', () => syncRules());
   add('full','Refresh every connected regular mail view','On demand · all connected views','views', async () => {
     const state = await readState();
     const ids = state.pipelines.filter(p => hasAccount(state,p)).map(p => p.id);

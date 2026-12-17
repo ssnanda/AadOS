@@ -5,6 +5,7 @@ import { boxRules, ruleOf } from '$lib/community-accounts';
 import { checkStatuses, profileOf, profilesOf, SHOP_DEFAULT, tagKey } from '$lib/shared-groups';
 import { boxes } from '$lib/server/shared-store';
 import { runEnrichment, sharedDb } from '$lib/server/shared-sync';
+import { rulesSaved } from '$lib/server/rules-sync';
 
 /** Every shared mailbox: its statuses now, the starting ones, and what can be ticked: its Zoho tags (without Parsing Logic's)
  *  and the statuses of every mailbox. */
@@ -38,9 +39,10 @@ export const actions: Actions = {
     const { saved, error } = checkStatuses(raw, (box) => ruleOf(box, rules)?.list.map((c) => c.tag) ?? []);
     if (error) return fail(400, { error });
     await updateState((state) => { state.statusRules = saved; });
+    const github = await rulesSaved();
     // Subject words may match mail that is already here.
     const run = saved.some((r) => r.statuses.some((t) => t.auto?.length));
     if (run) void runEnrichment('shop', true).catch((e) => console.warn('[aados] status tagging:', e instanceof Error ? e.message : e));
-    return { run };
+    return { run, github };
   }
 };

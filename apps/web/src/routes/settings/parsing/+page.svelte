@@ -42,13 +42,15 @@
         drafts = draftOf((result.data?.rules ?? []) as BoxRule[]); stored = pack(drafts);
         if (!drafts.some((d) => d.box === selected)) selected = drafts[0]?.box ?? '';
       }
-      note = running ? 'Started' : 'Saved · run started';
+      const github = !running && result.data?.github ? ` · ${result.data.github}` : '';
+      bad = github.startsWith(' · GitHub: ');
+      note = running ? 'Started' : `Saved${github} · run started`;
     };
   }}>
     <input type="hidden" name="rules" {value}>
     <header><h1>Parsing Logic</h1>
       {#if note}<small class:err={bad} class:ok={!bad} role="status">{note}</small>{:else if changed}<small>Unsaved changes</small>{/if}
-      <a href="/settings/jobs">Background Jobs</a>
+      <a href="/settings/github">GitHub</a><a href="/settings/jobs">Background Jobs</a>
       <button formaction="?/run" disabled={busy || changed || !drafts.some((d) => d.rows.length)} title={changed ? 'Save first' : 'Read and tag bills in every mailbox now'}>Run now</button>
       <button class="save" disabled={busy || !changed}>Save</button>
     </header>

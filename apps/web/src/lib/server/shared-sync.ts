@@ -5,7 +5,7 @@ import { track, failed, status, skip, recordJob } from './job-monitor.ts';
 // first time and drops emails deleted in Zoho.
 import { database, hasDatabase, readState, updateState, type AadOSState, type MailAccount } from './aados-store';
 import { busyReason, memoryPressureReason } from './pipeline-scheduler';
-import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
+import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, sharedTotal, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, marketingRule, profilesOf, statusTags, subjectRule, tagKey, type MailboxStatus } from '$lib/shared-groups';
 import { boxRules, certainCommunity, communityFor, isName, namesSql, ruleOf } from '$lib/community-accounts';
@@ -118,7 +118,7 @@ async function latest(force: boolean | "shop", only?: Set<string>, report?: Refr
         status('shared').total += selected.length;
         await inParallel(selected, 3, async (b) => {
           try { await syncBox(state, account, b, known.get(b.address)!, force === true || force === 'shop', report); status('shared').done++; }
-          catch (e) { report?.notes.push(`${b.name}: ${text(e)}`); failed('shared', e); console.warn('[aados] shared mailbox sync failed:', b.address, text(e)); await store.saveBox(db, account.id, b.address, { error: text(e).slice(0, 300) }); }
+          catch (e) { report?.notes.push(`${b.name}: ${text(e)}`); failed('shared', `${b.name}: ${text(e)}`); console.warn('[aados] shared mailbox sync failed:', b.address, text(e)); await store.saveBox(db, account.id, b.address, { error: text(e).slice(0, 300) }); }
         });
         delete run().errors[account.id];
       } catch (e) { report?.notes.push(`${account.email}: ${text(e)}`); run().errors[account.id] = text(e); failed('shared', e); console.warn('[aados] shared mailboxes unavailable:', account.email, text(e)); }
@@ -134,18 +134,20 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
   const db = await sharedDb(), start = Date.now();
   // Compare after importing new arrivals: one arrival can mask one deletion in Zoho's total.
   const idsSeen = new Set<string>();
-  let added = 0, offset = 0, reconcile = force, complete = false, partial = false;
+  let added = 0, offset = 0, reconcile = force, complete = false, partial = '';
   for (;;) {
     const page = await sharedMessages(state, account, b.address, false, offset, 200);
     const fresh = await store.saveMessages(db, account.id, b.address, page.messages, start);
     added += fresh;
     for (const m of page.messages) idsSeen.add(m.id);
-    // Mail that moves while it is being listed: a refresh still updates tags, and leaves deletions to the next sync.
-    if (report && (idsSeen.size !== offset + page.messages.length || (page.next === null && idsSeen.size !== b.total))) { partial = true; break; }
-    if (idsSeen.size !== offset + page.messages.length) throw new Error('Overlapping Zoho pages. Retrying next sync.');
+    // A list that does not add up proves no deletion, but its mail, read state and tags are still good: go on without the
+    // deletion check. The daily history walk, which does not rely on Zoho's count, drops deleted mail too.
+    if (idsSeen.size !== offset + page.messages.length) { partial = 'mail moved while it was listed'; break; }
     if (page.next === null) {
-      if (idsSeen.size !== b.total) throw new Error('Zoho mailbox changed or returned an incomplete list. Retrying next sync.');
-      complete = true;
+      // The count was taken before the list: mail may have arrived or gone since.
+      if (idsSeen.size !== b.total) b = { ...b, total: await sharedTotal(state, account, b.address).catch(() => null) ?? b.total };
+      if (idsSeen.size === b.total) complete = true;
+      else partial = `Zoho counts ${b.total} emails but lists ${idsSeen.size}`;
       break;
     }
     if (idsSeen.size === b.total) reconcile = true;
@@ -187,7 +189,11 @@ async function syncBox(state: AadOSState, account: MailAccount, b: SharedBox, kn
   }
   const removed = complete ? await store.reconcileMessages(db, account.id, b.address, idsSeen, b.total, start) : 0;
   if (report) { report.added += added; report.removed += removed; }
-  if (partial) { report!.notes.push(`${b.name}: the mailbox changed meanwhile, so deleted emails were not checked. Refresh again`); return; }
+  if (partial) {
+    const note = `${b.name}: ${partial}, so deleted emails were not checked`;
+    report?.notes.push(note);
+    recordJob('shared', note);
+  }
   await store.saveBox(db, account.id, b.address, { total: b.total, unread: b.unread, syncedAt: start, error: '' });
 }
 

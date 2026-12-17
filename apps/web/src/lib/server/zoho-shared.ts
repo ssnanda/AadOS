@@ -36,6 +36,11 @@ const msgCache = () => (globalThis.__aadosSharedMsgs ??= new Map());
 /** Shared mailboxes this Zoho account can read (cached 10 minutes; `fresh` re-probes the known boxes for live unread
  *  counts; every 30 minutes, or when the owner's added addresses change, every candidate is probed again). */
 declare global { var __aadosSharedFound: Map<string, { at: number; extra: string; boxes: { address: string; name: string }[] }> | undefined; }
+/** Zoho's own count of a mailbox's emails now; null when it gives none. */
+export async function sharedTotal(state: AadOSState, account: MailAccount, address: string): Promise<number | null> {
+  const total = String((await zohoRequest(state, account, 'GET', `/v2/sharedmailbox/${encodeURIComponent(address)}/counts`)).data?.total);
+  return /^\d+$/.test(total) ? Number(total) : null;
+}
 export async function sharedBoxes(state: AadOSState, account: MailAccount, fresh = false): Promise<SharedBox[]> {
   const cache = (globalThis.__aadosSharedBoxes ??= new Map());
   const hit = cache.get(account.id);

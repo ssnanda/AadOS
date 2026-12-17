@@ -6,6 +6,7 @@ import { initStorage, readState } from '$lib/server/aados-store';
 import { startTriageWorker } from '$lib/server/ai/email-service';
 import { startExtractionWorker } from '$lib/server/documents/service';
 import { startSharedSync } from '$lib/server/shared-sync';
+import { startRulesSync } from '$lib/server/rules-sync';
 
 // One background job's stray rejected promise must not take the whole site down (a Graph 403 did on 2026-12-05):
 // log it with its stack instead of letting Node exit. Real crashes (uncaught exceptions) still restart the pod.
@@ -24,6 +25,7 @@ startPipelineScheduler();
 startTriageWorker(); // does nothing unless AI + background triage are enabled in Settings → AI
 startExtractionWorker();
 startSharedSync();
+startRulesSync(); // does nothing until Settings → GitHub is connected
 void readState().then(s => {
   for (const [id, minutes] of Object.entries(s.jobMinutes ?? {})) setFrequency(id, minutes, true);
 }).catch(e => console.warn('[aados] Using default job frequencies', e));

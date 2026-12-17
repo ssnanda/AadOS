@@ -5,6 +5,7 @@ import { boxRules, checkRules } from '$lib/community-accounts';
 import { profilesOf, statusTags, tagKey } from '$lib/shared-groups';
 import { boxes } from '$lib/server/shared-store';
 import { communitiesChanged, sharedDb } from '$lib/server/shared-sync';
+import { rulesSaved } from '$lib/server/rules-sync';
 
 const start = () => void communitiesChanged().catch((e) => console.warn('[aados] community labels:', e instanceof Error ? e.message : e));
 
@@ -29,8 +30,10 @@ export const actions: Actions = {
     const { rules, error } = checkRules(raw, (box) => profileOf(box).statuses.flatMap((x) => [x.key, x.name.toLowerCase()]));
     if (error) return fail(400, { error });
     await updateState((state) => { state.parsingRules = rules; });
+    const github = await rulesSaved();
     start();
-    return { rules };
+    // The sync may have brought in other mailboxes' lists.
+    return { rules: boxRules(await readState()), github };
   },
   run: async () => { start(); return { started: true }; }
 };

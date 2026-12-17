@@ -46,7 +46,9 @@
       if (bad) note = result.type === 'failure' ? String(result.data?.error ?? 'Not saved') : 'Not saved';
       else {
         await update({ reset: false });
-        drafts = draftsOf(data.boxes); stored = pack(drafts); note = result.type === 'success' && result.data?.run ? 'Saved · run started' : 'Saved';
+        drafts = draftsOf(data.boxes); stored = pack(drafts); 
+        const { run, github } = (result.type === 'success' && result.data) || {};
+        bad = String(github ?? '').startsWith('GitHub: '); note = ['Saved', github, run && 'run started'].filter(Boolean).join(' · ');
         if (!drafts.some((d) => d.box === selected)) selected = drafts[0]?.box ?? '';
       }
       busy = false;
@@ -55,6 +57,7 @@
     <input type="hidden" name="statuses" {value}>
     <header><h1>Statuses</h1>
       {#if note && !(changed && !bad)}<small class:err={bad} class:ok={!bad} role="status">{note}</small>{:else if changed}<small>Unsaved changes</small>{/if}
+      <a href="/settings/github">GitHub</a>
       <button class="save" disabled={busy || !changed}>Save</button>
     </header>
 
@@ -94,7 +97,7 @@
 
 <style>
   main{color:#29344c}form{margin:0}
-  header{display:flex;align-items:center;gap:10px;margin-bottom:12px}h1{margin:0 auto 0 0;font-size:20px}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:12px}h1{margin:0 auto 0 0;font-size:20px}header a{color:#3157de;font-size:12px;text-decoration:none}
   small{color:#6f7b90;font-size:12px;font-weight:400}.ok{color:#21833f}.err{color:#a5414d}
   .cols{display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);gap:14px;align-items:start}
   .tree,section{background:#fff;border:1px solid #e3e8f1;border-radius:14px}.tree{padding:8px}section{padding:14px 18px}

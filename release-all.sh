@@ -22,6 +22,8 @@
 #
 # Default for pending edits: match the current version when releasing only the
 # older surface. Otherwise bump patch. --bump overrides the catch-up rule.
+# Rules: ../aados-rules (your clone of the private repository in Settings → GitHub) is pulled first, so rules.json
+# on this Mac is current. It stays outside this public repository. Elsewhere: AADOS_RULES_DIR=/path
 # Logs: build/release/<timestamp>/
 
 # What counts as changed: commits since the marker tag plus uncommitted files.
@@ -36,6 +38,7 @@ cd "$ROOT" || exit 1
 LIVE_TAG='openshift-live'
 IPA_TAG='ios-latest'
 SITE='https://os.aadnanda.com'
+RULES_DIR="${AADOS_RULES_DIR:-$ROOT/../aados-rules}"
 LOGS="$ROOT/build/release/$(date +%Y%m%d-%H%M%S)"
 
 # ── look ────────────────────────────────────────────────────────────────────────
@@ -72,7 +75,7 @@ box() {
   printf '%s╰%s╯%s\n\n' "$col" "$(rule $((w + 2)))" "$N"
 }
 stop() { box "$R" "✗ STOPPED — NOTHING RELEASED" "$@"; exit 1; }
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ── options ─────────────────────────────────────────────────────────────────────
 
@@ -112,6 +115,23 @@ for t in "$LIVE_TAG" "$IPA_TAG"; do
   GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 20 \
     git fetch --quiet --force origin "refs/tags/$t:refs/tags/$t" </dev/null >/dev/null 2>&1 || true
 done
+
+# Newer Parsing Logic and Statuses from GitHub. Never stops a release: the app keeps its own copy and syncs by itself.
+pull_rules() { # → one line for under the table; nothing without a clone
+  [[ -e "$RULES_DIR/.git" ]] || return 0
+  local before after
+  before="$(git -C "$RULES_DIR" rev-parse HEAD 2>/dev/null)"
+  if ! GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 20 \
+    git -C "$RULES_DIR" pull --quiet --ff-only </dev/null >/dev/null 2>&1; then
+    note "Rules not updated from GitHub. Check: git -C $RULES_DIR pull"; return 0
+  fi
+  after="$(git -C "$RULES_DIR" rev-parse HEAD 2>/dev/null)"
+  if [[ -n "$(git -C "$RULES_DIR" status --porcelain 2>/dev/null)" || "$(git -C "$RULES_DIR" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)" != 0 ]]; then
+    note "Rules changed on this Mac and not in GitHub yet: commit and push in $RULES_DIR"
+  elif [[ "$before" != "$after" ]]; then printf '  %s✓%s Rules updated from GitHub · %s\n' "$G" "$N" "$(clip "$(git -C "$RULES_DIR" log -1 --format=%s)" $(( COLS > 60 ? COLS - 34 : 40 )))"
+  else printf '  %s✓ Rules up to date%s\n' "$D" "$N"; fi
+}
+RULES_LINE="$(pull_rules)"
 
 surface_of() { # PATH → web | mobile | zillow | none | other
   case "$1" in
@@ -210,6 +230,7 @@ ALL="$( { changed_since "$LIVE_TAG"; changed_since "$IPA_TAG"; } | sort -u)"
 OTHER="$(printf '%s\n' "$ALL" | sed '/^$/d' | only other)"
 [[ -n "$(printf '%s\n' "$ALL" | only zillow)" ]] && note 'Zillow helper changed: reload the extension in the browser yourself.'
 [[ -n "$OTHER" ]] && note "Not released by this script: $(clip "$(printf '%s' "$OTHER" | tr '\n' ' ')" $(( COLS > 60 ? COLS - 34 : 40 )))"
+[[ -n "$RULES_LINE" ]] && printf '%s\n' "$RULES_LINE"
 [[ -n "$RUNNING" ]] && note "A release is already running (pid $RUNNING)."
 echo
 

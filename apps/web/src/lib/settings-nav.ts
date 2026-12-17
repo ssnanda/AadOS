@@ -13,6 +13,7 @@ export const SETTINGS_PAGES = [
   { href: '/settings/ajops', label: 'AJOps', icon: '🏠' },
   { href: '/settings/ai', label: 'AI', icon: '✦' },
   { href: '/settings/ajmcp', label: 'AJMCP', icon: '⧉' },
+  { href: '/settings/github', label: 'GitHub', icon: '⎇' },
   { href: '/settings/storage', label: 'Storage', icon: '▤' },
   { href: '/settings/microsoft365', label: 'Microsoft 365', icon: '☁' }
 ];
