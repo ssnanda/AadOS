@@ -1,5 +1,11 @@
 # AadOS — email-first delivery roadmap
 
+## Shared mailbox filter framework (web, owner browser verification pending)
+1. [x] One profile per mailbox type (`MAILBOX_PROFILES` in `lib/shared-groups.ts`) sets its views, statuses and opening filter. Shop, Invoice and Insurance moved onto it unchanged.
+2. [ ] Owner: choose statuses for the mailboxes that have none.
+3. [ ] Owner: decide whether All comes first in every status row.
+4. [ ] Match the Flutter app once the statuses are settled.
+
 ## Shared mailbox table (owner browser verification pending)
 1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).
 2. [x] Hide $0.00 totals.

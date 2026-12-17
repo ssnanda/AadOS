@@ -13,7 +13,7 @@ import { purchaseVendor } from '$lib/server/shared-purchase-parser';
 import { noteShared, parseSharedReceipt, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupIn, isPaymentBox, isShopBox, layoutOf, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_TAGS, tagKey } from '$lib/shared-groups';
+import { groupIn, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -63,23 +63,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         const c = b.cursor && typeof b.cursor === 'object' && Number.isFinite(Number(b.cursor.at)) ? { at: Number(b.cursor.at), id: s(b.cursor.id, 100) } : null;
         // Unread is always complete (its tabs and tiles count it); All mail pages through the history.
         const counts = unreadOnly ? null : await store.tally(db, boxes, members);
-        // Invoice mailbox: emails (read and unread) carrying no invoice-status tag, for its "No Status" tab.
-        const payIds = boxes.flatMap((x) => x.tags).filter((t) => PAYMENT_TAGS.includes(tagKey(t.name))).map((t) => t.id);
-        const payBox = boxes.length === 1 && isPaymentBox(boxes[0].name), unlabeled = payBox && b.unlabeled === true;
-        const unlabeledCount = payBox ? await store.countWithout(db, boxes, payIds) : null;
-        // Shop's UNVERIFIED tile excludes every explicit status, including OLD.
-        const shopBox = boxes.length === 1 && isShopBox(boxes[0].name), shopIds = shopBox ? boxes[0].tags.filter((t) => SHOP_TAGS.includes(tagKey(t.name))).map((t) => t.id) : [];
+        // One mailbox: its own status tags (lib/shared-groups.ts).
+        const profile = boxes.length === 1 ? profileOf(boxes[0].name) : PLAIN_PROFILE, statusKeys = statusTags(profile);
+        const statusIds = boxes.flatMap((x) => x.tags).filter((t) => statusKeys.includes(tagKey(t.name))).map((t) => t.id);
+        // "No Status" view: emails (read and unread) carrying none of them.
+        const noStatus = profile.views.includes('nolabel'), unlabeled = noStatus && b.unlabeled === true;
+        const unlabeledCount = noStatus ? await store.countWithout(db, boxes, statusIds) : null;
+        // A computed status (Shop's UNVERIFIED) excludes every explicit one, including OLD.
         // Older clients send only the status name. Explicit tag filters always use Zoho IDs.
-        const unverified = shopBox && b.tagOnly !== true && tagKey(tag) === SHOP_DEFAULT;
-        if (counts && shopBox) counts.unset = await store.countWithout(db, boxes, shopIds);
+        const computed = Boolean(profile.computed) && b.tagOnly !== true && tagKey(tag) === profile.computed;
+        if (counts && profile.computed) counts.unset = await store.countWithout(db, boxes, statusIds);
         const named = (name: string) => boxes.flatMap((x) => x.tags).filter((t) => tagKey(t.name) === tagKey(name)).map((t) => t.id);
         // The web sends a property tag separately, so it narrows the chosen status instead of replacing it.
         const also = s(b.alsoTag, 200);
-        if (counts && (tag || unlabeled)) counts.scoped = await store.tagCounts(db, boxes, unlabeled ? payIds : unverified ? shopIds : named(tag), unlabeled || unverified);
+        if (counts && (tag || unlabeled)) counts.scoped = await store.tagCounts(db, boxes, unlabeled || computed ? statusIds : named(tag), unlabeled || computed);
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
           boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
-          ...(unreadOnly ? {} : { tags: tag && !unverified ? named(tag) : undefined, alsoTags: also ? named(also) : undefined, withoutTags: unlabeled ? payIds : unverified ? shopIds : undefined, who: s(b.who, 320) || undefined, members })
+          ...(unreadOnly ? {} : { tags: tag && !computed ? named(tag) : undefined, alsoTags: also ? named(also) : undefined, withoutTags: unlabeled || computed ? statusIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const corrections = new Map<string,string>();
         if (rows.length && boxes.some(x => isShopBox(x.name))) {

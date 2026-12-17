@@ -63,7 +63,6 @@ export const INSURANCE_STATUSES = [
   { key: 'audit', name: 'AUDIT', color: '#6a4fe0', hint: 'Insurance policy audit' },
   { key: 'claim', name: 'CLAIM', color: '#bd6012', hint: 'Insurance claim' }
 ];
-export const INSURANCE_TAGS = INSURANCE_STATUSES.map(t => t.key);
 export const SHOP_STATUSES = [
   { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
   { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
@@ -74,13 +73,57 @@ export const SHOP_STATUSES = [
 export const SHOP_DEFAULT = 'unverified';
 /** The Shop statuses that are real Zoho tags. */
 export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key).filter((k) => k !== SHOP_DEFAULT);
-export const isShopBox = (boxName: string) => key(boxName) === 'shop';
+
+/** One button in the top row (view filters). `nolabel` is "No Status": emails carrying none of the mailbox's statuses. */
+export type MailboxView = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
+export type MailboxStatus = { key: string; name: string; color: string; hint?: string };
+/**
+ * What a kind of shared mailbox shows above the email list. Every mailbox has the same two rows: view filters, then status
+ * filters (hidden while `statuses` is empty). To give a mailbox its own filters, add or edit a profile here; the web page and
+ * the feed API read it. The Flutter app keeps its own copy (_statusesFor in apps/mobile/lib/shared/shared_screen.dart).
+ */
+export type MailboxProfile = {
+  id: string;
+  /** Zoho mailbox names, lower case. */
+  boxes: string[];
+  /** Row 1, in order. Age views still hide when empty or when they equal Unread. */
+  views: MailboxView[];
+  /** Unread hides at 0, unless it is the open view. */
+  hideEmptyUnread?: boolean;
+  /** Row 2, in order. An email has at most one of these. */
+  statuses: MailboxStatus[];
+  /** The status that is no Zoho tag: it means none of the others is present. */
+  computed?: string;
+  /** The status the "All" button sits in front of; without it the row has no All. */
+  allBefore?: string;
+  /** Choosing a view clears the chosen status. */
+  viewClearsStatus?: boolean;
+  /** Open on All mail with this status: every time, or only when nothing is unread. Otherwise the mailbox opens on Unread. */
+  opensOn?: { status: string; when: 'always' | 'nothing unread' };
+  /** Which parser reads details from an opened email. */
+  parser?: 'invoice' | 'insurance' | 'leads';
+};
+const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
+/** Mailboxes named in no profile. */
+export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
+export const MAILBOX_PROFILES: MailboxProfile[] = [
+  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], hideEmptyUnread: true, statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
+  { id: 'invoice', boxes: PAYMENT_BOXES, views: ['nolabel', ...AGE_VIEWS], hideEmptyUnread: true, statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' },
+  { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
+  { id: 'leads', boxes: ['leads'], views: AGE_VIEWS, statuses: [], parser: 'leads' }
+];
+export const profileOf = (boxName: string): MailboxProfile => MAILBOX_PROFILES.find((p) => p.boxes.includes(key(boxName))) ?? PLAIN_PROFILE;
+/** The profile's statuses that are real Zoho tags. */
+export const statusTags = (p: MailboxProfile) => p.statuses.map((t) => t.key).filter((k) => k !== p.computed);
+const STATUS_KEYS = new Set(MAILBOX_PROFILES.flatMap((p) => p.statuses.map((t) => t.key)));
+
+export const isShopBox = (boxName: string) => profileOf(boxName).id === 'shop';
 /** A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores. */
 export function tagKey(name: string) {
   const k = name.trim().toLowerCase(), spaced = k.replace(/[\s_-]+/g, ' ');
-  return PAYMENT_TAGS.includes(spaced) ? spaced : k;
+  return STATUS_KEYS.has(spaced) ? spaced : k;
 }
-export const isPaymentBox = (boxName: string) => PAYMENT_BOXES.includes(key(boxName));
+export const isPaymentBox = (boxName: string) => profileOf(boxName).id === 'invoice';
 
 /**
  * Property (invoice@) / community (z-invoice@) guessed from an email's text; same rules as the Flutter app's
@@ -122,10 +165,4 @@ export function guessPlaces<T extends { id: string; name: string }>(msg: { subje
   return [...hits.values()].sort((a, b) => b.len - a.len).slice(0, 2).map((h) => h.tag);
 }
 
-export function mailboxParser(name: string) {
-  const box = key(name);
-  if (isPaymentBox(box)) return 'invoice';
-  if (['insurance', 'z-insurance', 'z-insurnace'].includes(box)) return 'insurance';
-  if (box === 'leads') return 'leads';
-  return null;
-}
+export const mailboxParser = (boxName: string) => profileOf(boxName).parser ?? null;
