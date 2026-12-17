@@ -11,6 +11,7 @@
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
   import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profileOf, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { communitiesNamed, ruleOf } from '$lib/community-accounts';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
   let { data }: { data: PageData } = $props();
@@ -143,7 +144,8 @@
     if (!['j','k','x','p','t','v'].includes(k) || e.repeat && !['j','k'].includes(k)) return;
     const i = visibleMsgs.findIndex(m => m.id === (open?.id || focusId));
     if (k === 'j' || k === 'k') {
-      const row = visibleMsgs[i < 0 ? 0 : i + (k === 'j' ? 1 : -1)];
+      // The open email may have left the list (a status set in No Status): go on from where it was.
+      const row = i < 0 && open ? (k === 'j' ? nextMessage(open) : visibleMsgs.filter(m => m.at > open!.at).at(-1)) : visibleMsgs[i < 0 ? 0 : i + (k === 'j' ? 1 : -1)];
       if (!row) return;
       focusId = row.id;
       if (open) void show(row);
@@ -181,24 +183,20 @@
     if (defaulted) { tab = 'unread'; defaulted = false; }
     unlabeled = null; if (!profile.views.includes(tab)) tab = 'unread';
     if (!unreadKnown[scopeKey()] && !(sel && unreadKnown[`*${groupOf(sel.name)}`])) tab = 'unread'; // the tab counts need this list
-    // Invoice mailbox with nothing unread: open on every UNPAID email (read ones too).
     const opens = profile.opensOn;
-    if (opens?.when === 'nothing unread' && !boxUnread) { defaulted = tab !== 'all'; tab = 'all'; fTag = tileKey(opens.status); }
     // Shop always starts with the full unverified queue, including read mail.
     // Only restore its page size. Saved views remain available by explicit selection.
     const previous = readLocal<Position|null>('position:'+scopeKey(),null);
-    const pos = opens?.when === 'always' ? null : previous;
-    if (opens?.when === 'always') {
-      tab = 'all';
-      fTag = tileKey(opens.status);
-      defaulted = true;
-      pageSize = previous?.view.pageSize ?? '50';
-    }
+    // A mailbox with No Status always starts on Unread, then No Status, then All mail.
+    const pos = opens || hasNoStatusView() ? null : previous;
+    if (!pos) pageSize = previous?.view.pageSize ?? '50';
+    if (opens) { tab = 'all'; fTag = tileKey(opens); defaulted = true; }
+    else if (!pos) tab = 'unread';
     saved = readLocal('views:'+scopeKey(),[]);
     recent = readLocal('recent',[]);
     if (pos) restore(pos.view);
     // Nothing unread: there is no Unread view to open.
-    if (!history(tab) && !boxUnread) { tab = 'all'; defaulted = true; if (opens && !fTag) fTag = tileKey(opens.status); }
+    if (!history(tab) && !boxUnread) { tab = afterUnread(); defaulted = true; }
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -227,6 +225,9 @@
   // All mail and No Status page through the stored history (read and unread); the other tabs are the unread list.
   const history = (t: Tab) => t === 'all' || t === 'nolabel';
   let unlabeled = $state<number | null>(null); // invoice mailbox: emails with no invoice-status tag
+  const hasNoStatusView = () => profile.views.includes('nolabel');
+  /** The view to open when nothing is unread. An unknown No Status count is tried; at 0 the view moves on to All mail. */
+  const afterUnread = (): Tab => (hasNoStatusView() && unlabeled !== 0 ? 'nolabel' : 'all');
   const DAY = 86_400_000;
   const TABS: [Tab, string, string][] = [['nolabel', 'No Status', 'Read and unread emails with no invoice status'], ['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
   let tab = $state<Tab>('unread'), dayStart = $state(new Date().setHours(0, 0, 0, 0));
@@ -240,7 +241,7 @@
   // Which views and statuses the open mailbox has: its profile in lib/shared-groups.ts.
   const profile = $derived(sel ? profileOf(sel.name) : PLAIN_PROFILE);
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
-  const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || t === 'nolabel' || (t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
+  const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
@@ -272,6 +273,8 @@
   const tagKeys = (m: Msg) => new Set(m.tags.map((t) => mailboxTag(m, t)).filter((t): t is Tag => Boolean(t)).map((t) => norm(t.name)));
   /** A computed status (Shop's UNVERIFIED) means none of the mailbox's status tags is present. */
   const hasStatus = (m: Msg, key: string) => { const keys = tagKeys(m), p = profileOf(m.box); return key === p.computed ? !statusTags(p).some((k) => keys.has(k)) : keys.has(key); };
+  /** Carries one of its mailbox's statuses: no longer a No Status email. */
+  const anyStatus = (m: Msg) => { const keys = tagKeys(m); return statusTags(profileOf(m.box)).some((k) => keys.has(k)); };
   const other = (m: Msg) => m.assignees.length > 0 && !m.assignees.some((a) => memberIds.has(a));
   const matches = (m: Msg) => (!fWho || (fWho === 'none' ? !m.assignees.length : fWho === '?' ? other(m) : m.assignees.includes(fWho))) && (!fTag || (fTag === unsetKey ? hasStatus(m, profile.computed ?? '') : tagKeys(m).has(fTag))) && (!fPlace || tagKeys(m).has(fPlace));
   // Unread views: an email read here stays until 5 s after you move off it.
@@ -291,7 +294,7 @@
   }
   const dateNeedle = $derived(dateFilter.trim().toLowerCase());
   const subjectNeedle = $derived(subjectFilter.trim().toLowerCase());
-  const baseMsgs = $derived(msgs.filter((m) => !queuedIds.includes(m.id) && stays(m) && inAge(m) && matches(m)
+  const baseMsgs = $derived(msgs.filter((m) => !queuedIds.includes(m.id) && stays(m) && inAge(m) && matches(m) && (tab !== 'nolabel' || !anyStatus(m))
     && (!dateNeedle || when(m.at).toLowerCase().includes(dateNeedle))
     && (!senderNeedle || [m.from, m.to || m.address].some(value => value.toLowerCase().includes(senderNeedle)))
     && (!subjectNeedle || m.subject.toLowerCase().includes(subjectNeedle))));
@@ -519,6 +522,11 @@
   // Last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
     if (history(tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
+    untrack(() => { setTab(afterUnread()); defaulted = true; });
+  });
+  // Every email has a status: No Status hides and All mail opens.
+  $effect(() => {
+    if (tab !== 'nolabel' || unlabeled !== 0 || !loaded || loading || loadingBoxes || open || menu || busy || searchInfo || hasFilter) return;
     untrack(() => { setTab('all'); defaulted = true; });
   });
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
@@ -613,13 +621,31 @@
   // Counts over the whole history (All mail tiles, No Status tab) after tags or assignees changed.
   function refreshTally() {
     if (!history(tab) && unlabeled === null) return;
-    void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tag: fTag === unsetKey ? profile.computed ?? '' : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', tallyOnly: true }).then((r) => { if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; }, () => undefined);
+    const scope = scopeKey();
+    void api('feed', { accountId: sel?.accountId || '', address: sel?.address || '', group, tag: fTag === unsetKey ? profile.computed ?? '' : fTag, tagOnly: fTag !== unsetKey, unlabeled: tab === 'nolabel', tallyOnly: true }).then((r) => { if (scope !== scopeKey()) return; if (history(tab)) allTally = r.tally; unlabeled = r.unlabeled ?? null; refill(); }, () => undefined);
+  }
+  /** Every email on this No Status page got a status: show the ones after them. */
+  function refill() {
+    if (tab !== 'nolabel' || loading || busy || searchInfo || hasFilter || msgs.some((m) => !anyStatus(m))) return;
+    if (next) void loadList(cursors); else if (cursors.length) void loadList();
+  }
+  /** No Status while an email is open, ticked or paged: drop the ones that got a status elsewhere, leave the rest as it is. */
+  async function dropTagged() {
+    const scope = scopeKey(), at = cursors, r = await api('feed', feedRequest(at)).catch(() => null);
+    if (!r || scope !== scopeKey() || tab !== 'nolabel' || at !== cursors || loading || busy) return;
+    const here = new Set(r.messages.map((m: Raw & Ref) => `${bk(m)}|${m.id}`)), last = r.messages.at(-1);
+    const gone = msgs.filter((m) => !here.has(m.id) && (!r.next || m.at > last.at)).map((m) => m.id);
+    if (gone.length) { msgs = msgs.filter((m) => !gone.includes(m.id)); picked = picked.filter((id) => !gone.includes(id)); }
+    if (r.tally) allTally = r.tally;
+    unlabeled = r.unlabeled ?? null;
+    refill();
   }
   async function each(list: Msg[], fn: (m: Msg) => Promise<unknown>, extra = '') {
     busy = true;
     let failed = 0, why = '';
     for (let i = 0; i < list.length; i += 4) for (const r of await Promise.allSettled(list.slice(i, i + 4).map(fn))) if (r.status === 'rejected') { failed++; why = (r.reason as Error).message; }
     busy = false;
+    if (tab === 'nolabel') picked = picked.filter((id) => { const m = msgs.find((x) => x.id === id); return m && !anyStatus(m); }); // they left the list
     refreshTally();
     const done = failed ? `${failed} of ${list.length} failed: ${why}` : list.length > 1 ? `Updated ${list.length} emails.` : '';
     if (done || extra) notice = `${done} ${extra}`.trim();
@@ -740,7 +766,15 @@
     done();
   }
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
-  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : (isPaymentBox(m.box) ? invoiceGuesses(m) : []);
+  const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : mailGuesses(m);
+  /** Communities named anywhere in the email (Parsing Logic), then the guesses from the mailbox's own tags. */
+  function mailGuesses(m: Msg): Tag[] {
+    const tags = meta[bk(m)]?.tags ?? [], list = ruleOf(m.box, data.communities)?.list ?? [], on = tagKeys(m);
+    const named = !tags.length || list.some((c) => on.has(norm(c.tag))) ? [] : communitiesNamed(`${m.subject} ${m.summary} ${m.purchase?.bill?.customer ?? ''}`, list)
+      .map((name) => tags.find((t) => norm(t.name) === norm(name)) ?? { id: '', name, color: colorFor(norm(name)) });
+    const own = isPaymentBox(m.box) ? invoiceGuesses(m) : [];
+    return [...named, ...own.filter((g) => !named.some((x) => norm(x.name) === norm(g.name)))];
+  }
   function invoiceGuesses(m: Msg): Tag[] {
     const tags = meta[bk(m)]?.tags;
     if (!tags) return [];
@@ -968,12 +1002,15 @@
   const assignee = (m: Msg) => m.assignees.map((id) => people[id] || members.find((x) => (x.id || x.email) === id)?.name || 'Assigned').join(', ');
 
   let listSeq = 0, again: ReturnType<typeof setTimeout> | undefined;
+  function feedRequest(pageCursors: Cursor[]) {
+    const term = q.trim();
+    return { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly: !history(tab), q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? profile.computed ?? '' : fTag, tagOnly: fTag !== unsetKey, alsoTag: fPlace, unlabeled: tab === 'nolabel', cursor: pageCursors.at(-1) ?? null };
+  }
   async function loadList(pageCursors: Cursor[] = []) {
     const seq = ++listSeq, unreadOnly = !history(tab), term = q.trim(), searching = term.length > 1 || hasFilter;
     loading = true; clearTimeout(again);
     try {
-      const request = { pageSize: pageSize === 'all' ? 500 : Number(pageSize), accountId: sel?.accountId || '', address: sel?.address || '', group, unreadOnly, q: term.length > 1 ? term : '', filter: $state.snapshot(filter), who: fWho, tag: fTag === unsetKey ? profile.computed ?? '' : fTag, tagOnly: fTag !== unsetKey, alsoTag: fPlace, unlabeled: tab === 'nolabel', cursor: pageCursors.at(-1) ?? null };
-
+      const request = feedRequest(pageCursors);
       const r = await api('feed', request);
       // Unread counts and filters need the full list before slicing it for display.
       while (seq === listSeq && (unreadOnly || pageSize === 'all') && r.next) {
@@ -1120,7 +1157,7 @@
     const t = setInterval(() => { for (const [id, at] of Object.entries(held)) if (Date.now() - at > 5000 && id !== open?.id) delete held[id]; }, 1000);
     return () => clearInterval(t);
   });
-  const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
+  const nextMessage = (m: Msg) => { const i = visibleMsgs.findIndex((x) => x.id === m.id); if (i < 0) return visibleMsgs.find((x) => x.at <= m.at) ?? visibleMsgs.at(-1) ?? null; return visibleMsgs[i + 1] ?? visibleMsgs[i - 1] ?? null; };
   const closeOpen = () => { if (open && held[open.id] !== undefined) held[open.id] = Date.now(); open = null; body = null; menu = ''; moreOpen = false; };
   function shopVendor(sender: string, junk = false) {
     const status = junk ? '' : fTag; if (junk) fPlace = ''; // a vendor keeps the status and tag; Junk looks at every status
@@ -1240,6 +1277,7 @@
     await api('sync').catch(() => undefined);
     await loadBoxes();
     if (!busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
+    else if (tab === 'nolabel' && !busy && !loading && !searchInfo && !hasFilter) await dropTagged();
   }
   // The Refresh button: a complete sync of the open mailbox (or this side's), then the list again.
   let refreshing = $state(false);
@@ -1259,7 +1297,7 @@
         }
         if (scope === scopeKey()) await loadList(history(tab) ? cursors : []);
       }
-      notice = [`${name} refreshed`, r.added ? `${r.added} new` : '', r.removed ? `${r.removed} removed` : '', r.junk ? `${r.junk} tagged JUNK` : '', r.labelled ? `${r.labelled} tagged by account number` : '', ...r.notes].filter(Boolean).join(' · ');
+      notice = [`${name} refreshed`, r.added ? `${r.added} new` : '', r.removed ? `${r.removed} removed` : '', r.junk ? `${r.junk} tagged JUNK` : '', r.labelled ? `${r.labelled} tagged with a community` : '', ...r.notes].filter(Boolean).join(' · ');
     } catch (e) { notice = `Refresh failed: ${(e as Error).message}`; }
     finally { refreshing = false; }
   }
@@ -1507,7 +1545,7 @@
             {@const tag = mailboxTag(m,t)}
             <span class="tag" style:--c={tag?.color || '#69758a'}>{tag?.name || 'Zoho #' + t}</span>
           {/each}
-          {#each guesses as g (g.id)}
+          {#each guesses as g (g.id || g.name)}
             <button class="guess" disabled={busy} title={'Apply suggested tag '+g.name} onclick={() => applyGuess(m,g)}>+ {g.name}</button>
           {/each}
         </div>
@@ -1588,7 +1626,7 @@
           {#if tagNote}<small class="warning">{tagNote}</small>{/if}
           {#if shop && hasStatus(o,SHOP_DEFAULT)}<strong class="warning">Unverified</strong>{/if}
           {#if !readerInfo?.seller}
-            {#each guessesFor(o) as g (g.id)}
+            {#each guessesFor(o) as g (g.id || g.name)}
               <button class="guess" disabled={busy} onclick={() => applyGuess(o,g)}>Suggested · + {g.name}</button>
             {/each}
           {/if}

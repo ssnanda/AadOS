@@ -192,13 +192,14 @@ export async function subjectCandidates(db: Db, accountId: string, address: stri
     ORDER BY received_at DESC LIMIT $5`, [accountId, address, statusIds, like, limit]);
   return result.rows;
 }
-/** Bills with account numbers, newest first. `labelled`: community tags this job put on them before (one taken off by hand
+/** Bills with account numbers, and emails whose subject or customer matches `names` (namesSql), newest first. `labelled`: community tags this job put on them before (one taken off by hand
  *  stays off). */
-export async function accountBills(db: Db, accountId: string, address: string): Promise<{ id: string; tags: string[]; account: string; accounts: string[]; labelled: string[] }[]> {
-  const r = await db.query(`SELECT message_id AS id, tags, purchase_details->'bill'->>'account' AS account, purchase_details->'bill'->'accounts' AS accounts, purchase_details->'labelled' AS labelled FROM shared_messages
-    WHERE account_id = $1 AND address = $2 AND NOT gone AND (coalesce(purchase_details->'bill'->>'account', '') <> '' OR purchase_details->'bill'->'accounts' IS NOT NULL)
-    ORDER BY received_at DESC`, [accountId, address]);
-  return r.rows.map((x) => ({ id: x.id, tags: x.tags, account: x.account ?? '', accounts: (x.accounts ?? []).map((a: { number: string }) => a.number), labelled: x.labelled ? [x.labelled].flat() : [] }));
+export async function accountBills(db: Db, accountId: string, address: string, names = ''): Promise<{ id: string; tags: string[]; subject: string; customer: string; account: string; accounts: string[]; labelled: string[] }[]> {
+  const r = await db.query(`SELECT message_id AS id, tags, subject, purchase_details->'bill'->>'customer' AS customer, purchase_details->'bill'->>'account' AS account, purchase_details->'bill'->'accounts' AS accounts, purchase_details->'labelled' AS labelled FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND (coalesce(purchase_details->'bill'->>'account', '') <> '' OR purchase_details->'bill'->'accounts' IS NOT NULL
+      OR ($3 <> '' AND concat_ws(' ', subject, purchase_details->'bill'->>'customer') ~* $3))
+    ORDER BY received_at DESC`, [accountId, address, names]);
+  return r.rows.map((x) => ({ id: x.id, tags: x.tags, subject: x.subject, customer: x.customer ?? '', account: x.account ?? '', accounts: (x.accounts ?? []).map((a: { number: string }) => a.number), labelled: x.labelled ? [x.labelled].flat() : [] }));
 }
 export async function markLabelled(db: Db, accountId: string, address: string, id: string, tags: string[]) {
   await db.query(`UPDATE shared_messages SET purchase_details = purchase_details || jsonb_build_object('labelled', $4::jsonb) WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(tags)]);

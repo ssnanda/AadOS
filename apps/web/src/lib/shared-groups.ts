@@ -55,8 +55,9 @@ export const PAYMENT_STATUSES = [
   { key: 'quote', name: 'QUOTE', color: '#e8862a' },
   { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
 ];
-/** z-invoice@ also gets vendor notices that are no invoices at all (pool service summaries). */
-const Z_INVOICE_STATUSES = [...PAYMENT_STATUSES, { key: 'junk', name: 'JUNK', color: '#6b7280' }];
+/** z-invoice@ also has invoices waiting for a community's board, and vendor notices that are no invoices at all (pool service
+ *  summaries). */
+const Z_INVOICE_STATUSES = [PAYMENT_STATUSES[0], { key: 'pending board', name: 'PENDING-BOARD', color: '#d4628c', hint: 'Waiting for board approval' }, ...PAYMENT_STATUSES.slice(1), { key: 'junk', name: 'JUNK', color: '#6b7280' }];
 /** Every status of either invoice mailbox. */
 export const PAYMENT_TAGS = Z_INVOICE_STATUSES.map((t) => t.key);
 export const INSURANCE_STATUSES = [
@@ -89,7 +90,7 @@ export type MailboxProfile = {
   id: string;
   /** Zoho mailbox names, lower case. */
   boxes: string[];
-  /** Row 1, in order. Unread hides at 0; age views hide when empty or when they equal Unread. */
+  /** Row 1, in order. Unread and No Status hide at 0; age views hide when empty or when they equal Unread. */
   views: MailboxView[];
   /** Row 2, in order. An email has at most one of these. */
   statuses: MailboxStatus[];
@@ -99,8 +100,9 @@ export type MailboxProfile = {
   allBefore?: string;
   /** Choosing a view clears the chosen status; the status row's All opens All mail (a search stays). */
   viewClearsStatus?: boolean;
-  /** Open on All mail with this status: every time, or only when nothing is unread. Otherwise the mailbox opens on Unread. */
-  opensOn?: { status: string; when: 'always' | 'nothing unread' };
+  /** Always open on All mail with this status. Otherwise a mailbox opens on Unread, then No Status (if it has that view), then
+   *  All mail: the first one that is not empty. */
+  opensOn?: string;
   /** Emails without a status whose subject matches (SQL LIKE, any case) are tagged JUNK in Zoho by the junk job. */
   junkSubject?: string;
   /** Which parser reads details from an opened email. */
@@ -109,9 +111,9 @@ export type MailboxProfile = {
 const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
 /** Mailboxes named in no profile. */
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
-const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], statuses: PAYMENT_STATUSES, viewClearsStatus: true, opensOn: { status: 'unpaid', when: 'nothing unread' }, parser: 'invoice' };
+const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], statuses: PAYMENT_STATUSES, viewClearsStatus: true, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
-  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
+  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: SHOP_DEFAULT },
   INVOICE_PROFILE,
   { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid', junkSubject: 'aquatech%visit summary%' },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },

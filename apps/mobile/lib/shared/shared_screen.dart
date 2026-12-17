@@ -51,6 +51,14 @@ const _invoiceStatuses = <String, ({String label, String hex})>{
   'quote': (label: 'QUOTE', hex: '#e8862a'),
   'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
 };
+/// z-invoice@ also has invoices waiting for a community's board, after UNPAID (Z_INVOICE_STATUSES on the web).
+final _zInvoiceStatuses = <String, ({String label, String hex})>{
+  'unpaid': _invoiceStatuses['unpaid']!,
+  'pending board': (label: 'PENDING-BOARD', hex: '#d4628c'),
+  ..._invoiceStatuses,
+};
+/// A status of either invoice mailbox.
+bool _isInvoiceStatus(String? key) => _zInvoiceStatuses.containsKey(key);
 
 bool _isInsurance(String box) => const {'insurance', 'z-insurance', 'z-insurnace'}.contains(_norm(box));
 const _insuranceStatuses = <String, ({String label, String hex})>{
@@ -62,7 +70,7 @@ const _insuranceStatuses = <String, ({String label, String hex})>{
 };
 
 Map<String, ({String label, String hex})> _statusesFor(String box) =>
-    _isShop(box) ? _shopStatuses : _isPaymentBox(box) ? _invoiceStatuses : _isInsurance(box) ? _insuranceStatuses : const {};
+    _isShop(box) ? _shopStatuses : _norm(box) == 'z-invoice' ? _zInvoiceStatuses : _isPaymentBox(box) ? _invoiceStatuses : _isInsurance(box) ? _insuranceStatuses : const {};
 
 /// Shop: VERIFIED, OLD and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
 bool _isShop(String boxName) => _norm(boxName) == 'shop';
@@ -83,7 +91,7 @@ const _shopViews = [('lowes', "Lowe's"), ('homedepot', 'HD'), ('flooranddecor', 
 /// A tag's name for comparing. A status is the same one written with spaces, hyphens or underscores (tagKey on the web).
 String _tagKey(String name) {
   final k = name.trim().toLowerCase(), spaced = k.replaceAll(RegExp(r'[\s_-]+'), ' ');
-  return _invoiceStatuses.containsKey(spaced) ? spaced : k;
+  return _isInvoiceStatus(spaced) ? spaced : k;
 }
 
 /// Every invoice status in menu order: the mailbox's own tag, or one that is created when first used.
@@ -122,7 +130,7 @@ List<String> _phrasesOf(SharedTag t) => _placePhrases[t.key] ??= () {
     }();
 
 List<SharedTag> _guessPlaces(SharedMsg m, SharedBoxMeta meta) {
-  final places = meta.tags.where((t) => !_invoiceStatuses.containsKey(t.key)).toList();
+  final places = meta.tags.where((t) => !_isInvoiceStatus(t.key)).toList();
   if (places.isEmpty || m.tags.any((id) => places.any((t) => t.id == id))) return const [];
   final text = ' ${_placeWords('${m.subject} ${m.summary} ${displayName(m.from)}').join(' ')} ';
   final hits = <String, ({SharedTag tag, int len})>{};
@@ -408,7 +416,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     if (!mounted || _reading) return;
     setState(() {
       if (_all && _changedTags.isNotEmpty && (_fTag.isNotEmpty || _tab == 'nolabel')) {
-        _allMsgs.removeWhere((m) => _changedTags.contains(m.key) && ((_tab == 'nolabel' && _invoiceStatuses.keys.any((key) => _hasTag(m, key))) ||
+        _allMsgs.removeWhere((m) => _changedTags.contains(m.key) && ((_tab == 'nolabel' && _zInvoiceStatuses.keys.any((key) => _hasTag(m, key))) ||
             (_fTag.isNotEmpty && !(_fTag == _unsetKey ? hasStatus(m, _shopDefault) : _hasTag(m, _fTag)))));
         _picked.removeWhere((id) => !_allMsgs.any((m) => m.key == id));
       }
@@ -586,10 +594,10 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 
   void _setTab(String t) {
-    if (t == _tab && _view.isEmpty && !(_paymentBox && _invoiceStatuses.containsKey(_fTag))) return;
+    if (t == _tab && _view.isEmpty && !(_paymentBox && _isInvoiceStatus(_fTag))) return;
     final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
-      if (_paymentBox && _invoiceStatuses.containsKey(_fTag)) _fTag = '';
+      if (_paymentBox && _isInvoiceStatus(_fTag)) _fTag = '';
       _tab = t;
       if (_view == 'junk') _fTag = _unsetKey;
       _autoAll = false;
@@ -618,7 +626,7 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   void _pickTile({String? tag, String? who}) {
     setState(() {
-      if (_tab == 'nolabel' && _invoiceStatuses.containsKey(tag)) _tab = 'all';
+      if (_tab == 'nolabel' && _isInvoiceStatus(tag)) _tab = 'all';
       if (tag != null) _fTag = _fTag == tag ? '' : tag;
       if (tag != null && _view == 'junk') _view = ''; // a status looks through all Shop mail
       if (who != null) _fWho = _fWho == who ? '' : who;
@@ -755,7 +763,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       showDragHandle: true,
       builder: (c) => StatefulBuilder(builder: (c, set) {
         final made = _tagsFor({for (final m in list) m.boxKey});
-        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made), ...made.where((t) => !_invoiceStatuses.containsKey(t.key))]
+        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made, _statusesFor(list.first.box)), ...made.where((t) => !_isInvoiceStatus(t.key))]
             : list.isNotEmpty && list.every((m) => _isInsurance(m.box)) ? [..._allStatuses(made, _insuranceStatuses), ...made.where((t) => !_insuranceStatuses.containsKey(t.key))]
             : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [...made, ..._allStatuses(made, _shopStatuses).where((t) => _shopTags.contains(t.key))].fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
@@ -1161,7 +1169,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   Widget _tiles(ColorScheme cs) {
     final box = _box;
     final tags = _tagsFor(box == null ? _meta.keys : ['${box.accountId}|${box.address}']);
-    final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags) : _insuranceBox ? _allStatuses(tags, _insuranceStatuses) : <SharedTag>[];
+    final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags, _statusesFor(_box!.name)) : _insuranceBox ? _allStatuses(tags, _insuranceStatuses) : <SharedTag>[];
     final secondary = tags;
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;

@@ -40,7 +40,7 @@ function jobs() {
     const all = allShop; allShop = false;
     await runEnrichment('shop', true, all);
   }, 'shared');
-  add('community','Tag bills with their community by account number','All years · up to 50','tagged', () => runEnrichment('community', true), 'shared');
+  add('community','Tag emails with their community by account number or name','All years · up to 50','tagged', () => runEnrichment('community', true), 'shared');
   add('shared','Download new Zoho shared mail','Includes read status','mailboxes', () => syncShared(true), 'shared');
   add('labels','Refresh Zoho tags and assignees','During shared mail sync','labeled', () => syncShared(true), 'shared');
   add('invoice','Invoice · Parse invoice number, balance and due date','Invoice · Z-Invoice','parsed', null);

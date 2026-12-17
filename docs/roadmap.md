@@ -15,6 +15,12 @@
 11. [x] Hide Unread at 0 in every shared mailbox and open All mail instead.
 13. [x] Parsing Logic has its own Settings page: mailboxes in a tree, each with its own tags and account numbers, Run now.
 14. [ ] Parsing Logic for regular inboxes and folders (Zoho shared mailboxes only for now).
+15. [x] Mailboxes with No Status open on Unread, then No Status, then All mail; No Status hides at 0.
+16. [x] An email given a status leaves No Status at once, and within 2 minutes when tagged elsewhere.
+17. [x] z-invoice: PENDING-BOARD status. Receipts use PAID.
+18. [x] Parsing Logic takes community names: one named in the subject is tagged, one only in the text is suggested as + tag.
+19. [ ] Flutter app: same opening order (with item 4).
+20. [x] Flutter app: PENDING-BOARD in z-invoice (needs app build).
 
 ## Shared mailbox table (owner browser verification pending)
 1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).

@@ -40,7 +40,7 @@
       'All years also checks older messages.'
     ] },
     community: { scope: 'Mailboxes chosen in Settings → Parsing Logic', steps: [
-      'Match the account number to the list in Settings → Parsing Logic.',
+      'Match the account number, or a community name in the subject, to the list in Settings → Parsing Logic.',
       'Write the community tag to Zoho. A consolidated statement gets every community on it. Single bills that have a listed community, or had the tag removed by hand, are skipped.'
     ] },
     unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [

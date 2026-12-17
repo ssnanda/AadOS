@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings → Parsing Logic: mailboxes on the left, the selected one's logic on the right (tag ← account numbers on its
-  // bills, lib/community-accounts.ts). Another kind of logic becomes another line under its mailbox in the tree.
+  // bills, or community names in its emails, lib/community-accounts.ts). Another kind of logic becomes another line under its mailbox in the tree.
   import { enhance } from '$app/forms';
   import { splitAccounts, type BoxRule } from '$lib/community-accounts';
   import type { PageData } from './$types';
@@ -57,7 +57,7 @@
       <nav class="tree" aria-label="Mailboxes with parsing logic">
         {#each drafts as d (d.box)}
           <button type="button" class="box" onclick={() => (selected = d.box)}><span>▾</span><strong>{d.box}</strong></button>
-          <button type="button" class="rule" class:active={d.box === selected} aria-current={d.box === selected ? 'true' : undefined} onclick={() => (selected = d.box)}>Tag bills by account<small>{d.rows.length}</small></button>
+          <button type="button" class="rule" class:active={d.box === selected} aria-current={d.box === selected ? 'true' : undefined} onclick={() => (selected = d.box)}>Tag by account or name<small>{d.rows.length}</small></button>
         {/each}
         {#if free.length}
           <select bind:value={adding} onchange={(e) => addBox(e.currentTarget.value)} aria-label="Add mailbox"><option value="">+ Mailbox</option>{#each free as b (b.name)}<option value={b.name}>{b.name}</option>{/each}</select>
@@ -68,11 +68,11 @@
         {#if current}
           <div class="top"><h2>{current.box} <small>Duke Energy · Charlotte Water</small></h2><button type="button" class="del" onclick={() => removeBox(current.box)}>Remove mailbox</button></div>
           <datalist id="pl-tags">{#each tags as t (t)}<option value={t}></option>{/each}</datalist>
-          <div class="row head"><span>Tag</span><span>Account numbers</span></div>
+          <div class="row head"><span>Tag</span><span title="A name in the subject tags the email. A name only in the text is suggested as + tag.">Account numbers and names</span></div>
           {#each current.rows as row, i (i)}
             <div class="row">
               <input class="tag" bind:value={row.tag} list="pl-tags" maxlength="60" placeholder="Tag" aria-label="Tag">
-              <textarea rows="1" bind:value={row.text} placeholder="Comma separated" aria-label={`Account numbers for ${row.tag || 'this tag'}`}></textarea>
+              <textarea rows="1" bind:value={row.text} placeholder="Comma separated" aria-label={`Account numbers and names for ${row.tag || 'this tag'}`}></textarea>
               <small>{splitAccounts(row.text).length}</small>
               <button type="button" class="x" title="Remove" aria-label={`Remove ${row.tag || 'tag'}`} onclick={() => current.rows.splice(i, 1)}>✕</button>
             </div>

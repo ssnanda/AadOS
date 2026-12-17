@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boxRules, checkCommunities, checkRules, communityFor, ruleOf, splitAccounts } from '../src/lib/community-accounts.ts';
+import { boxRules, certainCommunity, checkCommunities, checkRules, communitiesNamed, communityFor, namesSql, ruleOf, splitAccounts } from '../src/lib/community-accounts.ts';
 
 // Invented account numbers.
 test('pasted numbers: commas, lines, spaces, duplicates', () => {
@@ -29,4 +29,21 @@ test('each mailbox has its own list', () => {
   assert.equal(communityFor('100020003000', ruleOf('mallard  forest', rules)!.list), 'BB');
   assert.equal(ruleOf('invoice', rules), undefined);
   assert.match(checkRules([{ box: 'hoa', list: [{ tag: 'Paid', accounts: [] }] }], () => ['paid']).error, /^hoa: /);
+});
+test('community names beside account numbers', () => {
+  const { list, error } = checkCommunities([{ tag: 'AA', accounts: ['Oak Grove, OAK GROVE', '100020003000'] }, { tag: 'BB', accounts: ['Elm Creek Crossing'] }, { tag: 'CC', accounts: ['Elm Creek'] }]);
+  assert.equal(error, '');
+  assert.deepEqual(list[0].accounts, ['Oak Grove', '100020003000']);
+  assert.notEqual(checkCommunities([{ tag: 'AA', accounts: ['ab'] }]).error, '');
+  assert.notEqual(checkCommunities([{ tag: 'AA', accounts: ['Oak Grove'] }, { tag: 'BB', accounts: ['oak  grove'] }]).error, '');
+  assert.deepEqual(communitiesNamed('Invoice #11 for Oak Grove HOA', list), ['AA']);
+  assert.deepEqual(communitiesNamed('OAKGROVE HOA', list), ['AA']);
+  assert.deepEqual(communitiesNamed('Elm Creek Crossing', list), ['BB'], 'the longer name wins');
+  assert.deepEqual(communitiesNamed('Soak groves', list), []);
+  const mail = { account: '', subject: 'Invoice for Oak Grove HOA', customer: '' };
+  assert.equal(certainCommunity(mail, list), 'AA');
+  assert.equal(certainCommunity({ ...mail, subject: 'Oak Grove and Elm Creek' }, list), '', 'two communities: reviewed by hand');
+  assert.equal(communityFor('100020003000', list), 'AA');
+  assert.equal(namesSql([{ tag: 'AA', accounts: ['Oak Grove', '100020003000'] }]), '\\m(oak[^a-z0-9]*grove)');
+  assert.equal(namesSql([{ tag: 'AA', accounts: ['100020003000'] }]), '');
 });

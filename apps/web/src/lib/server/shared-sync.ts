@@ -8,7 +8,7 @@ import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, profileOf, SHOP_STATUSES, SHOP_TAGS, statusTags, tagKey } from '$lib/shared-groups';
-import { boxRules, communityFor, ruleOf } from '$lib/community-accounts';
+import { boxRules, certainCommunity, communityFor, isName, namesSql, ruleOf } from '$lib/community-accounts';
 import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, pdfLines, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
@@ -303,7 +303,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
   if (vendor) {
     try {
       const body = await sharedBody(state, account, address, id, message);
-      const accounts = boxRules(state).flatMap((r) => r.list.flatMap((c) => c.accounts));
+      const accounts = boxRules(state).flatMap((r) => r.list.flatMap((c) => c.accounts.filter((a) => !isName(a))));
       const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor, accounts)];
       // The email had all of it: no need for the PDF.
       const whole = vendor === 'duke-energy' && Boolean(parts[0].total) && /^\d/.test(parts[0].bill?.account ?? '');
@@ -483,26 +483,26 @@ export async function runEnrichment(id: 'shop' | 'purchases' | 'community', manu
     else retryAfter.delete(id);
   }
 }
-/** Puts the community tag on bills whose account number is in the owner's list (Settings); a consolidated statement gets the
- *  tag of every community on it. A bill for one account that already has a listed community is left alone, and a tag taken off
+/** Puts the community tag on bills whose account number is in the owner's list (Settings), and on emails whose subject or
+ *  customer names one listed community; a consolidated statement gets the tag of every community on it. An email that already has a listed community is left alone, and a tag taken off
  *  by hand is not put back. */
 async function tagCommunities(only?: Set<string>) {
   const db = await sharedDb();
   await withAccounts(async (state, accounts) => {
     const rules = boxRules(state), listOf = (b: store.StoredBox) => ruleOf(b.name, rules)?.list ?? [], filled = rules.some((r) => r.list.length), deadline = Date.now() + BUDGET;
     const work: { account: MailAccount; b: store.StoredBox; id: string; names: string[]; labelled: string[]; several: boolean }[] = [];
-    let reason = filled ? 'No new bills to label' : 'No account numbers in Settings → Parsing Logic';
+    let reason = filled ? 'No new emails to label' : 'Nothing listed in Settings → Parsing Logic';
     const listedIn = (b: store.StoredBox) => { const names = new Set(listOf(b).map((c) => tagKey(c.tag))); return b.tags.filter((t) => names.has(tagKey(t.name))).map((t) => t.id); };
     if (filled) for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
       const list = listOf(b);
       if (!list.length || (only && !only.has(`${account.id}|${b.address}`))) continue;
       if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
       const listed = listedIn(b);
-      for (const row of await store.accountBills(db, account.id, b.address)) {
+      for (const row of await store.accountBills(db, account.id, b.address, namesSql(list))) {
         const several = row.accounts.length > 0;
         if (!several && (row.labelled.length || row.tags.some((t) => listed.includes(t)))) continue;
         const has = new Set([...row.labelled, ...b.tags.filter((t) => row.tags.includes(t.id)).map((t) => t.name)].map(tagKey));
-        const wanted = [...new Set((several ? row.accounts : [row.account]).map((n) => communityFor(n, list)))].filter((n) => n && !has.has(tagKey(n)));
+        const wanted = [...new Set(several ? row.accounts.map((n) => communityFor(n, list)) : [certainCommunity(row, list)])].filter((n) => n && !has.has(tagKey(n)));
         if (wanted.length) work.push({ account, b, id: row.id, names: wanted, labelled: row.labelled, several });
       }
     }
