@@ -13,7 +13,7 @@ import { purchaseVendor } from '$lib/server/shared-purchase-parser';
 import { noteShared, parseSharedReceipt, refreshShared, sharedDb, sharedSyncState, syncShared, readsIn } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupIn, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
+import { groupIn, isShopBox, layoutOf, marketingRule, PLAIN_PROFILE, profilesOf, statusTags, tagKey } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -24,7 +24,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const op = s(b.op, 20), accountId = s(b.accountId), address = s(b.address).toLowerCase(), id = s(b.id);
   const fullState = await readState(), visible = scopeState(fullState, locals.user).accounts.filter((a) => a.provider === 'zoho' && !a.paused);
   // The owner's menu layout goes out with the mailbox list, so the app groups and orders them the same way.
-  const layout = layoutOf(fullState.sharedLayout);
+  const layout = layoutOf(fullState.sharedLayout), profileOf = profilesOf(fullState.statusRules);
+  // Each mailbox's statuses, so the app shows the owner's (Settings → Statuses).
+  const statusesOf = (names: string[]) => Object.fromEntries(names.map((n) => [n, profileOf(n).statuses.map(({ key, name, color }) => ({ key, name, color }))]));
   // Run with a private snapshot so a refreshed token is saved without blocking other writes.
   const withAccount = async <T>(acct: string, fn: (st: AadOSState, a: MailAccount) => Promise<T>): Promise<T> => {
     if (!visible.some((a) => a.id === acct)) throw new Error('Account not found.');
@@ -37,14 +39,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       case 'boxes': {
         if (b.fresh !== true && hasDatabase()) {
           const rows = await sharedDb().then((db) => store.boxes(db, visible.map((a) => a.id))).catch(() => []), { errors } = sharedSyncState();
-          if (rows.length) return json({ layout, accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0 })) })) });
+          if (rows.length) return json({ layout, statuses: statusesOf(rows.map((x) => x.name)), accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0 })) })) });
         }
         const out: { accountId: string; email: string; boxes: Awaited<ReturnType<typeof sharedBoxes>>; error: string }[] = [];
         for (const a of visible) {
           try { out.push({ accountId: a.id, email: a.email, boxes: await withAccount(a.id, (st, x) => sharedBoxes(st, x, b.fresh === true)), error: '' }); }
           catch (e) { out.push({ accountId: a.id, email: a.email, boxes: [], error: e instanceof Error ? e.message : 'failed' }); }
         }
-        return json({ layout, accounts: out });
+        return json({ layout, statuses: statusesOf(out.flatMap((a) => a.boxes.map((x) => x.name))), accounts: out });
       }
       // Check Zoho for new mail now; answers after 20 s at most (the sync itself carries on).
       case 'sync': { const p = syncShared().catch(() => undefined); await Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]); return json({ ok: true }); }
@@ -87,7 +89,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (counts && (tag || unlabeled)) counts.scoped = await store.tagCounts(db, boxes, unlabeled || computed ? statusIds : named(tag), unlabeled || computed);
         if (b.tallyOnly === true) return json({ tally: counts, unlabeled: unlabeledCount });
         const { rows, more } = await store.feed(db, {
-          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
+          boxes, unreadOnly, text: s(b.q, 200).trim(), sender: s(f.sender, 200).trim(), junk: f.junk === true ? marketingRule(state.statusRules) : undefined, from: day(f.from), to: day(f.to, true), attachments: f.attachments === true, before: c, limit: unreadOnly ? 3000 : [100, 200, 500].includes(b.pageSize) ? Number(b.pageSize) : 50,
           ...(unreadOnly ? {} : { tags: tag && !computed ? named(tag) : undefined, alsoTags: also ? named(also) : undefined, withoutTags: unlabeled || computed ? statusIds : undefined, who: s(b.who, 320) || undefined, members })
         });
         const corrections = new Map<string,string>();

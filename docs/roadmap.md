@@ -2,7 +2,7 @@
 
 ## Shared mailbox filter framework (web, owner browser verification pending)
 1. [x] One profile per mailbox type (`MAILBOX_PROFILES` in `lib/shared-groups.ts`) sets its views, statuses and opening filter. Shop, Invoice and Insurance moved onto it unchanged.
-2. [ ] Owner: choose statuses for the mailboxes that have none.
+2. [ ] Owner: choose statuses for the mailboxes that have none (Settings → Statuses).
 3. [ ] Owner: decide whether All comes first in every status row.
 4. [ ] Match the Flutter app once the statuses are settled (z-invoice JUNK and All are web only).
 5. [x] z-invoice: JUNK status, and All in the status row, which keeps a search and looks through every status, read and unread.
@@ -21,6 +21,9 @@
 18. [x] Parsing Logic takes community names: one named in the subject is tagged, one only in the text is suggested as + tag.
 19. [ ] Flutter app: same opening order (with item 4).
 20. [x] Flutter app: PENDING-BOARD in z-invoice (needs app build).
+21. [x] Settings → Statuses: tick, order and color each mailbox's statuses. The web and the Flutter app use the same lists.
+22. [x] Settings → Statuses: subject words that set a status automatically (was the AquaTech JUNK rule in code).
+23. [x] Shop's marketing JUNK words and their exceptions are edited in Settings → Statuses.
 
 ## Shared mailbox table (owner browser verification pending)
 1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).

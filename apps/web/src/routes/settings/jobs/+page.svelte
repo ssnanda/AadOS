@@ -33,11 +33,11 @@
       'Save totals, POs and property addresses in AadOS. Zoho tags stay unchanged.',
       'Retry failed and Retry missing each target only the selected outcome.'
     ] },
-    shop: { scope: 'Shop · marketing mail, Z-Invoice · AquaTech Visit Summary', steps: [
-      'In Z-Invoice, match subjects that start with AquaTech and contain Visit Summary.',
-      'Check promotional subjects and exclude likely receipts and orders.',
-      'Write JUNK to Zoho only when no status is present or previously recorded.',
-      'All years also checks older messages.'
+    shop: { scope: 'Statuses with subject words in Settings → Statuses', steps: [
+      'Match subjects to the words of each status in Settings → Statuses. Replies and forwards are skipped.',
+      'Shop JUNK checks this year, up to 10 per run.',
+      'Write the status to Zoho only when no status is present or previously recorded.',
+      'All years also checks older Shop messages.'
     ] },
     community: { scope: 'Mailboxes chosen in Settings → Parsing Logic', steps: [
       'Match the account number, or a community name in the subject, to the list in Settings → Parsing Logic.',
@@ -167,7 +167,7 @@
     const shared = batch.some(j => j.id === 'shop');
     const warnings = [
       batch.some(j => j.id === 'unverifiedReceipts') ? 'Recheck every UNVERIFIED Shop email across all years? Only AadOS receipt details will be updated.' : '',
-      shared ? 'Junk tagging writes JUNK tags to Zoho (Shop and Z-Invoice).' : '',
+      shared ? 'Status tagging writes status tags to Zoho.' : '',
       batch.some(j => j.id === 'community') ? 'Community tagging writes tags to Zoho.' : '',
       batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
@@ -188,7 +188,7 @@
     }
   }
   async function tagAll() {
-    if (pending || !confirm('Tag JUNK in all old Shop and Z-Invoice email now?\n\nEmails that have or had a status are skipped.')) return;
+    if (pending || !confirm('Set statuses on all old matching email, and JUNK on old Shop marketing, now?\n\nEmails that have or had a status are skipped.')) return;
     await send({ids:['shop'], full:true});
   }
   async function runAll() {
@@ -288,7 +288,7 @@
                   {#if j.backlog.missing}<small>{j.backlog.missing} missing details · no matching fields or job PO</small>{/if}
                 {/if}
               {/if}
-              {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{#if j.id==='shop'} · {j.junk} JUNK{/if}{/if}
+              {#if j.started && j.unit}{j.done}{j.total ? '/' + j.total : ''} {j.unit}{/if}
               {#if j.total && (j.state==='Running' || j.state==='Paused')}<progress value={j.done} max={j.total} aria-label={j.name}></progress>{/if}
               <small>{j.skip || j.detail}</small>
               {#if j.id === 'unverifiedReceipts' && j.state === 'Running' && j.started && !j.ended && j.done >= 5 && j.total > j.done}

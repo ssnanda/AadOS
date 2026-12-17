@@ -57,7 +57,7 @@ export const PAYMENT_STATUSES = [
 ];
 /** z-invoice@ also has invoices waiting for a community's board, and vendor notices that are no invoices at all (pool service
  *  summaries). */
-const Z_INVOICE_STATUSES = [PAYMENT_STATUSES[0], { key: 'pending board', name: 'PENDING-BOARD', color: '#d4628c', hint: 'Waiting for board approval' }, ...PAYMENT_STATUSES.slice(1), { key: 'junk', name: 'JUNK', color: '#6b7280' }];
+const Z_INVOICE_STATUSES = [PAYMENT_STATUSES[0], { key: 'pending board', name: 'PENDING-BOARD', color: '#d4628c', hint: 'Waiting for board approval' }, ...PAYMENT_STATUSES.slice(1), { key: 'junk', name: 'JUNK', color: '#6b7280', auto: ['AquaTech * Visit Summary'] }];
 /** Every status of either invoice mailbox. */
 export const PAYMENT_TAGS = Z_INVOICE_STATUSES.map((t) => t.key);
 export const INSURANCE_STATUSES = [
@@ -67,10 +67,15 @@ export const INSURANCE_STATUSES = [
   { key: 'audit', name: 'AUDIT', color: '#6a4fe0', hint: 'Insurance policy audit' },
   { key: 'claim', name: 'CLAIM', color: '#bd6012', hint: 'Insurance claim' }
 ];
-export const SHOP_STATUSES = [
+/** Shop marketing: points and rewards, promotions, surveys; never a subject that looks like a receipt or an order. */
+const SHOP_MARKETING = {
+  auto: ['earn points', 'earned points', 'bonus points', 'your points', 'reward', '% off', 'sale', 'save', 'deal', 'deals', 'offer', 'coupon', 'promo', 'survey', 'feedback', 'how did we do', 'rate your', 'rate us', 'review your', 'review us', 'tell us', 'newsletter', 'exclusive', 'limited time', 'free shipping', 'free delivery', "don't miss", 'last chance', 'ends today', 'ends tonight', 'ends soon', 'new arrivals', 'inspiration', 'ideas for', 'welcome to', 'join', 'sign up', 'member only', 'member perk', 'member perks', 'credit card', 'credit cards', 'financing', 'buying power', 'gift card', 'gift cards'],
+  except: ['receipt', 'invoice', 'order #', 'order number', 'order confirm', 'order status', 'your order', 'purchase #', 'purchase confirm', 'purchase is pending', 'PO', 'ready for pickup', 'ready for pick up', 'delivery scheduled', 'delivery update', 'shipped', 'refund', 'return #', 'quote', 'card expir', 'added a card', 'added a credit card', 'added a debit card']
+};
+export const SHOP_STATUSES: MailboxStatus[] = [
   { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
   { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
-  { key: 'junk', name: 'JUNK', color: '#6b7280' },
+  { key: 'junk', name: 'JUNK', color: '#6b7280', ...SHOP_MARKETING },
   { key: 'old', name: 'OLD', color: '#6753b8' }
 ];
 /** Computed when no Shop status tag is present, independent of any legacy UNVERIFIED tag. */
@@ -80,11 +85,15 @@ export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key).filter((k) => k !== SHO
 
 /** One button in the top row (view filters). `nolabel` is "No Status": emails carrying none of the mailbox's statuses. */
 export type MailboxView = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
-export type MailboxStatus = { key: string; name: string; color: string; hint?: string };
+export type MailboxStatus = { key: string; name: string; color: string; hint?: string;
+  /** Emails that never had a status get this one when their subject has one of these phrases (status job, subjectRule). */
+  auto?: string[];
+  /** ... unless it also has one of these. */
+  except?: string[] };
 /**
  * What a kind of shared mailbox shows above the email list. Every mailbox has the same two rows: view filters, then status
- * filters (hidden while `statuses` is empty). To give a mailbox its own filters, add or edit a profile here; the web page and
- * the feed API read it. The Flutter app keeps its own copy (_statusesFor in apps/mobile/lib/shared/shared_screen.dart).
+ * filters (hidden while `statuses` is empty). The statuses here are the starting ones: the owner's own lists (Settings →
+ * Statuses) replace them, see profilesOf. The Flutter app gets the lists with its mailboxes.
  */
 export type MailboxProfile = {
   id: string;
@@ -94,6 +103,8 @@ export type MailboxProfile = {
   views: MailboxView[];
   /** Row 2, in order. An email has at most one of these. */
   statuses: MailboxStatus[];
+  /** Statuses that buttons or jobs rely on: Settings cannot remove them. */
+  locked?: string[];
   /** The status that is no Zoho tag: it means none of the others is present. */
   computed?: string;
   /** The status the "All" button sits in front of; without it the row has no All. */
@@ -103,8 +114,6 @@ export type MailboxProfile = {
   /** Always open on All mail with this status. Otherwise a mailbox opens on Unread, then No Status (if it has that view), then
    *  All mail: the first one that is not empty. */
   opensOn?: string;
-  /** Emails without a status whose subject matches (SQL LIKE, any case) are tagged JUNK in Zoho by the junk job. */
-  junkSubject?: string;
   /** Which parser reads details from an opened email. */
   parser?: 'invoice' | 'insurance' | 'leads';
 };
@@ -113,12 +122,13 @@ const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', '
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
 const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], statuses: PAYMENT_STATUSES, viewClearsStatus: true, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
-  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: SHOP_DEFAULT },
+  { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, locked: SHOP_STATUSES.map((t) => t.key), allBefore: 'verified', opensOn: SHOP_DEFAULT },
   INVOICE_PROFILE,
-  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid', junkSubject: 'aquatech%visit summary%' },
+  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid' },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
   { id: 'leads', boxes: ['leads'], views: AGE_VIEWS, statuses: [], parser: 'leads' }
 ];
+/** The starting profile, without the owner's statuses: for what a mailbox is (Shop, its parser). */
 export const profileOf = (boxName: string): MailboxProfile => MAILBOX_PROFILES.find((p) => p.boxes.includes(key(boxName))) ?? PLAIN_PROFILE;
 /** The profile's statuses that are real Zoho tags. */
 export const statusTags = (p: MailboxProfile) => p.statuses.map((t) => t.key).filter((k) => k !== p.computed);
@@ -131,6 +141,67 @@ export function tagKey(name: string) {
   return STATUS_KEYS.has(spaced) ? spaced : k;
 }
 export const isPaymentBox = (boxName: string) => profileOf(boxName).parser === 'invoice';
+
+/** The owner's statuses for one mailbox (Settings → Statuses), stored as AadOSState.statusRules only where they differ. */
+export type BoxStatuses = { box: string; statuses: MailboxStatus[] };
+/** profileOf with the owner's statuses. The same mailbox always gives the same object. */
+export function profilesOf(saved: BoxStatuses[] = []): (boxName: string) => MailboxProfile {
+  const own = new Map(saved.map(({ box, statuses }) => {
+    const base = profileOf(box), first = statuses[0]?.key;
+    // All stays in front of its status, or leads the row when that one is gone or the mailbox had no statuses before.
+    const allBefore = statuses.some((t) => t.key === base.allBefore) ? base.allBefore : base.allBefore || !base.statuses.length ? first : undefined;
+    return [key(box), { ...base, statuses, allBefore }];
+  }));
+  return (boxName) => own.get(key(boxName)) ?? profileOf(boxName);
+}
+/** Typed phrases: commas or new lines between them. */
+export const splitPhrases = (text: string) => [...new Map(text.split(/[,\n]+/).map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean).map((p) => [p.toLowerCase(), p])).values()];
+// A phrase is words side by side; * stands for anything between them. A word may go on ("offer" finds "offers"), except one
+// under five letters, which must be the whole word ("sale" does not find "wholesale" or "salesman").
+const phrasePattern = (phrase: string) => phrase.split('*').map((part) => part.trim().split(/\s+/).filter(Boolean).map((w) => {
+  const word = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, '.?');
+  return (/^[a-z0-9]/i.test(w) ? '\\m' : '') + word + (!/[a-z0-9]$/i.test(w) ? '' : w.length < 5 ? '\\M' : '\\w*');
+}).join('\\W+')).filter(Boolean).join('.*');
+const NEVER = 'a^';
+/** PostgreSQL patterns (~*) of a status's automatic rule: the subject matches `has` and not `not`. */
+export type SubjectRule = { has: string; not: string };
+export const subjectRule = (t?: Pick<MailboxStatus, 'auto' | 'except'>): SubjectRule => ({ has: t?.auto?.map(phrasePattern).join('|') || NEVER, not: t?.except?.map(phrasePattern).join('|') || NEVER });
+/** Shop's JUNK rule: what counts as marketing everywhere. */
+export const marketingRule = (saved?: BoxStatuses[]) => subjectRule(profilesOf(saved)('shop').statuses.find((t) => t.key === 'junk'));
+
+/** The lists made safe to store, or what is wrong and where. `taken`: tags Parsing Logic puts on that mailbox's mail. */
+export function checkStatuses(raw: unknown, taken: (box: string) => string[] = () => []): { saved: BoxStatuses[]; error: string } {
+  const saved: BoxStatuses[] = [], seen = new Set<string>();
+  for (const row of Array.isArray(raw) ? raw.slice(0, 200) : []) {
+    const phrases = new Map<string, string>(), box = String(row?.box ?? '').trim().slice(0, 120), base = profileOf(box), statuses: MailboxStatus[] = [];
+    if (!box || seen.has(key(box))) continue;
+    seen.add(key(box));
+    const bad = (why: string) => ({ saved: [], error: `${box}: ${why}` });
+    for (const t of Array.isArray(row.statuses) ? row.statuses.slice(0, 40) : []) {
+      const name = String(t?.name ?? '').replace(/\s+/g, ' ').trim(), k = tagKey(name), color = String(t?.color ?? '');
+      if (!name) continue;
+      if (name.length > 40) return bad(`“${name.slice(0, 40)}…” is too long (40 characters).`);
+      if (statuses.some((x) => x.key === k)) return bad(`${name} is listed twice.`);
+      if (taken(box).some((x) => tagKey(x) === k)) return bad(`${name} is a Parsing Logic tag.`);
+      const { hint } = base.statuses.find((x) => x.key === k) ?? {};
+      const list = (v: unknown) => (k === base.computed ? [] : splitPhrases((Array.isArray(v) ? v : []).map(String).join(',')).slice(0, 300));
+      const auto = list(t.auto), except = list(t.except), wrong = (p: string, min: number) => p.length > 100 || p.replace(/[^a-z0-9]/gi, '').length < min;
+      const odd = auto.find((p) => wrong(p, 3)) ?? except.find((p) => wrong(p, 2));
+      if (odd) return bad(`“${odd.slice(0, 40)}” is too short or too long for ${name}.`);
+      for (const p of auto) {
+        const other = phrases.get(p.toLowerCase());
+        if (other) return bad(`“${p}” is under both ${other} and ${name}.`);
+        phrases.set(p.toLowerCase(), name);
+      }
+      statuses.push({ key: k, name, color: /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : '#6b7280', ...(hint ? { hint } : {}), ...(auto.length ? { auto } : {}), ...(except.length ? { except } : {}) });
+    }
+    const gone = base.locked?.find((k) => !statuses.some((t) => t.key === k));
+    if (gone) return bad(`${gone.toUpperCase()} cannot be removed.`);
+    const same = (a: MailboxStatus[], b: MailboxStatus[]) => a.length === b.length && a.every((t, i) => t.key === b[i].key && t.name === b[i].name && t.color === b[i].color && (['auto', 'except'] as const).every((f) => (t[f] ?? []).join() === (b[i][f] ?? []).join()));
+    if (!same(statuses, base.statuses)) saved.push({ box, statuses });
+  }
+  return { saved, error: '' };
+}
 
 /**
  * Property (invoice@) / community (z-invoice@) guessed from an email's text; same rules as the Flutter app's

@@ -10,7 +10,7 @@
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
-  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profileOf, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
   import { communitiesNamed, ruleOf } from '$lib/community-accounts';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
@@ -238,7 +238,8 @@
   const boxUnread = $derived(allBoxes.reduce((n, b) => n + (inScope({ ...b, box: b.name }) ? b.unread : 0), 0));
   const unreadCount = $derived(Math.max(tabCounts.unread, boxUnread));
   let defaulted = false; // the All mail tab was opened by choose(), not by a click: the next mailbox starts on Unread again
-  // Which views and statuses the open mailbox has: its profile in lib/shared-groups.ts.
+  // Which views and statuses the open mailbox has: its profile in lib/shared-groups.ts, with the owner's statuses.
+  const profileOf = $derived(profilesOf(data.statuses));
   const profile = $derived(sel ? profileOf(sel.name) : PLAIN_PROFILE);
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
   const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
@@ -779,7 +780,7 @@
     const tags = meta[bk(m)]?.tags;
     if (!tags) return [];
     const name = newCommunity(m, tags); // not in Zoho yet: no id, created when it is applied
-    return [...(name ? [{ id: '', name, color: colorFor(norm(name)) }] : []), ...guessPlaces(m, tags)];
+    return [...(name ? [{ id: '', name, color: colorFor(norm(name)) }] : []), ...guessPlaces(m, tags.filter((t) => !statusKeysFor(m.box).includes(norm(t.name))))];
   }
   async function applyGuess(m: Msg, t: Tag) {
     if (busy) return;
@@ -961,7 +962,7 @@
     const index = pageMsgs.findIndex(x => x.id === m.id);
     const remaining = [...pageMsgs.slice(index+1),...pageMsgs.slice(0,Math.max(0,index))];
     if (!hasStatus(m,'verified')) await setMailboxStatus(m,'verified');
-    if (!advance || scope !== scopeKey() || (open && open.id !== m.id) || !hasStatus(m,'verified') || SHOP_TAGS.some(k => k !== 'verified' && hasStatus(m,k))) return;
+    if (!advance || scope !== scopeKey() || (open && open.id !== m.id) || !hasStatus(m,'verified') || statusKeysFor(m.box).some(k => k !== 'verified' && hasStatus(m,k))) return;
     const candidate = (x: Msg) => x.id !== m.id && hasStatus(x, SHOP_DEFAULT);
     let following = remaining.find(candidate) ?? pageMsgs.find(candidate);
     if (!following && history(tab) && next && fTag === unsetKey && !activeReview && !dateNeedle && !subjectNeedle) {
@@ -1297,7 +1298,7 @@
         }
         if (scope === scopeKey()) await loadList(history(tab) ? cursors : []);
       }
-      notice = [`${name} refreshed`, r.added ? `${r.added} new` : '', r.removed ? `${r.removed} removed` : '', r.junk ? `${r.junk} tagged JUNK` : '', r.labelled ? `${r.labelled} tagged with a community` : '', ...r.notes].filter(Boolean).join(' · ');
+      notice = [`${name} refreshed`, r.added ? `${r.added} new` : '', r.removed ? `${r.removed} removed` : '', r.junk ? `${r.junk} given a status` : '', r.labelled ? `${r.labelled} tagged with a community` : '', ...r.notes].filter(Boolean).join(' · ');
     } catch (e) { notice = `Refresh failed: ${(e as Error).message}`; }
     finally { refreshing = false; }
   }

@@ -2,6 +2,7 @@
 // it current; changes made in AadOS are written here as soon as Zoho accepted them.
 import type pg from 'pg';
 import type { PurchaseDetails } from './shared-purchase-parser';
+import type { SubjectRule } from '$lib/shared-groups';
 
 type Db = Pick<pg.Pool, 'query'>;
 export type StoredMessage = { id: string; subject: string; from: string; to: string; summary: string; at: number; unread: boolean; attachments: boolean; tags: string[]; assignees: string[]; threadCount: number; purchase?: PurchaseDetails };
@@ -116,7 +117,7 @@ export async function changeMessage(db: Db, accountId: string, address: string, 
 }
 
 export type FeedQuery = {
-  boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; junk?: boolean; from?: number; to?: number; attachments?: boolean;
+  boxes: { accountId: string; address: string }[]; unreadOnly?: boolean; text?: string; sender?: string; /** Shop's marketing rule. */ junk?: SubjectRule; from?: number; to?: number; attachments?: boolean;
   /** Tag IDs (any of them); who = member ID, 'none' = unassigned, '?' = assigned to nobody in `members`. */
   tags?: string[]; withoutTags?: string[];
   /** A second tag the email must also carry: a property tag on top of a status. */
@@ -142,11 +143,7 @@ export async function message(db: Db, accountId: string, address: string, id: st
     WHERE account_id = $1 AND address = $2 AND message_id = $3 AND NOT gone`, [accountId, address, id]);
   return r.rows[0] ? storedMessage(r.rows[0]) : null;
 }
-/** Shop "Junk": store promos, points/rewards notices, surveys. Subjects that look like receipts/orders never count. */
-const JUNK = `(earned|earn|bonus|your) points|rewards?|% off|\\msale\\M|\\msave\\M|deals?\\M|\\moffer|coupon|promo|survey|feedback|how did we do|rate (your|us)|review (your|us)|tell us|newsletter|exclusive|limited.time|free (shipping|delivery)|don.t miss|last chance|ends (today|tonight|soon)|\\mnew arrivals|inspiration|ideas for|welcome to|\\mjoin\\M|sign up|members? (only|perk)|credit card|financing|buying power|gift card`;
-const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm|is pending)|\\mpo\\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote|card expir|added a (credit |debit )?card`;
 
-/** Shop marketing emails that never had a status tag, newest first. */
 export type Window = { from: number; to: number };
 const WATER = "lower(sender) LIKE '%customercare@ci.charlotte.nc.us%'";
 const VENDOR = `(${WATER} OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')`;
@@ -164,32 +161,27 @@ const missingDetails = (promo: number, receipt: number) => `(attachments OR subj
   (purchase_parsed_at > 0 AND purchase_details->>'outcome' IS NULL AND
    coalesce(purchase_details->>'total','') = '' AND coalesce(purchase_details->>'po','') = '' AND
    coalesce(purchase_details->>'propertyAddress','') = ''))`;
-const MARKETING = 'subject ~* $4 AND subject !~* $5';
-export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window, reads: Reads) {
+/** A status's subject rule ($4, $5). Replies and forwards never match. */
+const MATCHES = `(subject ~* $4 AND subject !~* $5 AND subject !~* '^\\s*(re|fwd?)\\s*:')`;
+export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window, reads: Reads, marketing: SubjectRule) {
   const vendor = vendorSql(reads), r = await db.query(`SELECT
     count(*) FILTER (WHERE ${vendor})::int AS receipts,
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0)::int AS attempted,
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
     count(*) FILTER (WHERE ${vendor} AND (${missingDetails(4, 5)}))::int AS missing,
-    count(*) FILTER (WHERE ${MARKETING})::int AS promos,
-    count(*) FILTER (WHERE ${MARKETING} AND (status_seen OR tags && $3::text[]))::int AS handled
+    count(*) FILTER (WHERE ${MATCHES})::int AS promos,
+    count(*) FILTER (WHERE ${MATCHES} AND (status_seen OR tags && $3::text[]))::int AS handled
     FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND received_at >= $6 AND received_at < $7`,
-    [accountId,address,statusIds,JUNK,NOT_JUNK,range.from,range.to]);
+    [accountId,address,statusIds,marketing.has,marketing.not,range.from,range.to]);
   return r.rows[0];
 }
 
-export async function shopCandidates(db: Db, accountId: string, address: string, statusIds: string[], range: Window | null, limit: number | null) {
+/** Emails that never had a status and whose subject matches a status's rule, newest first. */
+export async function subjectCandidates(db: Db, accountId: string, address: string, statusIds: string[], rule: SubjectRule, limit: number | null, range?: Window | null) {
   const result = await db.query<{ id: string }>(`SELECT message_id AS id FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT status_seen AND NOT (tags && $3::text[])
-      AND ${MARKETING} AND received_at >= $6 AND received_at < $7
-    ORDER BY received_at DESC LIMIT $8`, [accountId, address, statusIds, JUNK, NOT_JUNK, range?.from ?? 0, range?.to ?? Number.MAX_SAFE_INTEGER, limit]);
-  return result.rows;
-}
-/** Emails whose subject matches a mailbox's junk rule and that never had a status, newest first, all years. */
-export async function subjectCandidates(db: Db, accountId: string, address: string, statusIds: string[], like: string, limit: number | null) {
-  const result = await db.query<{ id: string }>(`SELECT message_id AS id FROM shared_messages
-    WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT status_seen AND NOT (tags && $3::text[]) AND subject ILIKE $4
-    ORDER BY received_at DESC LIMIT $5`, [accountId, address, statusIds, like, limit]);
+      AND ${MATCHES} AND received_at >= $6 AND received_at < $7
+    ORDER BY received_at DESC LIMIT $8`, [accountId, address, statusIds, rule.has, rule.not, range?.from ?? 0, range?.to ?? Number.MAX_SAFE_INTEGER, limit]);
   return result.rows;
 }
 /** Bills with account numbers, and emails whose subject or customer matches `names` (namesSql), newest first. `labelled`: community tags this job put on them before (one taken off by hand
@@ -222,7 +214,7 @@ export async function feed(db: Db, q: FeedQuery): Promise<{ rows: FeedRow[]; mor
   if (q.unreadOnly) where.push('m.unread');
   for (const w of (q.text || '').split(/\s+/).filter(Boolean).slice(0, 12)) where.push(`concat_ws(' ', m.subject, m.sender, m.recipients, m.summary, m.purchase_details::text) ILIKE ${put(like(w))}`);
   if (q.sender) where.push(`m.sender ILIKE ${put(like(q.sender))}`);
-  if (q.junk) where.push(`m.subject ~* ${put(JUNK)} AND m.subject !~* ${put(NOT_JUNK)}`);
+  if (q.junk) where.push(`m.subject ~* ${put(q.junk.has)} AND m.subject !~* ${put(q.junk.not)}`);
   if (q.from) where.push(`m.received_at >= ${put(q.from)}::bigint`);
   if (q.to) where.push(`m.received_at < ${put(q.to)}::bigint`);
   if (q.attachments) where.push('m.attachments');
@@ -252,12 +244,12 @@ const OUTDATED = `((${DUKE} AND coalesce(purchase_details->'bill'->>'account', '
   AND coalesce((purchase_details->>'parser')::int, 0) < $6::int) OR (lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
   AND coalesce((purchase_details->>'parser')::int, 0) < 1))`;
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
-export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, reads: Reads, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
+export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, reads: Reads, marketing: SubjectRule, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
       AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND received_at >= $4 AND received_at < $5
       AND ${vendorSql(reads)}
-    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : retry ? [] : [parser])]);
+    ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [marketing.has, marketing.not] : retry ? [] : [parser])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }
 

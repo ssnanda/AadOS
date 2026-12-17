@@ -36,7 +36,7 @@ function jobs() {
     if (clock) cadence = 'Every ' + clock.minutes + ' min' + (cadence ? ' · ' + cadence : '');
     list.push({ id, name, cadence, unit, run, next, group });
   }
-  add('shop','Tag Shop marketing and Z-Invoice pool summaries as JUNK in Zoho',enrichmentYear + ' Shop · up to 10 · all Z-Invoice · up to 50','tagged', async () => {
+  add('shop','Set statuses in Zoho by subject words','All years · up to 50 per status · Shop JUNK ' + enrichmentYear + ' · up to 10','tagged', async () => {
     const all = allShop; allShop = false;
     await runEnrichment('shop', true, all);
   }, 'shared');

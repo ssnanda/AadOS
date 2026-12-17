@@ -39,7 +39,7 @@ export async function track<T>(id: string, work: (run: Run) => Promise<T>): Prom
     if (!--run.active) {
       run.ended = Date.now();
       const result = run.paused ? 'Paused' : run.error ? 'Failed · ' + run.error : run.skip ? 'Skipped · ' + run.skip : 'Finished';
-      const counts = run.total || run.done || id === 'shop' ? ' · ' + run.done + (run.total ? '/' + run.total : '') + (id === 'shop' ? ' tagged · ' + run.junk + ' JUNK' : ' processed') : '';
+      const counts = run.total || run.done || id === 'shop' ? ' · ' + run.done + (run.total ? '/' + run.total : '') + (id === 'shop' ? ' tagged' : ' processed') : '';
       recordJob(id, result + counts + (run.detail ? ' · ' + run.detail : '') + ' · ' + (run.ended - run.started) + ' ms');
     }
   }

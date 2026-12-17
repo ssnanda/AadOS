@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:io';
 
@@ -69,7 +70,26 @@ const _insuranceStatuses = <String, ({String label, String hex})>{
   'claim': (label: 'CLAIM', hex: '#bd6012'),
 };
 
+/// The owner's statuses per mailbox (web Settings → Statuses), sent with every `boxes` reply. Until one arrives, the lists here.
+/// Equal lists are one object, so emails from mailboxes with the same statuses can be changed together.
+var _served = <String, Map<String, ({String label, String hex})>>{};
+void _takeStatuses(Object? statuses) {
+  if (statuses is! Map) return;
+  final same = <String, Map<String, ({String label, String hex})>>{for (final v in _served.values) _listId(v): v};
+  _served = {
+    for (final e in statuses.entries)
+      _norm('${e.key}'): () {
+        final list = {for (final t in maps(e.value)) str(t['key']): (label: str(t['name']), hex: str(t['color']))};
+        return same.putIfAbsent(_listId(list), () => list);
+      }(),
+  };
+}
+
+String _listId(Map<String, ({String label, String hex})> list) => jsonEncode([for (final e in list.entries) [e.key, e.value.label, e.value.hex]]);
+
 Map<String, ({String label, String hex})> _statusesFor(String box) =>
+    _served[_norm(box)] ?? _startStatuses(box);
+Map<String, ({String label, String hex})> _startStatuses(String box) =>
     _isShop(box) ? _shopStatuses : _norm(box) == 'z-invoice' ? _zInvoiceStatuses : _isPaymentBox(box) ? _invoiceStatuses : _isInsurance(box) ? _insuranceStatuses : const {};
 
 /// Shop: VERIFIED, OLD and JUNK are Zoho tags; UNVERIFIED is an email with neither, never a tag (SHOP_STATUSES on the web).
@@ -83,7 +103,8 @@ const _shopStatuses = <String, ({String label, String hex})>{
   'old': (label: 'OLD', hex: '#6753b8'),
   'junk': (label: 'JUNK', hex: '#6b7280'),
 };
-final _shopTags = [for (final k in _shopStatuses.keys) if (k != _shopDefault) k];
+/// Shop's statuses that are real Zoho tags.
+Iterable<String> get _shopTags => _statusesFor('shop').keys.where((k) => k != _shopDefault);
 
 /// Shop's views after Unread and All: one vendor's email, or marketing subjects.
 const _shopViews = [('lowes', "Lowe's"), ('homedepot', 'HD'), ('flooranddecor', 'F&D'), ('junk', 'Junk')];
@@ -94,8 +115,8 @@ String _tagKey(String name) {
   return _isInvoiceStatus(spaced) ? spaced : k;
 }
 
-/// Every invoice status in menu order: the mailbox's own tag, or one that is created when first used.
-List<SharedTag> _allStatuses(List<SharedTag> tags, [Map<String, ({String label, String hex})> of = _invoiceStatuses]) => [
+/// Every status in menu order: the mailbox's own tag, or one that is created when first used.
+List<SharedTag> _allStatuses(List<SharedTag> tags, Map<String, ({String label, String hex})> of) => [
       for (final e in of.entries)
         tags.where((t) => t.key == e.key).firstOrNull ?? SharedTag({'name': e.value.label, 'color': e.value.hex}),
     ];
@@ -130,7 +151,7 @@ List<String> _phrasesOf(SharedTag t) => _placePhrases[t.key] ??= () {
     }();
 
 List<SharedTag> _guessPlaces(SharedMsg m, SharedBoxMeta meta) {
-  final places = meta.tags.where((t) => !_isInvoiceStatus(t.key)).toList();
+  final statuses = _statusesFor(m.box), places = meta.tags.where((t) => !_isInvoiceStatus(t.key) && !statuses.containsKey(t.key)).toList();
   if (places.isEmpty || m.tags.any((id) => places.any((t) => t.id == id))) return const [];
   final text = ' ${_placeWords('${m.subject} ${m.summary} ${displayName(m.from)}').join(' ')} ';
   final hits = <String, ({SharedTag tag, int len})>{};
@@ -161,6 +182,7 @@ String sharedGroupOf(String boxName) {
 
 /// Every shared mailbox once (the first account that sees it), from the `boxes` op, in the saved layout's order.
 List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
+  _takeStatuses(r['statuses']);
   final layout = r['layout'];
   if (layout is Map && layout['groups'] is Map) {
     _layout = {for (final e in (layout['groups'] as Map).entries) '${e.key}': [for (final n in (e.value as List? ?? const [])) '$n']};
@@ -381,6 +403,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
   bool get _insuranceBox => _box != null && _isInsurance(_box!.name);
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
+  Map<String, ({String label, String hex})> get _boxStatuses => _box == null ? const {} : _statusesFor(_box!.name);
   /// Invoice mailbox: emails with no invoice-status tag (server count over the whole history).
   int? _unlabeled;
   Timer? _unlabeledTimer;
@@ -416,7 +439,7 @@ class SharedListScreenState extends State<SharedListScreen> {
     if (!mounted || _reading) return;
     setState(() {
       if (_all && _changedTags.isNotEmpty && (_fTag.isNotEmpty || _tab == 'nolabel')) {
-        _allMsgs.removeWhere((m) => _changedTags.contains(m.key) && ((_tab == 'nolabel' && _zInvoiceStatuses.keys.any((key) => _hasTag(m, key))) ||
+        _allMsgs.removeWhere((m) => _changedTags.contains(m.key) && ((_tab == 'nolabel' && _statusesFor(m.box).keys.any((key) => _hasTag(m, key))) ||
             (_fTag.isNotEmpty && !(_fTag == _unsetKey ? hasStatus(m, _shopDefault) : _hasTag(m, _fTag)))));
         _picked.removeWhere((id) => !_allMsgs.any((m) => m.key == id));
       }
@@ -581,7 +604,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       _view = '';
       _filters = {};
       _unlabeled = null;
-      _fTag = _shopBox ? _unsetKey : defaultUnpaid ? 'unpaid' : ''; // Shop opens on UNVERIFIED
+      _fTag = _shopBox ? _unsetKey : defaultUnpaid && _boxStatuses.containsKey('unpaid') ? 'unpaid' : ''; // Shop opens on UNVERIFIED
       _fWho = '';
       _unread = [];
       _allMsgs.clear();
@@ -594,10 +617,10 @@ class SharedListScreenState extends State<SharedListScreen> {
   }
 
   void _setTab(String t) {
-    if (t == _tab && _view.isEmpty && !(_paymentBox && _isInvoiceStatus(_fTag))) return;
+    if (t == _tab && _view.isEmpty && !(_paymentBox && _boxStatuses.containsKey(_fTag))) return;
     final reload = t == 'all' || t == 'nolabel' || _all;
     setState(() {
-      if (_paymentBox && _isInvoiceStatus(_fTag)) _fTag = '';
+      if (_paymentBox && _boxStatuses.containsKey(_fTag)) _fTag = '';
       _tab = t;
       if (_view == 'junk') _fTag = _unsetKey;
       _autoAll = false;
@@ -626,7 +649,7 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   void _pickTile({String? tag, String? who}) {
     setState(() {
-      if (_tab == 'nolabel' && _isInvoiceStatus(tag)) _tab = 'all';
+      if (_tab == 'nolabel' && _boxStatuses.containsKey(tag)) _tab = 'all';
       if (tag != null) _fTag = _fTag == tag ? '' : tag;
       if (tag != null && _view == 'junk') _view = ''; // a status looks through all Shop mail
       if (who != null) _fWho = _fWho == who ? '' : who;
@@ -712,7 +735,7 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   /// The No Status count and Shop's status counts after tags changed (once per burst of changes).
   void _refreshUnlabeled() {
-    if (_unlabeled == null && !((_shopBox || _insuranceBox || _paymentBox) && _all)) return;
+    if (_unlabeled == null && !(_boxStatuses.isNotEmpty && _all)) return;
     _unlabeledTimer?.cancel();
     _unlabeledTimer = Timer(const Duration(milliseconds: 600), () async {
       try {
@@ -720,7 +743,7 @@ class SharedListScreenState extends State<SharedListScreen> {
         if (!mounted) return;
         setState(() {
           if (r['unlabeled'] != null) _unlabeled = numOf(r['unlabeled']).toInt();
-          if ((_shopBox || _insuranceBox || _paymentBox) && _all && r['tally'] is Map) _tally = mapOf(r['tally']);
+          if (_boxStatuses.isNotEmpty && _all && r['tally'] is Map) _tally = mapOf(r['tally']);
         });
       } on ApiException {/* keep the last count */}
     });
@@ -763,9 +786,10 @@ class SharedListScreenState extends State<SharedListScreen> {
       showDragHandle: true,
       builder: (c) => StatefulBuilder(builder: (c, set) {
         final made = _tagsFor({for (final m in list) m.boxKey});
-        final all = list.isNotEmpty && list.every((m) => _isPaymentBox(m.box)) ? [..._allStatuses(made, _statusesFor(list.first.box)), ...made.where((t) => !_isInvoiceStatus(t.key))]
-            : list.isNotEmpty && list.every((m) => _isInsurance(m.box)) ? [..._allStatuses(made, _insuranceStatuses), ...made.where((t) => !_insuranceStatuses.containsKey(t.key))]
-            : list.isNotEmpty && list.every((m) => _isShop(m.box)) ? [...made, ..._allStatuses(made, _shopStatuses).where((t) => _shopTags.contains(t.key))].fold(<SharedTag>[], (out, t) => out.any((x) => x.key == t.key) ? out : [...out, t]) : made;
+        // Emails with the same statuses: those first, made in Zoho when first used. UNVERIFIED is no tag.
+        final of = list.isEmpty ? const <String, ({String label, String hex})>{} : _statusesFor(list.first.box);
+        final common = of.isNotEmpty && list.every((m) => identical(_statusesFor(m.box), of));
+        final all = common ? [..._allStatuses(made, of).where((t) => t.key != _shopDefault), ...made.where((t) => !of.containsKey(t.key) || t.key == _shopDefault)] : made;
         final q = find.text.toLowerCase().replaceAll(' ', '');
         final shown = all.where((t) => t.key.replaceAll(' ', '').contains(q)).toList();
         return Padding(
@@ -1169,7 +1193,9 @@ class SharedListScreenState extends State<SharedListScreen> {
   Widget _tiles(ColorScheme cs) {
     final box = _box;
     final tags = _tagsFor(box == null ? _meta.keys : ['${box.accountId}|${box.address}']);
-    final statuses = _shopBox ? _allStatuses(const [], _shopStatuses) : _paymentBox ? _allStatuses(tags, _statusesFor(_box!.name)) : _insuranceBox ? _allStatuses(tags, _insuranceStatuses) : <SharedTag>[];
+    final statuses = _allStatuses(_shopBox ? const [] : tags, _boxStatuses);
+    // All sits before PAID in insurance, and leads the row in a mailbox that only has the owner's statuses.
+    final allBefore = _shopBox || _paymentBox ? null : _insuranceBox && _boxStatuses.containsKey('paid') ? 'paid' : _boxStatuses.keys.firstOrNull;
     final secondary = tags;
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;
@@ -1202,11 +1228,11 @@ class SharedListScreenState extends State<SharedListScreen> {
     const secondaryLabel = 'Zoho tags';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (statuses.isNotEmpty) ...[
-        heading(_shopBox ? 'SHOP STATUS' : _insuranceBox ? 'INSURANCE STATUS' : 'INVOICE STATUS'),
+        heading(_shopBox ? 'SHOP STATUS' : _insuranceBox ? 'INSURANCE STATUS' : _paymentBox ? 'INVOICE STATUS' : 'STATUS'),
         row([
           if (_shopBox) _Tile(label: 'All statuses', count: '', color: cs.primary, on: _fTag.isEmpty && _view != 'junk', onTap: () => _pickTile(tag: '')),
           for (final t in statuses) ...[
-            if (_insuranceBox && t.key == 'paid')
+            if (t.key == allBefore)
               _Tile(label: 'All', count: '', color: cs.primary, on: _fTag.isEmpty, onTap: () => _pickTile(tag: '')),
             _Tile(label: t.name.toUpperCase(), count: ready ? '${tagN[_tileKey(t.key)] ?? 0}' : '…', color: t.color, on: _fTag == _tileKey(t.key), onTap: () => _pickTile(tag: _tileKey(t.key))),
           ],

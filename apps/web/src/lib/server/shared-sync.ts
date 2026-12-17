@@ -7,7 +7,7 @@ import { database, hasDatabase, readState, updateState, type AadOSState, type Ma
 import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
-import { isPaymentBox, profileOf, SHOP_STATUSES, SHOP_TAGS, statusTags, tagKey } from '$lib/shared-groups';
+import { isPaymentBox, marketingRule, profilesOf, statusTags, subjectRule, tagKey, type MailboxStatus } from '$lib/shared-groups';
 import { boxRules, certainCommunity, communityFor, isName, namesSql, ruleOf } from '$lib/community-accounts';
 import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, pdfLines, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
@@ -65,7 +65,7 @@ export async function refreshShared(targets: { accountId: string; address: strin
         r.current = track('shared', () => latest(true, only, state)).finally(() => { r.current = null; });
         await r.current;
         const began = Date.now(), boxes = (await store.boxes(await sharedDb(), [...new Set(targets.map((t) => t.accountId))])).filter((b) => only.has(`${b.accountId}|${b.address}`));
-        const junk = boxes.filter((b) => profileOf(b.name).junkSubject).map((b) => `${b.accountId}|${b.address}`);
+        const profile = profilesOf((await readState()).statusRules), junk = boxes.filter((b) => profile(b.name).statuses.some((t) => t.auto?.length)).map((b) => `${b.accountId}|${b.address}`);
         if (junk.length) {
           await runEnrichment('shop', true, false, undefined, new Set(junk));
           if (status('shop').started >= began) state.junk = status('shop').junk;
@@ -216,8 +216,8 @@ async function readBacklogs() {
   for (const b of await store.boxes(db, zohoAccounts(state).map(a => a.id))) {
     const reads = readsIn(state, b.name);
     if (!reads.receipts && !reads.bills) continue;
-    const ids = b.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
-    const row = await store.backlog(db, b.accountId, b.address, ids, range, reads);
+    const keys = statusTags(profilesOf(state.statusRules)(b.name)), ids = b.tags.filter(t => keys.includes(tagKey(t.name))).map(t => t.id);
+    const row = await store.backlog(db, b.accountId, b.address, ids, range, reads, marketingRule(state.statusRules));
     purchases.total += row.receipts;
     purchases.done += row.attempted;
     purchases.failures += row.failures;
@@ -242,7 +242,7 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
         if (!remaining || Date.now() >= deadline) return;
         const reads = readsIn(state, b.name);
         if (!reads.receipts && !reads.bills) continue;
-        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, reads, retry, PARSER_VERSION);
+        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, reads, marketingRule(state.statusRules), retry, PARSER_VERSION);
         job.total += candidates.length;
         for (const message of candidates) {
           const reason = pressure();
@@ -405,7 +405,7 @@ export async function parseUnverifiedShop() {
         for (const box of boxes) {
           if (!box.tagsAt) throw new Error('Sync Shop tags before parsing unverified mail.');
           const account = accounts.find(a => a.id === box.accountId)!;
-          const exclude = box.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
+          const keys = statusTags(profilesOf(state.statusRules)(box.name)), exclude = box.tags.filter(t => keys.includes(tagKey(t.name))).map(t => t.id);
           scopes.set(account.id + '|' + box.address, { account, exclude });
           if (!receiptPass) {
             const ids = await store.unverifiedReceipts(db, account.id, box.address, exclude);
@@ -473,7 +473,7 @@ export async function runEnrichment(id: 'shop' | 'purchases' | 'community', manu
   try {
     if (id === 'purchases') await receiptBatch(pressure, retry);
     else if (id === 'community') await tagCommunities(only);
-    else await tagJunk(all, only);
+    else await tagStatuses(all, only);
   } catch (e) {
     failed(id, e);
   } finally {
@@ -557,32 +557,41 @@ export async function communitiesChanged() {
   await runEnrichment('community', true);
 }
 
-/** Tags JUNK where no status is or was set: Shop marketing (this year, or `all`) and each mailbox's junkSubject rule. */
-async function tagJunk(all: boolean, only?: Set<string>) {
+/** Gives a status where none is or was set: each status's subject words (Settings → Statuses), Shop's JUNK only this year
+ *  and a few at a time, unless `all`. */
+async function tagStatuses(all: boolean, only?: Set<string>) {
   try {
     const db = await sharedDb();
     await withAccounts(async (state, accounts) => {
       const deadline = Date.now() + (all ? 3_600_000 : BUDGET);
-      let remaining = TAG_BATCH, reason = 'No mailbox with a JUNK rule';
-      const work: { account: MailAccount; b: store.StoredBox; tags: store.StoredTag[]; statusIds: string[]; rows: { id: string }[] }[] = [];
+      let remaining = TAG_BATCH, reason = 'No status with subject words';
+      const work: { account: MailAccount; b: store.StoredBox; tags: store.StoredTag[]; statusIds: string[]; rows: { id: string }[]; spec: MailboxStatus }[] = [];
       for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
-        const profile = profileOf(b.name);
-        if ((!isShop(b.name) && !profile.junkSubject) || (only && !only.has(`${account.id}|${b.address}`))) continue;
+        const profile = profilesOf(state.statusRules)(b.name);
+        const autos = profile.statuses.filter((t) => t.auto?.length);
+        if (!autos.length || (only && !only.has(`${account.id}|${b.address}`))) continue;
         if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
         // An old copy of the labels would make tagged emails look untagged.
         if (!b.tagsAt || Date.now() - b.tagsAt > 2 * LABELS_EVERY) { reason = 'Waiting for a label refresh'; continue; }
         const keys = statusTags(profile), tags = [...b.tags], statusIds = tags.filter((t) => keys.includes(tagKey(t.name))).map((t) => t.id);
         await store.markStatusSeen(db, account.id, b.address, statusIds);
-        const rows = profile.junkSubject ? await store.subjectCandidates(db, account.id, b.address, statusIds, profile.junkSubject, all ? null : SUBJECT_BATCH)
-          : !all && !remaining ? [] : await store.shopCandidates(db, account.id, b.address, statusIds, all ? null : yearWindow(state), all ? null : remaining);
-        if (!profile.junkSubject) remaining -= rows.length;
-        if (rows.length) work.push({ account, b, tags, statusIds, rows }); else reason = 'No new JUNK';
+        reason = 'No new matches';
+        const taken = new Set<string>(), add = (spec: MailboxStatus, found: { id: string }[]) => {
+          const rows = found.filter((r) => !taken.has(r.id) && taken.add(r.id)); // the first status that matches wins
+          if (rows.length) work.push({ account, b, tags, statusIds, rows, spec });
+          return rows.length;
+        };
+        for (const t of autos) {
+          const marketing = isShop(b.name) && t.key === 'junk';
+          if (marketing && !all && !remaining) continue;
+          const n = add(t, await store.subjectCandidates(db, account.id, b.address, statusIds, subjectRule(t), all ? null : marketing ? remaining : SUBJECT_BATCH, marketing && !all ? yearWindow(state) : null));
+          if (marketing) remaining -= n;
+        }
       }
       if (!work.length) { skip('shop', reason); return; }
       await track('shop', async (job) => {
         job.total += work.reduce((n, w) => n + w.rows.length, 0);
-        const spec = SHOP_STATUSES.find((t) => t.key === 'junk')!;
-        for (const { account, b, tags, statusIds, rows } of work) {
+        for (const { account, b, tags, statusIds, rows, spec } of work) {
           let failures = 0;
           for (const row of rows) {
             if (Date.now() > deadline || busyReason()) { job.detail = 'Paused until next check'; break; }
@@ -594,7 +603,8 @@ async function tagJunk(all: boolean, only?: Set<string>) {
               } else {
                 let tag = tags.find((t) => tagKey(t.name) === spec.key);
                 if (!tag) {
-                  tag = await createSharedTag(state, account, b.address, spec.name, spec.color);
+                  // The stored tag list can be older than a tag made in Zoho just now.
+                  tag = (await sharedTags(state, account, b.address)).find((t) => tagKey(t.name) === spec.key) ?? await createSharedTag(state, account, b.address, spec.name, spec.color);
                   if (!tag.id) throw new Error('Missing Zoho status tag ID');
                   tags.push(tag);
                   statusIds.push(tag.id);
@@ -604,11 +614,11 @@ async function tagJunk(all: boolean, only?: Set<string>) {
                 await store.changeMessage(db, account.id, b.address, row.id, { addTags: [tag.id] });
                 job.done++;
                 job.junk++;
-                if (job.done % 100 === 0) recordJob('shop', job.done + '/' + job.total + ' tagged · ' + job.junk + ' JUNK');
+                if (job.done % 100 === 0) recordJob('shop', job.done + '/' + job.total + ' tagged');
               }
               failures = 0;
             } catch (e) {
-              failed('shop', e); console.warn('[aados] JUNK tag failed:', row.id, text(e));
+              failed('shop', e); console.warn('[aados] status tag failed:', row.id, text(e));
               // One bad email is passed over; a row of failures means Zoho is refusing us.
               if (++failures >= 5) { job.detail = 'Stopped after 5 failures in a row · retry after cooldown'; break; }
             }
@@ -618,7 +628,7 @@ async function tagJunk(all: boolean, only?: Set<string>) {
         }
       });
     });
-  } catch (e) { failed('shop', e); console.warn('[aados] JUNK tagging:', text(e)); }
+  } catch (e) { failed('shop', e); console.warn('[aados] status tagging:', text(e)); }
 }
 
 /** Full history, 200 emails a call, resuming where the last pass stopped. */

@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkStatuses, marketingRule, subjectRule, profileOf, profilesOf, statusTags } from '../src/lib/shared-groups.ts';
+
+type Posted = { name: string; color: string; auto?: string[]; except?: string[] };
+const post = (box: string, change: (s: Posted[]) => Posted[] = (s) => s) => ({ box, statuses: change(profileOf(box).statuses.map(({ name, color, auto, except }) => ({ name, color, auto, except }))) });
+
+test('unchanged lists are not stored, so the starting ones keep applying', () => {
+  assert.deepEqual(checkStatuses(['shop', 'invoice', 'Z-Invoice', 'insurance', 'hoa'].map((b) => post(b))), { saved: [], error: '' });
+  assert.equal(profilesOf([])('z-invoice'), profileOf('z-invoice'));
+});
+test('a new status, order, color and removal', () => {
+  const { saved, error } = checkStatuses([post('z-invoice', (s) => [{ name: ' On  Hold ', color: '#ABCDEF' }, ...s.filter((t) => t.name !== 'QUOTE')]), { box: 'hoa', statuses: [{ name: 'OPEN', color: 'red' }, { name: '', color: '' }] }]);
+  assert.equal(error, '');
+  const own = profilesOf(saved), z = own('Z-Invoice');
+  assert.deepEqual(z.statuses[0], { key: 'on hold', name: 'On Hold', color: '#abcdef' });
+  assert.ok(!statusTags(z).includes('quote') && statusTags(z).includes('not an invoice'));
+  assert.deepEqual([z.allBefore, z.parser], ['unpaid', 'invoice']);
+  assert.equal(own('z-invoice'), z, 'the same object every time');
+  assert.deepEqual([own('hoa').statuses, own('hoa').allBefore], [[{ key: 'open', name: 'OPEN', color: '#6b7280' }], 'open']);
+  assert.equal(own('invoice'), profileOf('invoice'));
+});
+test('All without the status it sat in front of leads the row', () => {
+  const { saved } = checkStatuses([post('z-invoice', (s) => s.filter((t) => t.name !== 'UNPAID')), post('invoice', (s) => s.slice(1))]);
+  assert.deepEqual([profilesOf(saved)('z-invoice').allBefore, profilesOf(saved)('invoice').allBefore], ['pending board', undefined]);
+});
+test('what cannot be stored', () => {
+  assert.match(checkStatuses([post('shop', (s) => s.slice(1))]).error, /^shop: VERIFIED/);
+  assert.match(checkStatuses([post('invoice', (s) => s.map((t) => ({ ...t, auto: ['Board packet'] })))]).error, /under both/);
+  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'not-an invoice', color: '' }])]).error, /twice/);
+  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'AA', color: '' }])], () => ['aa']).error, /Parsing Logic/);
+});
+test('JUNK replaced by INFO, with its subject words', () => {
+  const { saved, error } = checkStatuses([post('z-invoice', (s) => s.map((t) => (t.name === 'JUNK' ? { ...t, name: 'INFO', auto: ['AquaTech  Visit Summary, Board packet'] } : t)))]);
+  assert.equal(error, '');
+  const z = profilesOf(saved)('z-invoice');
+  assert.deepEqual(z.statuses.at(-1), { key: 'info', name: 'INFO', color: '#6b7280', auto: ['AquaTech Visit Summary', 'Board packet'] });
+  assert.ok(!statusTags(z).includes('junk'));
+});
+
+// PostgreSQL's word edges, as JavaScript has them.
+const matcher = (r: { has: string; not: string }) => { const js = (p: string) => new RegExp(p.replace(/\\[mM]/g, '\\b'), 'i'); return (subject: string) => js(r.has).test(subject) && !js(r.not).test(subject); };
+test('phrases: side by side, * for anything between, short words whole', () => {
+  const z = matcher(subjectRule(profileOf('z-invoice').statuses.find((t) => t.key === 'junk')));
+  assert.deepEqual(['AquaTech Pool Service Visit Summary', 'AquaTech invoice', 'Visit Summary AquaTech'].map(z), [true, false, false]);
+  assert.deepEqual(['Wholesale list', 'Summer SALE!', 'Two offers', 'a.b'].map(matcher(subjectRule({ auto: ['sale', 'offer', 'a.b'] }))), [false, true, true, true]);
+  assert.equal(matcher(subjectRule({}))('anything'), false, 'no words, no match');
+});
+test('Shop marketing words match what the patterns in code matched', () => {
+  const was = matcher({
+    has: String.raw`(earned|earn|bonus|your) points|rewards?|% off|\msale\M|\msave\M|deals?\M|\moffer|coupon|promo|survey|feedback|how did we do|rate (your|us)|review (your|us)|tell us|newsletter|exclusive|limited.time|free (shipping|delivery)|don.t miss|last chance|ends (today|tonight|soon)|\mnew arrivals|inspiration|ideas for|welcome to|\mjoin\M|sign up|members? (only|perk)|credit card|financing|buying power|gift card`,
+    not: String.raw`receipt|invoice|order (#|number|confirm|status)|your order|purchase (#|confirm|is pending)|\mpo\M|ready for pick.?up|delivery (scheduled|update)|shipped|refund|return (#|receipt)|quote|card expir|added a (credit |debit )?card`
+  }), now = matcher(marketingRule());
+  const subjects = ['20% OFF everything', 'Get 10% off your next order', 'Save 10% on your order', 'You earned points', 'Bonus Points inside', 'MyLowe’s Rewards update', 'Today’s deals', 'A deal for you', 'Special offers', 'Don’t miss this', "Don't miss out", 'Limited-time savings', 'Limited time only', 'Members Only event', 'Member perks', 'Gift cards for dad', 'Apply for a Credit Card', 'How did we do?', 'Rate your purchase', 'Tell us what you think', 'Ends tonight', 'New Arrivals', 'Welcome to Pro', 'Join us', 'Sign up today',
+    'Your sales receipt', 'Your Order #123', 'Order confirmation', 'Order Number 55 shipped', 'Sale order # 5', 'PO 42 offer', 'Your item is ready for pick-up', 'Ready for pickup: free delivery', 'Delivery update', 'Refund for your purchase', 'Return # 8 survey', 'Quote 12 exclusive', 'Your card expires: credit card', 'You added a debit card offer', 'Purchase confirmation promo', 'Invoice and coupon', 'Hello', 'Tracking number'];
+  assert.deepEqual(subjects.filter((x) => was(x) !== now(x)), []);
+  assert.ok(subjects.some(now) && !subjects.every(now));
+});
+test('Shop words can be changed', () => {
+  const { saved, error } = checkStatuses([post('shop', (s) => s.map((t) => (t.name === 'JUNK' ? { ...t, auto: ['pool party'], except: ['order #'] } : t)))]);
+  assert.equal(error, '');
+  const now = matcher(marketingRule(saved));
+  assert.deepEqual(['Pool party', 'Pool party order #1', '20% off'].map(now), [true, false, false]);
+});
