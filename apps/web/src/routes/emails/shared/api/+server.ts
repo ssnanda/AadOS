@@ -10,10 +10,10 @@ import { extractContact } from '$lib/server/lead-contacts';
 import { sendZoho, ZohoResponseError } from '$lib/server/zoho';
 import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { purchaseVendor } from '$lib/server/shared-purchase-parser';
-import { noteShared, parseSharedReceipt, refreshShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
+import { noteShared, parseSharedReceipt, refreshShared, sharedDb, sharedSyncState, syncShared, readsIn } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
-import { groupIn, isPaymentBox, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
+import { groupIn, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
 
 // Zoho shared mailboxes. `feed` (the web page) reads the stored copy kept by shared-sync.ts; everything else talks to Zoho,
 // and changes are written to the stored copy as soon as Zoho accepted them.
@@ -99,8 +99,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           for (const row of overrides.rows) corrections.set(row.scope_key,row.total);
         }
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
-        // Duke Energy is read automatically only where bills are labelled by account number.
-        const readHere = (m: store.FeedRow) => { const v = purchaseVendor(m.from, m.subject); return Boolean(v) && (v !== 'duke-energy' || Boolean(profileOf(names.get(`${m.accountId}|${m.address}`) ?? '').communityBills)); };
+        // Receipts are read in Shop and the invoice mailboxes, utility bills where they are labelled by account number.
+        const readHere = (m: store.FeedRow) => { const v = purchaseVendor(m.from, m.subject), reads = readsIn(state, names.get(`${m.accountId}|${m.address}`) ?? ''); return v === 'duke-energy' ? reads.bills : v === 'charlotte-water' ? reads.receipts || reads.bills : Boolean(v) && reads.receipts; };
         return json({
           messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) ?? corrections.get(messageKey(m)) : undefined, supportedReceipt: readHere(m), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
@@ -166,7 +166,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       case 'parseReceipt': {
         if (!visible.some(a => a.id === accountId)) throw new Error('Account not found.');
         const box = (await store.boxes(await sharedDb(), [accountId])).find(x => x.address === address);
-        if (!box || !(isShopBox(box.name) || isPaymentBox(box.name))) throw new Error('Select a Shop or invoice message.');
+        const reads = box && readsIn(await readState(), box.name);
+        if (!reads || !(reads.receipts || reads.bills)) throw new Error('Receipts and bills are not read in this mailbox.');
         return json({ purchase: await withAccount(accountId, (st, a) => parseSharedReceipt(st, a, address, id)) });
       }
       case 'mailboxDetails': {

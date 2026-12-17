@@ -103,8 +103,6 @@ export type MailboxProfile = {
   opensOn?: { status: string; when: 'always' | 'nothing unread' };
   /** Emails without a status whose subject matches (SQL LIKE, any case) are tagged JUNK in Zoho by the junk job. */
   junkSubject?: string;
-  /** Bills here get a community tag by account number (the owner's list in Settings, lib/community-accounts.ts). */
-  communityBills?: boolean;
   /** Which parser reads details from an opened email. */
   parser?: 'invoice' | 'insurance' | 'leads';
 };
@@ -115,7 +113,7 @@ const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], vie
 export const MAILBOX_PROFILES: MailboxProfile[] = [
   { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, allBefore: 'verified', opensOn: { status: SHOP_DEFAULT, when: 'always' } },
   INVOICE_PROFILE,
-  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid', junkSubject: 'aquatech%visit summary%', communityBills: true },
+  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid', junkSubject: 'aquatech%visit summary%' },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
   { id: 'leads', boxes: ['leads'], views: AGE_VIEWS, statuses: [], parser: 'leads' }
 ];

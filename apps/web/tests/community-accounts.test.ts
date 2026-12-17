@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommunities, communityFor, splitAccounts } from '../src/lib/community-accounts.ts';
+import { checkCommunities, communityFor, labelsBills, splitAccounts } from '../src/lib/community-accounts.ts';
 
 // Invented account numbers.
 test('pasted numbers: commas, lines, spaces, duplicates', () => {
@@ -18,4 +18,10 @@ test('account number to community', () => {
   assert.equal(communityFor('100020009999', list), '');
   assert.equal(communityFor('…4000', list), 'BB');
   assert.equal(communityFor('…3000', list), '', 'fits two communities');
+});
+test('mailboxes the rule applies to', () => {
+  assert.equal(labelsBills('Z-Invoice'), true, 'z-invoice until the owner chooses');
+  assert.equal(labelsBills('invoice'), false);
+  assert.equal(labelsBills('Mallard  Forest', ['mallard forest', 'Mallard Forest']), true);
+  assert.equal(labelsBills('z-invoice', []), false, 'an empty choice turns it off');
 });

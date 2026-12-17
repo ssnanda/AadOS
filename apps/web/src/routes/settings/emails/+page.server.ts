@@ -1,6 +1,4 @@
-import { layoutOf, MAILBOX_PROFILES, PAYMENT_TAGS, profileOf, tagKey } from '$lib/shared-groups';
-import { checkCommunities } from '$lib/community-accounts';
-import { boxes } from '$lib/server/shared-store';
+import { layoutOf } from '$lib/shared-groups';
 import { resetContactCache } from '$lib/server/contacts';
 import { security } from '$lib/server/auth';
 import { fail, redirect, type Actions } from '@sveltejs/kit';
@@ -12,21 +10,13 @@ import { beginOutlookOAuth, discoverOutlookFolders, outlookCredentials, outlookS
 import { clearCalendarData, syncCalendars } from '$lib/server/calendar-sync';
 import { syncLive } from '$lib/server/pipeline-sync';
 import { calendarTimer } from '$lib/server/pipeline-scheduler';
-import { communitiesChanged, sharedDb, sharedTimer, syncShared } from '$lib/server/shared-sync';
+import { sharedTimer, syncShared } from '$lib/server/shared-sync';
 import { syncJob } from '$lib/server/sync-job';
 import { runRules } from '$lib/server/mail-rules';
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-/** Tags of the mailboxes whose bills are labelled by account number, to pick from. */
-async function communityTags(accountIds: string[]) {
-  try {
-    const list = (await boxes(await sharedDb(), accountIds)).filter((b) => profileOf(b.name).communityBills).flatMap((b) => b.tags.map((t) => t.name));
-    return [...new Set(list)].filter((n) => !PAYMENT_TAGS.includes(tagKey(n))).sort((a, b) => a.localeCompare(b));
-  } catch { return []; }
-}
-
-export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, outlookPersonalSecretHint: personal.clientSecret.slice(0, 3), outlookPersonalSecretId: state.outlook.personalSecretId || '', outlookSecretId: state.outlook.secretId || '', outlookSecretHint: outlookServerManaged() ? '' : outlook.clientSecret.slice(0, 3), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout), communityAccounts: state.communityAccounts ?? [], communityTags: await communityTags(state.accounts.filter((a) => a.provider === 'zoho').map((a) => a.id)), timers: { calendar: calendarTimer(), shared: sharedTimer() } }; };
+export const load: PageServerLoad = async ({ url }) => { const state = await readState(); const outlook = outlookCredentials(state), personal = outlookCredentials(state, 'personal'); return { ...publicState(state), outlookConfigured: Boolean(outlook.clientId && outlook.clientSecret), outlookServerManaged: outlookServerManaged(), outlookPersonalConfigured: Boolean(personal.clientId && personal.clientSecret), outlookPersonalClientId: personal.clientId, outlookClientId: outlook.clientId, outlookPersonalSecretHint: personal.clientSecret.slice(0, 3), outlookPersonalSecretId: state.outlook.personalSecretId || '', outlookSecretId: state.outlook.secretId || '', outlookSecretHint: outlookServerManaged() ? '' : outlook.clientSecret.slice(0, 3), memberNames: Object.fromEntries(security().members().map((m) => [m.id, m.name])), calendars: state.calendars.map((c) => ({ id: c.id, name: c.name, accountId: c.accountId, color: c.color, enabled: !state.calendarDisabled.includes(c.id) })), zohoRedirect: `${url.origin}/oauth/zoho/callback`, gmailRedirect: `${url.origin}/oauth/gmail/callback`, outlookRedirect: `${url.origin}/oauth/outlook/callback`, error: url.searchParams.get('error') || '', sharedLayout: layoutOf(state.sharedLayout), timers: { calendar: calendarTimer(), shared: sharedTimer() } }; };
 export const actions: Actions = {
   // Shared mailboxes: which belong to SM NAC / SM Wozig, their order, read below (SharedLayoutEditor autosaves here).
   sharedLayout: async ({ request }) => {
@@ -35,16 +25,6 @@ export const actions: Actions = {
     const layout = layoutOf(raw);
     await updateState((state) => { state.sharedLayout = layout; });
     return { saved: 'sharedLayout' };
-  },
-  // Community tag per bill account number (CommunityAccountsEditor).
-  communityAccounts: async ({ request }) => {
-    let raw: unknown;
-    try { raw = JSON.parse(String((await request.formData()).get('list') || '')); } catch { return fail(400, { error: 'Bad account list.' }); }
-    const { list, error } = checkCommunities(raw, MAILBOX_PROFILES.filter((p) => p.communityBills).flatMap((p) => p.statuses.flatMap((x) => [x.key, x.name.toLowerCase()])));
-    if (error) return fail(400, { error });
-    await updateState((state) => { state.communityAccounts = list; });
-    void communitiesChanged().catch((e) => console.warn('[aados] community labels:', e instanceof Error ? e.message : e));
-    return { communities: list };
   },
   // A shared mailbox Zoho lists neither as send-as nor as a group: discovery probes this address too.
   sharedAdd: async ({ request }) => {

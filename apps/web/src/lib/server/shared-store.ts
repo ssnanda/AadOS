@@ -148,10 +148,13 @@ const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|pur
 
 /** Shop marketing emails that never had a status tag, newest first. */
 export type Window = { from: number; to: number };
-const VENDOR = "(lower(sender) LIKE '%customercare@ci.charlotte.nc.us%' OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
+const WATER = "lower(sender) LIKE '%customercare@ci.charlotte.nc.us%'";
+const VENDOR = `(${WATER} OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')`;
 const DUKE = "(lower(sender) ~ 'duke[ -]?energy' OR lower(subject) ~ 'duke[ -]?energy')";
-/** `bills`: the mailbox labels bills by account number, so Duke Energy is read there too. */
-const vendorSql = (bills: boolean) => (bills ? `(${VENDOR} OR ${DUKE})` : VENDOR);
+/** What is read in a mailbox. `receipts`: store receipts and Charlotte Water (Shop and the invoice mailboxes). `bills`: utility
+ *  bills, because the owner has them labelled by account number there. */
+export type Reads = { receipts: boolean; bills: boolean };
+const vendorSql = (r: Reads) => `(${[r.receipts ? VENDOR : '', r.bills ? `${WATER} OR ${DUKE}` : ''].filter(Boolean).join(' OR ') || 'false'})`;
 // Vendor mail includes promotions. Keep attachments and receipt-like subjects eligible.
 const missingDetails = (promo: number, receipt: number) => `(attachments OR subject !~* $${promo} OR subject ~* $${receipt}) AND (purchase_details->>'outcome' = 'missing' OR
   (attachments AND purchase_details->>'vendor' = 'Home Depot' AND
@@ -162,8 +165,8 @@ const missingDetails = (promo: number, receipt: number) => `(attachments OR subj
    coalesce(purchase_details->>'total','') = '' AND coalesce(purchase_details->>'po','') = '' AND
    coalesce(purchase_details->>'propertyAddress','') = ''))`;
 const MARKETING = 'subject ~* $4 AND subject !~* $5';
-export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window, bills = false) {
-  const vendor = vendorSql(bills), r = await db.query(`SELECT
+export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window, reads: Reads) {
+  const vendor = vendorSql(reads), r = await db.query(`SELECT
     count(*) FILTER (WHERE ${vendor})::int AS receipts,
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0)::int AS attempted,
     count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
@@ -248,11 +251,11 @@ const OUTDATED = `((${DUKE} AND coalesce(purchase_details->'bill'->>'account', '
   AND coalesce((purchase_details->>'parser')::int, 0) < $6::int) OR (lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
   AND coalesce((purchase_details->>'parser')::int, 0) < 1))`;
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
-export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing', parser = 0, bills = false): Promise<PurchaseCandidate[]> {
+export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, reads: Reads, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
       AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND received_at >= $4 AND received_at < $5
-      AND ${vendorSql(bills)}
+      AND ${vendorSql(reads)}
     ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : retry ? [] : [parser])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }

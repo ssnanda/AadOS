@@ -8,7 +8,7 @@ import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, profileOf, SHOP_STATUSES, SHOP_TAGS, statusTags, tagKey } from '$lib/shared-groups';
-import { checkCommunities, communityFor } from '$lib/community-accounts';
+import { checkCommunities, communityFor, labelsBills } from '$lib/community-accounts';
 import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, pdfLines, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
@@ -70,7 +70,8 @@ export async function refreshShared(targets: { accountId: string; address: strin
           await runEnrichment('shop', true, false, undefined, new Set(junk));
           if (status('shop').started >= began) state.junk = status('shop').junk;
         }
-        if (boxes.some((b) => profileOf(b.name).communityBills)) {
+        const chosen = (await readState()).communityBoxes;
+        if (boxes.some((b) => labelsBills(b.name, chosen))) {
           await runEnrichment('community', true, false, undefined, only);
           if (status('community').started >= began) state.labelled = status('community').done;
         }
@@ -207,13 +208,16 @@ export function enrichmentProgress(): Promise<Backlogs> {
   cached = { until: Date.now() + 120_000, value: readBacklogs() };
   return cached.value;
 }
+/** What the receipt job reads in a mailbox: receipts in Shop and the invoice mailboxes, utility bills where the owner wants them labelled. */
+export const readsIn = (state: AadOSState, name: string): store.Reads => ({ receipts: isShop(name) || isPaymentBox(name), bills: labelsBills(name, state.communityBoxes) });
 async function readBacklogs() {
   const db = await sharedDb(), state = await readState(), range = yearWindow(state);
   const purchases = { total: 0, done: 0, failures: 0, missing: 0 }, shop = { total: 0, done: 0 };
   for (const b of await store.boxes(db, zohoAccounts(state).map(a => a.id))) {
-    if (!isShop(b.name) && !isPaymentBox(b.name)) continue;
+    const reads = readsIn(state, b.name);
+    if (!reads.receipts && !reads.bills) continue;
     const ids = b.tags.filter(t => SHOP_TAGS.includes(tagKey(t.name))).map(t => t.id);
-    const row = await store.backlog(db, b.accountId, b.address, ids, range, Boolean(profileOf(b.name).communityBills));
+    const row = await store.backlog(db, b.accountId, b.address, ids, range, reads);
     purchases.total += row.receipts;
     purchases.done += row.attempted;
     purchases.failures += row.failures;
@@ -236,8 +240,9 @@ async function receiptBatch(pressure: () => string, retry?: 'failed' | 'missing'
       let remaining = 12;
       for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
         if (!remaining || Date.now() >= deadline) return;
-        if (!isPaymentBox(b.name) && !isShop(b.name)) continue;
-        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, retry, PARSER_VERSION, Boolean(profileOf(b.name).communityBills));
+        const reads = readsIn(state, b.name);
+        if (!reads.receipts && !reads.bills) continue;
+        const candidates = await store.purchaseCandidates(db, account.id, b.address, range, remaining, reads, retry, PARSER_VERSION);
         job.total += candidates.length;
         for (const message of candidates) {
           const reason = pressure();
@@ -486,10 +491,10 @@ async function tagCommunities(only?: Set<string>) {
   await withAccounts(async (state, accounts) => {
     const { list } = checkCommunities(state.communityAccounts), names = new Set(list.map((c) => tagKey(c.tag))), deadline = Date.now() + BUDGET;
     const work: { account: MailAccount; b: store.StoredBox; id: string; names: string[]; labelled: string[]; several: boolean }[] = [];
-    let reason = list.length ? 'No new bills to label' : 'No account numbers in Settings';
+    let reason = !list.length ? 'No account numbers in Settings' : state.communityBoxes && !state.communityBoxes.length ? 'No mailboxes chosen in Settings' : 'No new bills to label';
     const listedIn = (b: store.StoredBox) => b.tags.filter((t) => names.has(tagKey(t.name))).map((t) => t.id);
     if (list.length) for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
-      if (!profileOf(b.name).communityBills || (only && !only.has(`${account.id}|${b.address}`))) continue;
+      if (!labelsBills(b.name, state.communityBoxes) || (only && !only.has(`${account.id}|${b.address}`))) continue;
       if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
       const listed = listedIn(b);
       for (const row of await store.accountBills(db, account.id, b.address)) {
@@ -542,10 +547,10 @@ async function tagCommunities(only?: Set<string>) {
     });
   });
 }
-/** Settings saved a new list: read the bills it may now recognise, then label. Runs in the background. */
+/** Settings saved Parsing Logic, or its Run now: read the bills it may now recognise, then label. Runs in the background. */
 export async function communitiesChanged() {
-  const db = await sharedDb();
-  for (const b of await store.boxes(db, zohoAccounts(await readState()).map((a) => a.id))) if (profileOf(b.name).communityBills) await store.rereadBills(db, b.accountId, b.address);
+  const db = await sharedDb(), state = await readState();
+  for (const b of await store.boxes(db, zohoAccounts(state).map((a) => a.id))) if (labelsBills(b.name, state.communityBoxes)) await store.rereadBills(db, b.accountId, b.address);
   await runEnrichment('community', true);
   await runEnrichment('purchases', true);
   await runEnrichment('community', true);

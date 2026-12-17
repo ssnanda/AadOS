@@ -1,7 +1,16 @@
-// Settings → Mail & People → Zoho → Community account numbers: which community tag a bill gets in Zoho, by its account
-// number. The owner's list is kept in AadOSState.communityAccounts, never in code (this repository is public). Pure, so it
-// is unit-tested with `node --test`.
+// Settings → General → Parsing Logic: which community tag a bill gets in Zoho, by its account number, and in which shared
+// mailboxes. The owner's list is kept in AadOSState.communityAccounts (mailboxes: communityBoxes), never in code (this
+// repository is public). Pure, so it is unit-tested with `node --test`.
 export type CommunityAccounts = { tag: string; accounts: string[] };
+
+const boxKey = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
+/** Names of the mailboxes the rule applies to; z-invoice until the owner chooses. An empty choice turns the rule off. */
+export function billBoxes(saved?: unknown): string[] {
+  if (!Array.isArray(saved)) return ['z-invoice'];
+  const seen = new Set<string>();
+  return saved.map((n) => String(n).trim().slice(0, 120)).filter((n) => n && !seen.has(boxKey(n)) && seen.add(boxKey(n))).slice(0, 200);
+}
+export const labelsBills = (boxName: string, saved?: unknown) => billBoxes(saved).some((n) => boxKey(n) === boxKey(boxName));
 
 export const digitsOf = (v: string) => v.replace(/\D/g, '');
 

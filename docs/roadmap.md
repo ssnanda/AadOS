@@ -9,10 +9,12 @@
 6. [x] z-invoice: read Charlotte Water eBills (amount, customer, account, dates) and suggest the FG tag for Fountaingrove.
 7. [x] z-invoice: tag AquaTech Visit Summary emails JUNK in Zoho automatically (junk job every 10 min, and after Refresh).
 8. [x] Refresh on every shared mailbox: complete sync of mail, deletions, read status, tags and assignees.
-9. [x] z-invoice: read Duke Energy bills and tag them by account number from an editable list (Settings → Mail & People → Zoho). The list stays in the database; the repository is public.
+9. [x] z-invoice: read Duke Energy bills and tag them by account number from an editable list (Settings → General → Parsing Logic). The list stays in the database; the repository is public.
 12. [x] Duke Energy consolidated statements: read every account and amount from the PDF and tag each listed community.
 10. [ ] Owner: check Duke Energy amounts and due dates on live mail (built without a sample email).
 11. [x] Hide Unread at 0 in every shared mailbox and open All mail instead.
+13. [x] Parsing Logic (Settings → General) replaces Community account numbers: choose the shared mailboxes it applies to, edit the list, Run now.
+14. [ ] Parsing Logic for regular inboxes and folders (Zoho shared mailboxes only for now).
 
 ## Shared mailbox table (owner browser verification pending)
 1. [x] Fix Lowe's totals: retire stale cached totals on recheck, read register receipt totals, read PDFs when the body has no total (report e92f931b-5312-4962-9d96-f51c4d297618 rechecked).

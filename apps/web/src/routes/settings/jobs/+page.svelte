@@ -28,7 +28,7 @@
     insurance: { scope: 'Insurance · Z-Insurance', steps: ['Check renters and property coverage, insured location, policy number and expiration.', 'Flag ambiguous certificates and unreadable PDFs for review.'] },
     leads: { scope: 'Shared Leads', steps: ['Extract prospect name, email and phone from the message.'] },
     purchases: { scope: ['Shop', ...PAYMENT_BOXES.map(name => name.replace(/(^|-)[a-z]/g, part => part.toUpperCase()))].join(' · '), steps: [
-      'Check unprocessed Lowe’s, Home Depot, Floor & Decor and Charlotte Water emails across all statuses, and Duke Energy in Z-Invoice.',
+      'Check unprocessed Lowe’s, Home Depot, Floor & Decor and Charlotte Water emails across all statuses, and Duke Energy in the mailboxes chosen in Parsing Logic.',
       'Read email bodies, supported PDFs and Floor & Decor receipt images.',
       'Save totals, POs and property addresses in AadOS. Zoho tags stay unchanged.',
       'Retry failed and Retry missing each target only the selected outcome.'
@@ -39,8 +39,8 @@
       'Write JUNK to Zoho only when no status is present or previously recorded.',
       'All years also checks older messages.'
     ] },
-    community: { scope: 'Z-Invoice · bills with an account number', steps: [
-      'Match the account number to the list in Settings → Mail & People → Zoho.',
+    community: { scope: 'Mailboxes chosen in Settings → General → Parsing Logic', steps: [
+      'Match the account number to the list in Settings → General → Parsing Logic.',
       'Write the community tag to Zoho. A consolidated statement gets every community on it. Single bills that have a listed community, or had the tag removed by hand, are skipped.'
     ] },
     unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [
