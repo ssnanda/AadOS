@@ -27,7 +27,7 @@ const triggers: Record<string,string> = {
   unverifiedReceipts: 'On demand', full: 'On demand', rules: 'New mail arrives', upload: 'File uploaded',
   contacts: 'Contacts opened after 1 h', mirror: 'Storage startup'
 };
-const order = ['shared','labels','history','live','full','invoice','insurance','leads','purchases','shop','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','mirror'];
+const order = ['shared','labels','history','live','full','invoice','insurance','leads','purchases','shop','community','unverifiedReceipts','rules','triage','digest','calendar','contacts','asana','finance','docs','upload','mirror'];
 function jobs() {
   const list: { id: string; name: string; cadence: string; unit: string; run: (() => Promise<unknown> | void) | null; next: number; group: string }[] = [];
   function add(id: string, name: string, cadence: string, unit: string, run: (() => Promise<unknown> | void) | null, group = id) {
@@ -36,10 +36,11 @@ function jobs() {
     if (clock) cadence = 'Every ' + clock.minutes + ' min' + (cadence ? ' · ' + cadence : '');
     list.push({ id, name, cadence, unit, run, next, group });
   }
-  add('shop','Tag Shop marketing as JUNK in Zoho',enrichmentYear + ' · up to 10','tagged', async () => {
+  add('shop','Tag Shop marketing and Z-Invoice pool summaries as JUNK in Zoho',enrichmentYear + ' Shop · up to 10 · all Z-Invoice · up to 50','tagged', async () => {
     const all = allShop; allShop = false;
     await runEnrichment('shop', true, all);
   }, 'shared');
+  add('community','Tag Z-Invoice bills with their community by account number','All years · up to 50','tagged', () => runEnrichment('community', true), 'shared');
   add('shared','Download new Zoho shared mail','Includes read status','mailboxes', () => syncShared(true), 'shared');
   add('labels','Refresh Zoho tags and assignees','During shared mail sync','labeled', () => syncShared(true), 'shared');
   add('invoice','Invoice · Parse invoice number, balance and due date','Invoice · Z-Invoice','parsed', null);

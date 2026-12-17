@@ -25,6 +25,19 @@ test('subtotal, tax and savings are never the total', () => {
 
 // Invented values in the layout of a Charlotte Water eBill notice.
 const water = { customer: 'SAMPLE GROVE HOMEOWNERS ASSOC OF MECKLENBURG', account: '1000001-200002', due: '01/14/27', billed: '12/15/26' };
+// Invented account numbers.
+test('Duke Energy: a listed account number is found in any layout', () => {
+  const duke = (t: string, known = ['100020003000', '100020004000']) => parsePurchase(t, 'duke-energy', known);
+  const r = duke('Your bill is ready\nAccount number: 1000 2000 3000\nTotal Amount Due Jan 14, 2027 $1,234.56\nPrevious Amount Due $99.00\nBill date Dec 15, 2026');
+  assert.deepEqual([r.vendor, r.total, r.bill], ['Duke Energy', '$1,234.56', { customer: '', account: '100020003000', due: 'Jan 14, 2027', billed: 'Dec 15, 2026' }]);
+  assert.equal(duke('for 100020004000 thank you').bill?.account, '100020004000');
+  assert.equal(duke('Account Number 999988887777 Amount due: $10.00 Due date: 01/14/2027').bill?.account, '999988887777');
+  assert.equal(duke('Account ending in 3000. Amount due $10.00').bill?.account, '…3000');
+  assert.equal(duke('100020003000 and 100020004000').bill, undefined, 'two listed accounts are ambiguous');
+  assert.equal(duke('Ref 1000200030001').bill, undefined);
+  assert.equal(duke('Previous Amount Due $99.00').total, '');
+  assert.equal(purchaseVendor('Duke Energy <billing@example.duke-energy.com>'), 'duke-energy');
+});
 test('Charlotte Water eBill: one label and value per line', () => {
   const r = parsePurchase(readableEmailText('', `Your current Charlotte Water eBill is now ready.\n\neBill Information:\n\nCustomer Name ${water.customer},\n\nAccount Number ${water.account}\n\nAmount Due 1712.71\n\nDue Date 01/14/27,\n\nBill Date 12/15/26`), 'charlotte-water');
   assert.deepEqual([r.vendor, r.total, r.bill], ['Charlotte Water', '$1,712.71', water]);

@@ -17,8 +17,8 @@ const money = (v = '') => {
 const street = /\b\d{1,6}\s+[A-Z0-9][A-Z0-9.'’\- ]{1,80}\b(?:ST(?:REET)?|AVE(?:NUE)?|RD|ROAD|DR(?:IVE)?|LN|LANE|BLVD|BOULEVARD|CT|COURT|PL(?:ACE)?|PKWY|PARKWAY|HWY|HIGHWAY|WAY|TRL|TRAIL|CIR(?:CLE)?|TER(?:RACE)?)(?:\s*(?:#|APT|UNIT|STE|SUITE)\s*[A-Z0-9-]+)?\b/i;
 const labeled = (text: string, labels: string) => text.match(new RegExp(`(?:^|\\n)\\s*(?:${labels})\\s*(?:#|number|no\\.?)?\\s*[:\\-]?\\s*([^\\n]{2,240})`, 'im'))?.[1] || '';
 
-export type PurchaseVendor = 'lowes' | 'home-depot' | 'floor-decor' | 'charlotte-water';
-export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", 'home-depot': 'Home Depot', 'floor-decor': 'Floor & Decor', 'charlotte-water': 'Charlotte Water' };
+export type PurchaseVendor = 'lowes' | 'home-depot' | 'floor-decor' | 'charlotte-water' | 'duke-energy';
+export const VENDOR_NAMES: Record<PurchaseVendor, string> = { lowes: "Lowe's", 'home-depot': 'Home Depot', 'floor-decor': 'Floor & Decor', 'charlotte-water': 'Charlotte Water', 'duke-energy': 'Duke Energy' };
 
 export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor {
   const hay = `${from} ${subject}`.toLowerCase();
@@ -27,6 +27,7 @@ export function purchaseVendor(from: string, subject = ''): '' | PurchaseVendor 
   if (/\blowe['’]?s\b|@[^\s>]*lowes\.com\b/.test(hay)) return 'lowes';
   if (/\bhome\s*depot\b|@[^\s>]*homedepot\.com\b/.test(hay)) return 'home-depot';
   if (/\bfloor\s*(?:&|and)\s*d[eé]cor\b|@[^\s>]*flooranddecor\.com\b/.test(hay)) return 'floor-decor';
+  if (/duke[ -]?energy/.test(hay)) return 'duke-energy';
   return '';
 }
 
@@ -75,11 +76,33 @@ function waterBill(text: string): PurchaseDetails {
   return { ...empty(VENDOR_NAMES['charlotte-water']), total, ...(Object.values(bill).some(Boolean) ? { bill } : {}) };
 }
 
+const DAY = '(?:\\d{1,2}/\\d{1,2}/\\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.? \\d{1,2}(?:,? \\d{4})?)';
+/** Duke Energy bill notice or PDF. `known`: the owner's listed account numbers; one of them anywhere in the text is the account,
+ *  whatever the layout. Otherwise the number after an "account" label, or "…1234" when only the last digits are shown. */
+function dukeBill(text: string, known: string[]): PurchaseDetails {
+  const flat = text.replace(/\s+/g, ' ');
+  const listed = [...new Set(known.map((k) => k.replace(/\D/g, '')))].filter((d) => d.length >= 8 && new RegExp(`(?<!\\d)${[...d].join('[ -]?')}(?!\\d)`).test(flat));
+  const label = '\\baccount(?: ?(?:number|no\\.?|#))?(?: is)? ?[:#]? ?';
+  const full = flat.match(new RegExp(`${label}(\\d{4}[ -]?\\d{4}[ -]?\\d{4}|\\d{8,11})(?!\\d)`, 'i'))?.[1];
+  const last = flat.match(new RegExp(`${label}(?:\\(?ending (?:in|with) ?:? ?|[x*•.…][x*•.… -]*)(\\d{4,6})(?!\\d)`, 'i'))?.[1];
+  const bill = {
+    customer: '',
+    // Two listed accounts in one email: no telling which community it is for.
+    account: listed.length === 1 ? listed[0] : listed.length ? '' : full ? full.replace(/\D/g, '') : last ? '…' + last : '',
+    due: flat.match(new RegExp(`\\bdue(?: date| on| by)? ?:? ?(${DAY})`, 'i'))?.[1] || '',
+    billed: flat.match(new RegExp(`\\b(?:bill(?:ing)?|statement) date ?:? ?(${DAY})`, 'i'))?.[1] || ''
+  };
+  const amount = (labels: string) => flat.match(new RegExp(`(?<!previous |past )\\b(?:${labels})\\b(?: is| of| on| by|:)? ?(?:${DAY})? ?:? ?\\$ ?(\\d[\\d,]*\\.\\d{2})`, 'i'))?.[1];
+  const total = money(amount('total amount due') || amount('amount due|total due|amount|bill total|current charges'));
+  return { ...empty(VENDOR_NAMES['duke-energy']), total, ...(Object.values(bill).some(Boolean) ? { bill } : {}) };
+}
+
 /** Extract stable invoice facts. A property-style PO is itself the property identifier; otherwise use an address label. */
-export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDetails {
+export function parsePurchase(text: string, vendor: PurchaseVendor, accounts: string[] = []): PurchaseDetails {
   const out = empty(VENDOR_NAMES[vendor]);
   const source = text.replace(/\u0000/g, '').slice(0, 2_000_000);
   if (vendor === 'charlotte-water') return waterBill(source);
+  if (vendor === 'duke-energy') return dukeBill(source, accounts);
   const floorPayment = vendor === 'floor-decor'
     ? source.match(/requesting payment for an order\s*\(\s*([^;)\n]+)(?:;[^)]*)?\)/i)
     : null;
@@ -130,6 +153,9 @@ export function parsePurchase(text: string, vendor: PurchaseVendor): PurchaseDet
 
 export function mergePurchase(...parts: PurchaseDetails[]): PurchaseDetails {
   const first = parts.find((p) => p.vendor) || empty();
-  const order = parts.find((p) => p.order)?.order, bill = parts.find((p) => p.bill)?.bill;
+  const order = parts.find((p) => p.order)?.order, bills = parts.flatMap((p) => p.bill ?? []);
+  const field = (k: keyof UtilityBill) => bills.find((b) => b[k])?.[k] || '';
+  // The PDF can print the whole account number where the email shows only its end.
+  const bill = bills.length ? { customer: field('customer'), account: bills.find((b) => /^\d/.test(b.account))?.account || field('account'), due: field('due'), billed: field('billed') } : undefined;
   return { ...(order ? { order } : {}), ...(bill ? { bill } : {}), vendor: first.vendor, total: parts.find((p) => p.total)?.total || '', po: parts.find((p) => p.po)?.po || '', propertyAddress: parts.find((p) => p.propertyAddress)?.propertyAddress || '' };
 }

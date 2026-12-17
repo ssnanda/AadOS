@@ -10,7 +10,7 @@ import { extractContact } from '$lib/server/lead-contacts';
 import { sendZoho, ZohoResponseError } from '$lib/server/zoho';
 import { rangeUtc, todayIn } from '$lib/calendar/view';
 import { purchaseVendor } from '$lib/server/shared-purchase-parser';
-import { noteShared, parseSharedReceipt, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
+import { noteShared, parseSharedReceipt, refreshShared, sharedDb, sharedSyncState, syncShared } from '$lib/server/shared-sync';
 import * as store from '$lib/server/shared-store';
 import { hasDatabase } from '$lib/server/aados-store';
 import { groupIn, isPaymentBox, isShopBox, layoutOf, PLAIN_PROFILE, profileOf, statusTags, tagKey } from '$lib/shared-groups';
@@ -48,6 +48,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       }
       // Check Zoho for new mail now; answers after 20 s at most (the sync itself carries on).
       case 'sync': { const p = syncShared().catch(() => undefined); await Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]); return json({ ok: true }); }
+      // The Refresh button: everything about one mailbox, or one side's mailboxes, read from Zoho again. Repeat with
+      // `poll` until it is no longer running.
+      case 'refresh': {
+        const group = s(b.group, 40), seen = new Set<string>();
+        const targets = (await store.boxes(await sharedDb(), visible.map((a) => a.id))).filter((x) => (address ? x.address === address && x.accountId === accountId : groupIn(layout, x.name) === group && !seen.has(x.address) && seen.add(x.address)));
+        if (!targets.length) throw new Error('Mailbox not found.');
+        return json(await refreshShared(targets, b.poll === true));
+      }
       // The stored copy: one mailbox (accountId + address) or every shared mailbox, each once.
       case 'feed': {
         const db = await sharedDb(), state = await readState(), tz = state.prefs.timeZone, taken = new Set<string>();
@@ -91,8 +99,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           for (const row of overrides.rows) corrections.set(row.scope_key,row.total);
         }
         const names = new Map(boxes.map((x) => [`${x.accountId}|${x.address}`, x.name])), last = rows[rows.length - 1];
+        // Duke Energy is read automatically only where bills are labelled by account number.
+        const readHere = (m: store.FeedRow) => { const v = purchaseVendor(m.from, m.subject); return Boolean(v) && (v !== 'duke-energy' || Boolean(profileOf(names.get(`${m.accountId}|${m.address}`) ?? '').communityBills)); };
         return json({
-          messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) ?? corrections.get(messageKey(m)) : undefined, supportedReceipt: Boolean(purchaseVendor(m.from, m.subject)), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
+          messages: rows.map((m) => ({ ...m, manualTotal: corrections.size ? corrections.get(receiptInfo(m).correctionKey) ?? corrections.get(messageKey(m)) : undefined, supportedReceipt: readHere(m), box: names.get(`${m.accountId}|${m.address}`) || m.address })), next: more && last ? { at: last.at, id: last.id } : null, tally: counts, unlabeled: unlabeledCount,
           boxes: boxes.map((x) => ({ accountId: x.accountId, address: x.address, tags: x.tags, members: x.members, people: x.people })),
           waiting: first ? -1 : waiting, history: boxes.every((x) => x.walkedAt > 0), errors: [...visible.filter((a) => sharedSyncState().errors[a.id]).map((a) => `${a.email}: ${sharedSyncState().errors[a.id]}`), ...boxes.filter((x) => !x.syncedAt && x.error).map((x) => `${x.name}: ${x.error}`)],
           dayStart: Date.parse(rangeUtc([todayIn(tz)], tz).from)

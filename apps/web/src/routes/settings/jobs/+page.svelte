@@ -28,15 +28,20 @@
     insurance: { scope: 'Insurance · Z-Insurance', steps: ['Check renters and property coverage, insured location, policy number and expiration.', 'Flag ambiguous certificates and unreadable PDFs for review.'] },
     leads: { scope: 'Shared Leads', steps: ['Extract prospect name, email and phone from the message.'] },
     purchases: { scope: ['Shop', ...PAYMENT_BOXES.map(name => name.replace(/(^|-)[a-z]/g, part => part.toUpperCase()))].join(' · '), steps: [
-      'Check unprocessed Lowe’s, Home Depot, Floor & Decor and Charlotte Water emails across all statuses.',
+      'Check unprocessed Lowe’s, Home Depot, Floor & Decor and Charlotte Water emails across all statuses, and Duke Energy in Z-Invoice.',
       'Read email bodies, supported PDFs and Floor & Decor receipt images.',
       'Save totals, POs and property addresses in AadOS. Zoho tags stay unchanged.',
       'Retry failed and Retry missing each target only the selected outcome.'
     ] },
-    shop: { scope: 'Shop only · marketing mail', steps: [
+    shop: { scope: 'Shop · marketing mail, Z-Invoice · AquaTech Visit Summary', steps: [
+      'In Z-Invoice, match subjects that start with AquaTech and contain Visit Summary.',
       'Check promotional subjects and exclude likely receipts and orders.',
-      'Write JUNK to Zoho only when no Shop status is present or previously recorded.',
+      'Write JUNK to Zoho only when no status is present or previously recorded.',
       'All years also checks older messages.'
+    ] },
+    community: { scope: 'Z-Invoice · bills with an account number', steps: [
+      'Match the account number to the list in Settings → Mail & People → Zoho.',
+      'Write the community tag to Zoho. Bills that have a listed community, or had the tag removed by hand, are skipped.'
     ] },
     unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [
       'Exclude messages tagged VERIFIED, JUNK or OLD.',
@@ -87,7 +92,7 @@
   const blocks = [
     { title: 'Mail sync & history', ids: ['shared','labels','history','live','full'] },
     { title: 'Shared mailbox parsers · on open', ids: ['invoice','insurance','leads'] },
-    { title: 'Email enrichment · receipts & Shop tags', ids: ['purchases','shop','unverifiedReceipts'] },
+    { title: 'Email enrichment · receipts & Shop tags', ids: ['purchases','shop','community','unverifiedReceipts'] },
     { title: 'Inbox rules & AI reviews', ids: ['rules','triage','digest'] },
     { title: 'Calendar, contacts & Asana', ids: ['calendar','contacts','asana'] },
     { title: 'Market data', ids: ['finance'] },
@@ -162,7 +167,8 @@
     const shared = batch.some(j => j.id === 'shop');
     const warnings = [
       batch.some(j => j.id === 'unverifiedReceipts') ? 'Recheck every UNVERIFIED Shop email across all years? Only AadOS receipt details will be updated.' : '',
-      shared ? 'Shop marketing tagging writes JUNK tags to Zoho.' : '',
+      shared ? 'Junk tagging writes JUNK tags to Zoho (Shop and Z-Invoice).' : '',
+      batch.some(j => j.id === 'community') ? 'Community tagging writes tags to Zoho.' : '',
       batch.some(j => j.id === 'history') ? 'Reconciliation removes stale local entries.' : '',
       batch.some(j => ['live','rules'].includes(j.id)) ? 'Automatic rules may move mail to Trash.' : ''
     ].filter(Boolean);
@@ -182,7 +188,7 @@
     }
   }
   async function tagAll() {
-    if (pending || !confirm('Tag JUNK in all old Shop email now?\n\nEmails that have or had a status are skipped.')) return;
+    if (pending || !confirm('Tag JUNK in all old Shop and Z-Invoice email now?\n\nEmails that have or had a status are skipped.')) return;
     await send({ids:['shop'], full:true});
   }
   async function runAll() {

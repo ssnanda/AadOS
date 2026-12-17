@@ -1237,6 +1237,28 @@
     await loadBoxes();
     if (!busy && !suggestionDialog?.open && !queuedIds.length && !open && !menu && !picked.length && !searchInfo && !hasFilter && !pageIndex) await loadList();
   }
+  // The Refresh button: a complete sync of the open mailbox (or this side's), then the list again.
+  let refreshing = $state(false);
+  async function refreshNow() {
+    if (refreshing) return;
+    refreshing = true; notice = '';
+    const scope = scopeKey(), name = sel?.name || groupName(group), target = { accountId: sel?.accountId || '', address: sel?.address || '', group };
+    try {
+      let r = await api('refresh', target);
+      while (r.running) r = await api('refresh', { ...target, poll: true });
+      if (r.error) throw new Error(r.error);
+      await loadBoxes();
+      if (scope === scopeKey()) {
+        if (history(tab)) { // the unread counts come from their own list
+          const u = await api('feed', { ...target, unreadOnly: true });
+          if (scope === scopeKey()) unreadList = [...unreadList.filter((m) => !inScope(m)), ...adopt(u.messages)];
+        }
+        if (scope === scopeKey()) await loadList(history(tab) ? cursors : []);
+      }
+      notice = [`${name} refreshed`, r.added ? `${r.added} new` : '', r.removed ? `${r.removed} removed` : '', r.junk ? `${r.junk} tagged JUNK` : '', r.labelled ? `${r.labelled} tagged by account number` : '', ...r.notes].filter(Boolean).join(' · ');
+    } catch (e) { notice = `Refresh failed: ${(e as Error).message}`; }
+    finally { refreshing = false; }
+  }
   onMount(() => {
     window.addEventListener('pagehide',remember);
     void loadBoxes().then(refresh);
@@ -1353,7 +1375,7 @@
           const year = e.currentTarget.value;
           if (/^(19|20)\d{2}$/.test(year)) searchMail(year);
           else if (!year && selectedYear) { filter.from = ''; filter.to = ''; searchMail(); }
-        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button></form>
+        }}><button disabled={loading || (!selectedYear && q.trim().length < 2)}>{loading && q.trim() ? 'Searching…' : 'Search'}</button><button type="button" class:on={showFilters || hasFilter || activeReview} onclick={() => (showFilters = !showFilters)}>Filters</button><button type="button" disabled={refreshing || loadingBoxes} aria-busy={refreshing} title={`Sync ${sel?.name || groupName(group)} with Zoho: new and deleted mail, read status, tags and assignees`} onclick={refreshNow}>{refreshing ? 'Refreshing…' : 'Refresh'}</button></form>
         <div class="switches" role="group" aria-label="View">
         {#each tabs as [t, label, hint] (t)}<button class:on={tab === t && !filter.sender && !filter.junk} aria-pressed={tab === t && !filter.sender && !filter.junk} title={hint} onclick={() => { const reset = !!filter.sender || filter.junk; if (filter.junk) fTag = ''; filter.sender = ''; filter.junk = false; if (reset && t === tab && (shop || !fTag)) void loadList(); else setTab(t); }}>{label}{#if t !== 'all'}<i>{t === 'nolabel' ? (unlabeled ?? '…') : t === 'unread' ? unreadCount : tabCounts[t]}</i>{/if}</button>{/each}{#if sel && norm(sel.name) === 'shop'}<span class="vsep" aria-hidden="true"></span>{#each SHOP_VENDORS as v (v.sender)}<button class:on={tab === 'all' && filter.sender === v.sender} aria-pressed={tab === 'all' && filter.sender === v.sender} title={`All email from ${v.label}`} onclick={() => shopVendor(v.sender)}>{v.label}</button>{/each}<button class:on={filter.junk} aria-pressed={filter.junk} title="Marketing subjects, including emails without a Zoho JUNK tag" onclick={() => shopVendor('', true)}>Junk</button>{/if}</div>
       <div class="paging" role="group" aria-label="Pagination">

@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import * as store from '../src/lib/server/shared-store.ts';
+import { profileOf } from '../src/lib/shared-groups.ts';
 
 // Real PostgreSQL (skipped unless AADOS_TEST_DATABASE_URL names a *_test database). Own schema; the DDL mirrors
 // apps/api/priv/repo/migrations/20261202000001_create_shared_mail.exs.
@@ -24,6 +25,12 @@ after(async () => { if (pool) await pool.end(); });
 const A = { accountId: 'z', address: 'vo@x.com' }, B = { accountId: 'z', address: 'hoa@x.com' };
 const mail = (id: string, at: number, more: Partial<store.StoredMessage> = {}): store.StoredMessage => ({ id, subject: `Subject ${id}`, from: 'Ann <ann@x.com>', to: 'vo@x.com', summary: '100% done', at, unread: true, attachments: false, tags: [], assignees: [], threadCount: 0, ...more });
 const ids = (r: { rows: store.FeedRow[] }) => r.rows.map((m) => m.id);
+
+test('junk rule: matching subjects that never had a status', { skip }, async () => {
+  const J = { accountId: 'j', address: 'j@x.com' }, rule = profileOf('z-invoice').junkSubject!;
+  await store.saveMessages(pool, J.accountId, J.address, [mail('new', 3, { subject: 'AquaTech Pool Service Visit Summary' }), mail('paid', 2, { subject: 'AquaTech Pool Service Visit Summary', tags: ['p'] }), mail('bill', 1, { subject: 'AquaTech invoice' }), mail('reply', 0, { subject: 'Re: AquaTech Pool Service Visit Summary' })], 10);
+  assert.deepEqual((await store.subjectCandidates(pool, J.accountId, J.address, ['p'], rule, 50)).map((m) => m.id), ['new']);
+});
 
 test('shared mailbox copy', { skip }, async () => {
   const T = 10_000_000;

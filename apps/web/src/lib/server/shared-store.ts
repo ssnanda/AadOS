@@ -84,11 +84,12 @@ export async function cachedCount(db: Db, accountId: string, address: string): P
 }
 
 /** Only a complete all-mail snapshot can establish absence. Preserve concurrent updates. */
-export async function reconcileMessages(db: Db, accountId: string, address: string, ids: Set<string>, total: number, start: number) {
-  if (ids.size !== total) return;
-  await db.query(`UPDATE shared_messages SET gone = true, changed_at = $4::bigint
+export async function reconcileMessages(db: Db, accountId: string, address: string, ids: Set<string>, total: number, start: number): Promise<number> {
+  if (ids.size !== total) return 0;
+  const r = await db.query(`UPDATE shared_messages SET gone = true, changed_at = $4::bigint
     WHERE account_id = $1 AND address = $2 AND NOT gone AND seen_at <= $4::bigint AND changed_at < $4::bigint
       AND NOT (message_id = ANY($3::text[]))`, [accountId, address, [...ids], start]);
+  return r.rowCount ?? 0;
 }
 
 /** A full history walk finished: drop stored emails Zoho no longer returned. */
@@ -148,6 +149,9 @@ const NOT_JUNK = `receipt|invoice|order (#|number|confirm|status)|your order|pur
 /** Shop marketing emails that never had a status tag, newest first. */
 export type Window = { from: number; to: number };
 const VENDOR = "(lower(sender) LIKE '%customercare@ci.charlotte.nc.us%' OR lower(sender) ~ 'lowe.?s|homedepot|flooranddecor|floor ?(&|and) ?d[eé]cor' OR lower(subject) ~ 'lowe.?s|home depot|floor ?(&|and) ?d[eé]cor')";
+const DUKE = "(lower(sender) ~ 'duke[ -]?energy' OR lower(subject) ~ 'duke[ -]?energy')";
+/** `bills`: the mailbox labels bills by account number, so Duke Energy is read there too. */
+const vendorSql = (bills: boolean) => (bills ? `(${VENDOR} OR ${DUKE})` : VENDOR);
 // Vendor mail includes promotions. Keep attachments and receipt-like subjects eligible.
 const missingDetails = (promo: number, receipt: number) => `(attachments OR subject !~* $${promo} OR subject ~* $${receipt}) AND (purchase_details->>'outcome' = 'missing' OR
   (attachments AND purchase_details->>'vendor' = 'Home Depot' AND
@@ -158,12 +162,12 @@ const missingDetails = (promo: number, receipt: number) => `(attachments OR subj
    coalesce(purchase_details->>'total','') = '' AND coalesce(purchase_details->>'po','') = '' AND
    coalesce(purchase_details->>'propertyAddress','') = ''))`;
 const MARKETING = 'subject ~* $4 AND subject !~* $5';
-export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window) {
-  const r = await db.query(`SELECT
-    count(*) FILTER (WHERE ${VENDOR})::int AS receipts,
-    count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0)::int AS attempted,
-    count(*) FILTER (WHERE ${VENDOR} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
-    count(*) FILTER (WHERE ${VENDOR} AND (${missingDetails(4, 5)}))::int AS missing,
+export async function backlog(db: Db, accountId: string, address: string, statusIds: string[], range: Window, bills = false) {
+  const vendor = vendorSql(bills), r = await db.query(`SELECT
+    count(*) FILTER (WHERE ${vendor})::int AS receipts,
+    count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0)::int AS attempted,
+    count(*) FILTER (WHERE ${vendor} AND purchase_parsed_at > 0 AND purchase_details->>'outcome' = 'failed')::int AS failures,
+    count(*) FILTER (WHERE ${vendor} AND (${missingDetails(4, 5)}))::int AS missing,
     count(*) FILTER (WHERE ${MARKETING})::int AS promos,
     count(*) FILTER (WHERE ${MARKETING} AND (status_seen OR tags && $3::text[]))::int AS handled
     FROM shared_messages WHERE account_id=$1 AND address=$2 AND NOT gone AND received_at >= $6 AND received_at < $7`,
@@ -177,6 +181,27 @@ export async function shopCandidates(db: Db, accountId: string, address: string,
       AND ${MARKETING} AND received_at >= $6 AND received_at < $7
     ORDER BY received_at DESC LIMIT $8`, [accountId, address, statusIds, JUNK, NOT_JUNK, range?.from ?? 0, range?.to ?? Number.MAX_SAFE_INTEGER, limit]);
   return result.rows;
+}
+/** Emails whose subject matches a mailbox's junk rule and that never had a status, newest first, all years. */
+export async function subjectCandidates(db: Db, accountId: string, address: string, statusIds: string[], like: string, limit: number | null) {
+  const result = await db.query<{ id: string }>(`SELECT message_id AS id FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND NOT status_seen AND NOT (tags && $3::text[]) AND subject ILIKE $4
+    ORDER BY received_at DESC LIMIT $5`, [accountId, address, statusIds, like, limit]);
+  return result.rows;
+}
+/** Bills with an account number that were not labelled by it before, newest first. A label taken off by hand stays off. */
+export async function unlabelledBills(db: Db, accountId: string, address: string): Promise<{ id: string; tags: string[]; account: string }[]> {
+  const r = await db.query(`SELECT message_id AS id, tags, purchase_details->'bill'->>'account' AS account FROM shared_messages
+    WHERE account_id = $1 AND address = $2 AND NOT gone AND coalesce(purchase_details->'bill'->>'account', '') <> '' AND NOT purchase_details ? 'labelled'
+    ORDER BY received_at DESC`, [accountId, address]);
+  return r.rows;
+}
+export async function markLabelled(db: Db, accountId: string, address: string, id: string, tag: string) {
+  await db.query(`UPDATE shared_messages SET purchase_details = purchase_details || jsonb_build_object('labelled', $4::text) WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, tag]);
+}
+/** The account list changed: Duke Energy emails read without finding an account number are read again. */
+export async function rereadBills(db: Db, accountId: string, address: string) {
+  await db.query(`UPDATE shared_messages SET purchase_parsed_at = 0 WHERE account_id = $1 AND address = $2 AND NOT gone AND purchase_parsed_at > 0 AND ${DUKE} AND coalesce(purchase_details->'bill'->>'account', '') = ''`, [accountId, address]);
 }
 /** Remember which emails have had a status, so one taken off by hand is not put back by the next run. */
 export async function markStatusSeen(db: Db, accountId: string, address: string, statusIds: string[]) {
@@ -220,17 +245,17 @@ export async function unverifiedReceipts(db: Db, accountId: string, address: str
 const OUTDATED = `(lower(sender) LIKE '%lowes.com%' AND subject ILIKE '%receipt%' AND coalesce(purchase_details->>'total','') IN ('','$0.00')
   AND coalesce((purchase_details->>'parser')::int, 0) < $6::int)`;
 export type PurchaseCandidate = { id: string; subject: string; from: string; attachments: boolean };
-export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing', parser = 0): Promise<PurchaseCandidate[]> {
+export async function purchaseCandidates(db: Db, accountId: string, address: string, range: Window, limit: number, retry?: 'failed' | 'missing', parser = 0, bills = false): Promise<PurchaseCandidate[]> {
   const r = await db.query(`SELECT message_id, subject, sender, attachments FROM shared_messages
     WHERE account_id = $1 AND address = $2 AND NOT gone
       AND ${retry === 'missing' ? missingDetails(6, 7) : retry ? "purchase_details->>'outcome' = 'failed'" : `(purchase_parsed_at = 0 OR ${OUTDATED})`} AND received_at >= $4 AND received_at < $5
-      AND ${VENDOR}
+      AND ${vendorSql(bills)}
     ORDER BY purchase_parsed_at ASC, received_at DESC LIMIT $3::int`, [accountId, address, limit, range.from, range.to, ...(retry === 'missing' ? [JUNK, NOT_JUNK] : retry ? [] : [parser])]);
   return r.rows.map((m) => ({ id: m.message_id, subject: m.subject, from: m.sender, attachments: m.attachments }));
 }
 
 export async function savePurchase(db: Db, accountId: string, address: string, id: string, purchase: PurchaseDetails, parsedAt = Date.now()) {
-  await db.query(`UPDATE shared_messages SET purchase_details = $4::jsonb, purchase_parsed_at = $5::bigint
+  await db.query(`UPDATE shared_messages SET purchase_details = $4::jsonb || CASE WHEN purchase_details ? 'labelled' THEN jsonb_build_object('labelled', purchase_details->'labelled') ELSE '{}'::jsonb END, purchase_parsed_at = $5::bigint
     WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(purchase), parsedAt]);
 }
 
