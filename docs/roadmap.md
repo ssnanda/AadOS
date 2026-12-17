@@ -427,3 +427,10 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] Web + app Dashboard: today's lunch until 4 PM, then the next day's (Monday's over a weekend)
 - [~] App: lunch card, red order reminder, and iPhone alerts at 4 PM (next day) and 6 AM (same day), scheduled on the phone
 - [ ] Check the order parser against a real orgsonline.org email (built on assumed layouts)
+
+### Purge keeps local email data (2026-12-17)
+- [~] Purge emails / Clear data keep what was set in AadOS (Handled, Posted, Dispute, Not sure, coupons and gift cards, follow-up, importance, reviewed, categories, opened, lead contact and AJOps lead id) and put it back when the email syncs again (`mailMarks`, lib/server/mail-marks.ts); emails removed in AadOS stay removed
+
+### Email reader matches Gmail (2026-12-17)
+- [~] Web: bare web addresses in an email are clickable, and logos sized only by height keep their size (`lib/email-html.ts`, Emails and shared mailboxes)
+- [ ] App: same two fixes in `email/body_view.dart`

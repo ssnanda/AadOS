@@ -9,6 +9,7 @@
   import MailRowIcon from '$lib/components/MailRowIcon.svelte';
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
+  import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
   import { SHARED_GROUPS, INSURANCE_STATUSES, INSURANCE_TAGS, mailboxParser, groupIn, guessPlaces, isPaymentBox, PAYMENT_STATUSES, PAYMENT_TAGS, SHOP_DEFAULT, SHOP_STATUSES, SHOP_TAGS, sortBoxes, tagKey as tagNameKey } from '$lib/shared-groups';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
@@ -69,7 +70,7 @@
   };
   const when = (ms: number) => ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
   const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
-  const doc = (b: { html: string; text: string }) => { const raw = b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`; const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}img{max-width:100%;height:auto}mark{background:#ffe066}</style>${marked}`; };
+  const doc = (b: { html: string; text: string }) => { const raw = linkify(b.html || `<pre style="white-space:pre-wrap;font:inherit">${esc(b.text)}</pre>`); const marked = findTerm.trim().length > 1 ? raw.replace(/(^|>)([^<]+)/g, (_m, a, t) => a + t.replace(new RegExp(findTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x: string) => `<mark>${x}</mark>`)) : raw; return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#29344c;word-break:break-word}${EMAIL_IMG_CSS}mark{background:#ffe066}</style>${marked}`; };
   // Other recipients (the mailbox itself is already shown).
   const toLabel = (m: Msg) => { const l = [...new Set((m.to.match(/[\w.+'-]+@[\w.-]+\.[a-z]{2,}/gi) || []).map((x) => x.toLowerCase()))].filter((x) => x !== m.address); return l.length ? `To ${l[0]}${l.length > 1 ? ` +${l.length - 1}` : ''}` : ''; };
 

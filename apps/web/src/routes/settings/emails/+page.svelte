@@ -175,11 +175,9 @@
   <form method="POST" action="?/purgeAccountData" onsubmit={submitPurge}>
     <h2 id="purge-title">Purge emails from AadOS?</h2>
     <strong>{purgeAccount?.email ?? 'All accounts'}</strong>
-    <p>This clears local email copies. Your provider’s mailbox and the separate shared mailbox cache stay unchanged.</p>
+    <p>This clears local email copies. Your provider’s mailbox and the separate shared mailbox cache stay unchanged. Everything you set on emails in AadOS is kept and returns when they sync again.</p>
     {#if purgeAccount}
       <input type="hidden" name="id" value={purgeAccount.id}>
-    {:else}
-      <p>Sync history and dismissed email records will reset. Previously dismissed emails may return.</p>
     {/if}
     <label>Type <b>PURGE</b> to confirm
       <input name="confirmation" bind:value={confirmation} autocomplete="off" spellcheck="false" required pattern="PURGE" disabled={purging}>
