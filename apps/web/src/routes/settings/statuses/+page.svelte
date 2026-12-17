@@ -88,7 +88,10 @@
             </div>
           {/each}
           <div class="pick"><h3>Tick to add</h3><input bind:value={find} placeholder="Find a tag" aria-label="Find a tag" onkeydown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}><button type="button" title="A status that is not in the list" onclick={() => current.rows.push(blank(current.rows.length))}>+ New</button></div>
-          <div class="choices">{#each choices as c (c.key)}<label title={c.zoho ? 'Zoho tag of this mailbox' : 'Status of another mailbox. Its tag is created here on first use.'}><input type="checkbox" checked={false} onchange={() => tickOn(c)}><i style:background={c.color}></i>{c.name}</label>{:else}<p>No other tags.</p>{/each}</div>
+          {#each [{ title: `Zoho tags of ${current.box}`, list: choices.filter((c) => c.zoho) }, { title: 'From other mailboxes', list: choices.filter((c) => !c.zoho) }].filter((g) => g.list.length) as g (g.title)}
+            <h4>{g.title}</h4>
+            <div class="choices">{#each g.list as c (c.key)}<label title={c.zoho ? undefined : 'Its tag is created in this mailbox on first use.'}><input type="checkbox" checked={false} onchange={() => tickOn(c)}><i style:background={c.color}></i>{c.name}</label>{/each}</div>
+          {:else}<p>No other tags.</p>{/each}
         {:else}<p>Add a mailbox to start.</p>{/if}
       </section>
     </div>
@@ -109,7 +112,7 @@
   input[type=color]{width:44px;height:30px;border:1px solid #dbe1eb;border-radius:7px;padding:2px;background:#fff;cursor:pointer}
   .name{box-sizing:border-box;width:100%;border:1px solid #dbe1eb;border-radius:7px;padding:6px 9px;font:inherit;font-size:13px;font-weight:700;background:#fff}
   button{border:1px solid #d9dfeb;background:#fff;border-radius:7px;padding:6px 12px;font-size:13px;cursor:pointer}button:disabled{opacity:.5;cursor:default}
-  .pick{display:flex;align-items:center;gap:8px;margin:14px 0 8px;border-top:1px solid #eef1f6;padding-top:12px}h3{margin:0;font-size:13px}.pick input{border:1px solid #dbe1eb;border-radius:7px;padding:5px 9px;font:inherit;font-size:13px}
+  .pick{display:flex;align-items:center;gap:8px;margin:14px 0 8px;border-top:1px solid #eef1f6;padding-top:12px}h3{margin:0;font-size:13px}h4{margin:10px 0 2px;font-size:11px;color:#6f7b90}.pick input{border:1px solid #dbe1eb;border-radius:7px;padding:5px 9px;font:inherit;font-size:13px}
   .choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:360px;overflow:auto}.choices label{display:flex;align-items:center;gap:7px;padding:4px 2px;font-size:13px;cursor:pointer;overflow-wrap:anywhere}.choices i{flex:none;width:10px;height:10px;border-radius:3px}
   .save{background:#3157de;border-color:#3157de;color:#fff;font-weight:600}
   @media(max-width:720px){.cols{grid-template-columns:1fr}}

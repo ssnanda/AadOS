@@ -22,7 +22,7 @@
 #
 # Default for pending edits: match the current version when releasing only the
 # older surface. Otherwise bump patch. --bump overrides the catch-up rule.
-# Rules: ../aados-rules (your clone of the private repository in Settings → GitHub) is pulled first, so rules.json
+# Rules: ../aados-rules (clone of the private repository in Settings → GitHub) is cloned or pulled first, so rules.json
 # on this Mac is current. It stays outside this public repository. Elsewhere: AADOS_RULES_DIR=/path
 # Logs: build/release/<timestamp>/
 
@@ -117,9 +117,19 @@ for t in "$LIVE_TAG" "$IPA_TAG"; do
 done
 
 # Newer Parsing Logic and Statuses from GitHub. Never stops a release: the app keeps its own copy and syncs by itself.
-pull_rules() { # → one line for under the table; nothing without a clone
-  [[ -e "$RULES_DIR/.git" ]] || return 0
-  local before after
+pull_rules() { # → one line for under the table
+  local before after url heads
+  if [[ ! -e "$RULES_DIR/.git" ]]; then
+    [[ -e "$RULES_DIR" ]] && { note "Rules not cloned: $RULES_DIR exists and is not a git clone"; return 0; }
+    url="$(git remote get-url origin 2>/dev/null)"; url="${url%/*}/aados-rules.git"   # beside AadOS on GitHub
+    if ! heads="$(GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 20 git ls-remote --heads "$url" </dev/null 2>/dev/null)"; then
+      note "Rules not cloned: no access to $url"
+    elif [[ -z "$heads" ]]; then note 'Rules repository is empty: connect it in AadOS, Settings → GitHub'
+    elif GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 60 git clone --quiet "$url" "$RULES_DIR" </dev/null >/dev/null 2>&1; then
+      printf '  %s✓%s Rules cloned from GitHub · %s\n' "$G" "$N" "$RULES_DIR"
+    else note "Rules not cloned. Check: git clone $url $RULES_DIR"; fi
+    return 0
+  fi
   before="$(git -C "$RULES_DIR" rev-parse HEAD 2>/dev/null)"
   if ! GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV or exit 127' 20 \
     git -C "$RULES_DIR" pull --quiet --ff-only </dev/null >/dev/null 2>&1; then

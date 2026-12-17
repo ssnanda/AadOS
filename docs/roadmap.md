@@ -463,5 +463,6 @@ Keep scope small: deliver useful inbox access before extending to household task
 
 ### Rules in GitHub (2026-12-17)
 - [~] Settings → GitHub: Parsing Logic and Statuses kept as `rules.json` in a separate private repository. Every save is committed, every copy of AadOS checks for changes every 5 minutes (job "Sync Parsing Logic and Statuses with GitHub"), older versions can be restored. A repository that is not private is refused. Waiting on verification
-- [~] `release-all.sh` pulls the local clone (`../aados-rules`) before the release table
+- [~] `release-all.sh` clones or pulls the local copy (`../aados-rules`) before the release table
+- [~] Statuses: the tick list shows the mailbox's own Zoho tags apart from other mailboxes' statuses, and no built-in status that is a tag nowhere in Zoho. Waiting on verification
 - [ ] Other settings in the same file (Rules, Views)

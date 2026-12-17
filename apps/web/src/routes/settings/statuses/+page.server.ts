@@ -8,7 +8,7 @@ import { runEnrichment, sharedDb } from '$lib/server/shared-sync';
 import { rulesSaved } from '$lib/server/rules-sync';
 
 /** Every shared mailbox: its statuses now, the starting ones, and what can be ticked: its Zoho tags (without Parsing Logic's)
- *  and the statuses of every mailbox. */
+ *  and the statuses of every mailbox. A built-in status that is a Zoho tag nowhere is left out (QUOTE when Zoho has QUOTES). */
 async function mailboxes(state: AadOSState) {
   const own = profilesOf(state.statusRules), found = new Map<string, Map<string, { name: string; color: string }>>((state.statusRules ?? []).map((r) => [r.box, new Map()]));
   try {
@@ -18,10 +18,11 @@ async function mailboxes(state: AadOSState) {
       found.set(b.name, tags);
     }
   } catch { /* no stored mailboxes: the saved lists still show */ }
-  const rules = boxRules(state), known = [...found.keys()].flatMap((n) => [...own(n).statuses, ...profileOf(n).statuses]).filter((t) => t.key !== SHOP_DEFAULT);
+  const rules = boxRules(state), real = new Set([...[...found.values()].flatMap((tags) => [...tags.keys()]), ...(state.statusRules ?? []).flatMap((r) => r.statuses.map((t) => t.key))]);
+  const known = [...found.keys()].flatMap((n) => [...own(n).statuses, ...profileOf(n).statuses]).filter((t) => t.key !== SHOP_DEFAULT && real.has(t.key));
   return [...found].map(([name, tags]) => {
     const base = profileOf(name), parsed = new Set((ruleOf(name, rules)?.list ?? []).map((c) => tagKey(c.tag)));
-    const list = new Map([...own(name).statuses, ...base.statuses, ...known].reverse().map((t) => [t.key, { key: t.key, name: t.name, color: t.color, zoho: false }]));
+    const list = new Map([...own(name).statuses, ...known].reverse().map((t) => [t.key, { key: t.key, name: t.name, color: t.color, zoho: false }]));
     for (const [k, t] of tags) if (!parsed.has(k)) list.set(k, { key: k, name: t.name, color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color.toLowerCase() : '#6b7280', zoho: true });
     return { name, statuses: own(name).statuses, start: base.statuses, locked: base.locked ?? [], computed: base.computed ?? '', choices: [...list.values()].sort((a, b) => a.name.localeCompare(b.name)) };
   })
