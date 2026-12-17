@@ -39,8 +39,8 @@
       'Write JUNK to Zoho only when no status is present or previously recorded.',
       'All years also checks older messages.'
     ] },
-    community: { scope: 'Mailboxes chosen in Settings → General → Parsing Logic', steps: [
-      'Match the account number to the list in Settings → General → Parsing Logic.',
+    community: { scope: 'Mailboxes chosen in Settings → Parsing Logic', steps: [
+      'Match the account number to the list in Settings → Parsing Logic.',
       'Write the community tag to Zoho. A consolidated statement gets every community on it. Single bills that have a listed community, or had the tag removed by hand, are skipped.'
     ] },
     unverifiedReceipts: { scope: 'Shop only · UNVERIFIED', steps: [

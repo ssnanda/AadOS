@@ -589,7 +589,7 @@
   // Bulk: tick emails, then act on them all (one Zoho call per email, four at a time).
   let picked = $state<string[]>([]), busy = $state(false);
   const pickedMsgs = $derived.by(() => { const all = new Map(msgs.map((m) => [m.id, m])); return picked.map((id) => all.get(id)).filter((m): m is Msg => Boolean(m)); });
-  const canParse = (m: Msg) => norm(m.box) === 'shop' || isPaymentBox(m.box) || Boolean(m.supportedReceipt); // supportedReceipt: also bills in mailboxes chosen in Parsing Logic
+  const canParse = (m: Msg) => norm(m.box) === 'shop' || isPaymentBox(m.box) || Boolean(m.supportedReceipt); // supportedReceipt: also bills in mailboxes with Parsing Logic
   let parseProgress = $state('');
   async function parseSelected() {
     if (busy || !pickedMsgs.length) return;

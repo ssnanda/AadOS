@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommunities, communityFor, labelsBills, splitAccounts } from '../src/lib/community-accounts.ts';
+import { boxRules, checkCommunities, checkRules, communityFor, ruleOf, splitAccounts } from '../src/lib/community-accounts.ts';
 
 // Invented account numbers.
 test('pasted numbers: commas, lines, spaces, duplicates', () => {
@@ -19,9 +19,14 @@ test('account number to community', () => {
   assert.equal(communityFor('…4000', list), 'BB');
   assert.equal(communityFor('…3000', list), '', 'fits two communities');
 });
-test('mailboxes the rule applies to', () => {
-  assert.equal(labelsBills('Z-Invoice'), true, 'z-invoice until the owner chooses');
-  assert.equal(labelsBills('invoice'), false);
-  assert.equal(labelsBills('Mallard  Forest', ['mallard forest', 'Mallard Forest']), true);
-  assert.equal(labelsBills('z-invoice', []), false, 'an empty choice turns it off');
+test('each mailbox has its own list', () => {
+  const one = [{ tag: 'AA', accounts: ['100020003000'] }], two = [{ tag: 'BB', accounts: ['100020003000'] }];
+  assert.deepEqual(boxRules({ communityAccounts: one }), [{ box: 'z-invoice', list: one }], 'the list saved before mailboxes could be chosen');
+  assert.deepEqual(boxRules({ communityAccounts: one, communityBoxes: ['hoa', 'VO'] }).map((r) => [r.box, r.list]), [['hoa', one], ['VO', one]]);
+  assert.deepEqual(boxRules({ parsingRules: [], communityAccounts: one }), [], 'removing every mailbox turns it off');
+  const { rules } = checkRules([{ box: 'Z-Invoice', list: one }, { box: 'z-invoice', list: two }, { box: 'Mallard Forest', list: two }, { box: '' }]);
+  assert.deepEqual(rules.map((r) => r.box), ['Z-Invoice', 'Mallard Forest']);
+  assert.equal(communityFor('100020003000', ruleOf('mallard  forest', rules)!.list), 'BB');
+  assert.equal(ruleOf('invoice', rules), undefined);
+  assert.match(checkRules([{ box: 'hoa', list: [{ tag: 'Paid', accounts: [] }] }], () => ['paid']).error, /^hoa: /);
 });

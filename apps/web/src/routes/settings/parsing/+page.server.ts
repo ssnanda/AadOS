@@ -1,0 +1,35 @@
+import { fail, type Actions } from '@sveltejs/kit';
+import type { PageServerLoad } from './$types';
+import { readState, updateState } from '$lib/server/aados-store';
+import { boxRules, checkRules } from '$lib/community-accounts';
+import { profileOf, statusTags, tagKey } from '$lib/shared-groups';
+import { boxes } from '$lib/server/shared-store';
+import { communitiesChanged, sharedDb } from '$lib/server/shared-sync';
+
+const start = () => void communitiesChanged().catch((e) => console.warn('[aados] community labels:', e instanceof Error ? e.message : e));
+
+export const load: PageServerLoad = async () => {
+  const state = await readState(), found = new Map<string, Set<string>>();
+  try {
+    for (const b of await boxes(await sharedDb(), state.accounts.filter((a) => a.provider === 'zoho').map((a) => a.id))) {
+      const tags = found.get(b.name) ?? new Set<string>(), statuses = statusTags(profileOf(b.name));
+      for (const t of b.tags) if (!statuses.includes(tagKey(t.name))) tags.add(t.name);
+      found.set(b.name, tags);
+    }
+  } catch { /* no stored mailboxes: the saved rules still show */ }
+  return { rules: boxRules(state), boxes: [...found].map(([name, tags]) => ({ name, tags: [...tags].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => a.name.localeCompare(b.name)) };
+};
+
+export const actions: Actions = {
+  save: async ({ request }) => {
+    let raw: unknown;
+    try { raw = JSON.parse(String((await request.formData()).get('rules') || '')); } catch { raw = null; }
+    if (!Array.isArray(raw)) return fail(400, { error: 'Bad parsing rules.' });
+    const { rules, error } = checkRules(raw, (box) => profileOf(box).statuses.flatMap((x) => [x.key, x.name.toLowerCase()]));
+    if (error) return fail(400, { error });
+    await updateState((state) => { state.parsingRules = rules; });
+    start();
+    return { rules };
+  },
+  run: async () => { start(); return { started: true }; }
+};

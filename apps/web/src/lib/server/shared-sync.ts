@@ -8,7 +8,7 @@ import { busyReason, memoryPressureReason } from './pipeline-scheduler';
 import { createSharedTag, sharedMeta, tagShared, sharedAttachmentBytes, sharedAttachments, sharedBody, sharedBoxes, sharedLabels, sharedMessages, sharedPeople, sharedTags, type SharedBox } from './zoho-shared';
 import { extractText } from './documents/extract';
 import { isPaymentBox, profileOf, SHOP_STATUSES, SHOP_TAGS, statusTags, tagKey } from '$lib/shared-groups';
-import { checkCommunities, communityFor, labelsBills } from '$lib/community-accounts';
+import { boxRules, communityFor, ruleOf } from '$lib/community-accounts';
 import { PARSER_VERSION, depotPdf, mergePurchase, parsePurchase, pdfLines, purchaseVendor, readableEmailText, VENDOR_NAMES, type PurchaseDetails } from './shared-purchase-parser';
 import * as store from './shared-store';
 
@@ -70,8 +70,8 @@ export async function refreshShared(targets: { accountId: string; address: strin
           await runEnrichment('shop', true, false, undefined, new Set(junk));
           if (status('shop').started >= began) state.junk = status('shop').junk;
         }
-        const chosen = (await readState()).communityBoxes;
-        if (boxes.some((b) => labelsBills(b.name, chosen))) {
+        const rules = boxRules(await readState());
+        if (boxes.some((b) => ruleOf(b.name, rules))) {
           await runEnrichment('community', true, false, undefined, only);
           if (status('community').started >= began) state.labelled = status('community').done;
         }
@@ -209,7 +209,7 @@ export function enrichmentProgress(): Promise<Backlogs> {
   return cached.value;
 }
 /** What the receipt job reads in a mailbox: receipts in Shop and the invoice mailboxes, utility bills where the owner wants them labelled. */
-export const readsIn = (state: AadOSState, name: string): store.Reads => ({ receipts: isShop(name) || isPaymentBox(name), bills: labelsBills(name, state.communityBoxes) });
+export const readsIn = (state: AadOSState, name: string): store.Reads => ({ receipts: isShop(name) || isPaymentBox(name), bills: Boolean(ruleOf(name, boxRules(state))) });
 async function readBacklogs() {
   const db = await sharedDb(), state = await readState(), range = yearWindow(state);
   const purchases = { total: 0, done: 0, failures: 0, missing: 0 }, shop = { total: 0, done: 0 };
@@ -303,7 +303,7 @@ export async function parseSharedReceipt(state: AadOSState, account: MailAccount
   if (vendor) {
     try {
       const body = await sharedBody(state, account, address, id, message);
-      const accounts = (state.communityAccounts ?? []).flatMap((c) => c.accounts);
+      const accounts = boxRules(state).flatMap((r) => r.list.flatMap((c) => c.accounts));
       const parts = [parsePurchase(readableEmailText(body.html || '', body.text || ''), vendor, accounts)];
       // The email had all of it: no need for the PDF.
       const whole = vendor === 'duke-energy' && Boolean(parts[0].total) && /^\d/.test(parts[0].bill?.account ?? '');
@@ -489,12 +489,13 @@ export async function runEnrichment(id: 'shop' | 'purchases' | 'community', manu
 async function tagCommunities(only?: Set<string>) {
   const db = await sharedDb();
   await withAccounts(async (state, accounts) => {
-    const { list } = checkCommunities(state.communityAccounts), names = new Set(list.map((c) => tagKey(c.tag))), deadline = Date.now() + BUDGET;
+    const rules = boxRules(state), listOf = (b: store.StoredBox) => ruleOf(b.name, rules)?.list ?? [], filled = rules.some((r) => r.list.length), deadline = Date.now() + BUDGET;
     const work: { account: MailAccount; b: store.StoredBox; id: string; names: string[]; labelled: string[]; several: boolean }[] = [];
-    let reason = !list.length ? 'No account numbers in Settings' : state.communityBoxes && !state.communityBoxes.length ? 'No mailboxes chosen in Settings' : 'No new bills to label';
-    const listedIn = (b: store.StoredBox) => b.tags.filter((t) => names.has(tagKey(t.name))).map((t) => t.id);
-    if (list.length) for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
-      if (!labelsBills(b.name, state.communityBoxes) || (only && !only.has(`${account.id}|${b.address}`))) continue;
+    let reason = filled ? 'No new bills to label' : 'No account numbers in Settings → Parsing Logic';
+    const listedIn = (b: store.StoredBox) => { const names = new Set(listOf(b).map((c) => tagKey(c.tag))); return b.tags.filter((t) => names.has(tagKey(t.name))).map((t) => t.id); };
+    if (filled) for (const account of accounts) for (const b of await store.boxes(db, [account.id])) {
+      const list = listOf(b);
+      if (!list.length || (only && !only.has(`${account.id}|${b.address}`))) continue;
       if (!account.canSend) { reason = 'Zoho changes disabled'; continue; }
       const listed = listedIn(b);
       for (const row of await store.accountBills(db, account.id, b.address)) {
@@ -549,8 +550,8 @@ async function tagCommunities(only?: Set<string>) {
 }
 /** Settings saved Parsing Logic, or its Run now: read the bills it may now recognise, then label. Runs in the background. */
 export async function communitiesChanged() {
-  const db = await sharedDb(), state = await readState();
-  for (const b of await store.boxes(db, zohoAccounts(state).map((a) => a.id))) if (labelsBills(b.name, state.communityBoxes)) await store.rereadBills(db, b.accountId, b.address);
+  const db = await sharedDb(), state = await readState(), rules = boxRules(state);
+  for (const b of await store.boxes(db, zohoAccounts(state).map((a) => a.id))) if (ruleOf(b.name, rules)) await store.rereadBills(db, b.accountId, b.address);
   await runEnrichment('community', true);
   await runEnrichment('purchases', true);
   await runEnrichment('community', true);

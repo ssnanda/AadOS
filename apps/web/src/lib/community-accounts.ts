@@ -1,16 +1,17 @@
-// Settings → General → Parsing Logic: which community tag a bill gets in Zoho, by its account number, and in which shared
-// mailboxes. The owner's list is kept in AadOSState.communityAccounts (mailboxes: communityBoxes), never in code (this
-// repository is public). Pure, so it is unit-tested with `node --test`.
+// Settings → Parsing Logic: in which shared mailboxes a bill gets a community tag in Zoho, by its account number. Each mailbox
+// has its own list. The owner's lists are kept in AadOSState.parsingRules, never in code (this repository is public). Pure, so
+// it is unit-tested with `node --test`.
 export type CommunityAccounts = { tag: string; accounts: string[] };
+export type BoxRule = { box: string; list: CommunityAccounts[] };
 
 const boxKey = (v: string) => v.toLowerCase().replace(/\s+/g, ' ').trim();
-/** Names of the mailboxes the rule applies to; z-invoice until the owner chooses. An empty choice turns the rule off. */
-export function billBoxes(saved?: unknown): string[] {
-  if (!Array.isArray(saved)) return ['z-invoice'];
-  const seen = new Set<string>();
-  return saved.map((n) => String(n).trim().slice(0, 120)).filter((n) => n && !seen.has(boxKey(n)) && seen.add(boxKey(n))).slice(0, 200);
+/** What is saved. Up to v0.2.49 one list (communityAccounts) served every chosen mailbox (communityBoxes, unset = z-invoice):
+ *  each of those starts with that list. */
+export function boxRules(state: { parsingRules?: BoxRule[]; communityAccounts?: CommunityAccounts[]; communityBoxes?: string[] }): BoxRule[] {
+  return state.parsingRules ?? (state.communityBoxes ?? ['z-invoice']).map((box) => ({ box, list: state.communityAccounts ?? [] }));
 }
-export const labelsBills = (boxName: string, saved?: unknown) => billBoxes(saved).some((n) => boxKey(n) === boxKey(boxName));
+/** The rule of a mailbox, by its name. */
+export const ruleOf = (boxName: string, rules: BoxRule[]) => rules.find((r) => boxKey(r.box) === boxKey(boxName));
 
 export const digitsOf = (v: string) => v.replace(/\D/g, '');
 
@@ -29,7 +30,7 @@ export function checkCommunities(raw: unknown, reserved: string[] = []): { list:
     const tag = String(row?.tag ?? '').trim().slice(0, 60), accounts = splitAccounts((Array.isArray(row?.accounts) ? row.accounts : []).map(String).join(','));
     if (!tag && !accounts.length) continue;
     if (!tag) return bad('Name the tag for every list of account numbers.');
-    if (reserved.includes(tag.toLowerCase())) return bad(`${tag} is an invoice status, not a community.`);
+    if (reserved.includes(tag.toLowerCase())) return bad(`${tag} is a status, not a community.`);
     if (list.some((x) => x.tag.toLowerCase() === tag.toLowerCase())) return bad(`${tag} is listed twice.`);
     for (const a of accounts) {
       const d = digitsOf(a);
@@ -40,6 +41,19 @@ export function checkCommunities(raw: unknown, reserved: string[] = []): { list:
     list.push({ tag, accounts });
   }
   return { list, error: '' };
+}
+
+/** Every mailbox's list made safe to store, or what is wrong and where. `reserved`: a mailbox's status tags, lower case. */
+export function checkRules(raw: unknown, reserved: (box: string) => string[] = () => []): { rules: BoxRule[]; error: string } {
+  const rules: BoxRule[] = [];
+  for (const row of Array.isArray(raw) ? raw.slice(0, 200) : []) {
+    const box = String(row?.box ?? '').trim().slice(0, 120);
+    if (!box || ruleOf(box, rules)) continue;
+    const { list, error } = checkCommunities(row.list, reserved(box));
+    if (error) return { rules: [], error: `${box}: ${error}` };
+    rules.push({ box, list });
+  }
+  return { rules, error: '' };
 }
 
 /** The community tag for a bill's account number ('' = none). A bill may show only the last digits ("…5678"): those count
