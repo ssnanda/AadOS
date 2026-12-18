@@ -450,7 +450,10 @@ class SharedListScreenState extends State<SharedListScreen> {
     final next = _shopBox ? 'all' : _openView();
     if (next == _tab) return;
     _setTab(next);
+    if (next == 'all' && !_shopBox && _firstRed.isNotEmpty && _fTag.isEmpty) _pickTile(tag: _firstRed);
   }
+  /// The mailbox's first red status ('' = none).
+  String get _firstRed => _box == null ? '' : _boxStatuses.keys.firstWhere(_redKeys(_box!.name).contains, orElse: () => '');
   bool get _insuranceBox => _box != null && _isInsurance(_box!.name);
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
   Map<String, ({String label, String hex})> get _boxStatuses => _box == null ? const {} : _statusesFor(_box!.name);
@@ -652,8 +655,8 @@ class SharedListScreenState extends State<SharedListScreen> {
       _unread = [];
       // Shop opens on Unread, else All; every other mailbox on its first view with mail (_openView).
       _tab = _shopBox ? (_boxRow?.unread == 0 ? 'all' : 'unread') : _openView();
-      final defaultUnpaid = _paymentBox && _tab == 'all';
-      _fTag = _shopBox ? _unsetKey : defaultUnpaid && _boxStatuses.containsKey('unpaid') ? 'unpaid' : ''; // Shop opens on UNVERIFIED
+      // Shop opens on UNVERIFIED; another mailbox opening on All has its first red status (UNPAID) selected.
+      _fTag = _shopBox ? _unsetKey : _tab == 'all' ? _firstRed : '';
       _fWho = '';
       _allMsgs.clear();
       _next = null;
@@ -1242,8 +1245,12 @@ class SharedListScreenState extends State<SharedListScreen> {
     final box = _box;
     final tags = _tagsFor(box == null ? _meta.keys : ['${box.accountId}|${box.address}']);
     final statuses = _allStatuses(_shopBox ? const [] : tags, _boxStatuses);
-    // All sits before PAID in insurance, and leads the row in a mailbox that only has the owner's statuses.
-    final allBefore = _shopBox || _paymentBox ? null : _insuranceBox && _boxStatuses.containsKey('paid') ? 'paid' : _boxStatuses.keys.firstOrNull;
+    // Red statuses come first and All follows the last of them; otherwise All sits before PAID in insurance, and leads the
+    // row in a mailbox that only has the owner's statuses (allBefore on the web).
+    final keys = _boxStatuses.keys.toList(), reds = box == null ? const <String>{} : _redKeys(box.name);
+    final lastRed = keys.lastIndexWhere(reds.contains);
+    final afterRed = lastRed >= 0 && lastRed + 1 < keys.length ? keys[lastRed + 1] : null;
+    final allBefore = _shopBox ? null : afterRed ?? (_paymentBox ? null : _insuranceBox && _boxStatuses.containsKey('paid') ? 'paid' : keys.firstOrNull);
     final secondary = tags;
     final tagN = <String, int>{}, whoN = <String, int>{};
     var none = 0, rest = 0;

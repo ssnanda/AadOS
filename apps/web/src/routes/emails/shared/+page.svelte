@@ -10,7 +10,7 @@
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
-  import { SHARED_GROUPS, hidesAtZero, needsYou, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, firstRed, hidesAtZero, needsYou, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
   import { communitiesNamed, ruleOf } from '$lib/community-accounts';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
@@ -198,6 +198,8 @@
     if (pos) restore(pos.view);
     // Nothing unread: there is no Unread view to open.
     if (!history(tab) && !boxUnread) { tab = openView(); defaulted = true; }
+    // Opening on All mail: the first red status (UNPAID) is selected.
+    if (!opens && tab === 'all' && (!pos || defaulted)) fTag = firstRed(profile);
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -527,13 +529,15 @@
   // Last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
     if (history(tab) || !hidesAtZero(profile, tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
-    untrack(() => { setTab(openView()); defaulted = true; });
+    untrack(openNext);
   });
   // Every email has a status: No Status hides and the next view with mail opens.
   $effect(() => {
     if (tab !== 'nolabel' || !hidesAtZero(profile, tab) || unlabeled !== 0 || !loaded || loading || loadingBoxes || open || menu || busy || searchInfo || hasFilter) return;
-    untrack(() => { setTab(openView()); defaulted = true; });
+    untrack(openNext);
   });
+  /** The next view with mail; on All mail with the first red status selected. */
+  function openNext() { setTab(openView()); defaulted = true; const red = tab === 'all' ? firstRed(profile) : ''; if (red && !fTag) setFilter(fWho, red); }
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
   function changePage(direction: -1 | 1) {
     if (loading || (direction === 1 ? !hasNextPage : !pageIndex)) return;
@@ -1453,7 +1457,7 @@
         {#if loaded && profile.statuses.length}<div class="switches" role="group" aria-label="Status">
           {#each profile.statuses as t (t.key)}
             {#if t.key === profile.allBefore}{@const on = !fTag && !filter.junk && (!profile.viewClearsStatus || tab === 'all')}<button class:on={on} aria-pressed={on} title={shop ? 'Clear all filters and show individual emails' : profile.viewClearsStatus ? 'Every status, read and unread' : 'All statuses'} onclick={() => shop ? clearFilters(true) : profile.viewClearsStatus ? setTab('all') : setFilter(fWho, '')}>All</button>{/if}
-            <button title={t.hint} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} onclick={() => pickStatus(tileKey(t.key))}>{t.name}<i>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</i></button>{/each}</div>{/if}
+            <button title={t.hint} class:red={t.red} class:on={fTag === tileKey(t.key)} aria-pressed={fTag === tileKey(t.key)} onclick={() => pickStatus(tileKey(t.key))}>{t.name}<i>{history(tab) && !allTally ? '…' : tally.tag[tileKey(t.key)] || 0}</i></button>{/each}</div>{/if}
         {#if loaded && !shop}
           <label class="assignment"><span>Assignment</span><select value={fWho} onchange={(e) => setFilter(e.currentTarget.value, fTag)}><option value="">Anyone</option>{#each members as w (w.email)}{@const id = w.id || w.email}<option value={id}>{w.name} ({tally.who[id] || 0})</option>{/each}{#if !members.length || tally.rest}<option value="?">{members.length ? 'Others' : 'Assigned'} ({tally.rest})</option>{/if}<option value="none">Unassigned ({tally.none})</option></select></label>
         {/if}
@@ -1712,7 +1716,7 @@
   .extra-tools>div{display:grid;gap:6px;position:absolute;right:0;top:100%;width:190px;z-index:5;border:1px solid #d9dfeb;border-radius:9px;padding:8px;background:white;box-shadow:0 6px 18px #15234c1c}
   .extra-tools button{text-align:left}
   .page-size{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#253e99;font-size:13px;font-weight:700}.page-size select{appearance:auto;min-width:60px;font:inherit;color:inherit;background:#eef2ff;border:1px solid #859bfa;border-radius:7px;padding:5px 7px;cursor:pointer}
-  .tabs{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5}:is(.tabs,.switches) button{display:inline-flex;gap:5px;align-items:center}:is(.tabs,.switches) i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}:is(.tabs,.switches) button.on{background:#3157de;border-color:#3157de;color:#fff}:is(.tabs,.switches) .on i{background:#ffffff33;color:#fff}
+  .tabs{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:center;padding:6px 12px;border-bottom:1px solid #eef0f5}:is(.tabs,.switches) button{display:inline-flex;gap:5px;align-items:center}:is(.tabs,.switches) i{font-style:normal;font-size:11px;background:#f0f2f7;color:#5b6a86;border-radius:99px;padding:0 6px}:is(.tabs,.switches) button.on{background:#3157de;border-color:#3157de;color:#fff}:is(.tabs,.switches) .on i{background:#ffffff33;color:#fff}.switches button.red{color:#d83a3a}.switches button.red i{background:#fde8e8;color:#d83a3a}.switches button.red.on{background:#d83a3a;border-color:#d83a3a;color:#fff}.switches button.red.on i{background:#ffffff33;color:#fff}
   .switches .vsep{height:18px;border-left:1px solid #d9dfeb;margin:0 3px}
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:8px 12px;border-bottom:1px solid #eef0f5;background:#fafbfd}.filters label{display:grid;gap:2px;font-size:11px;font-weight:700;color:#53607a}.filters .chk{display:flex;align-items:center;gap:5px;padding-bottom:7px}
   .chip{font-size:11px;font-weight:700;border:0;border-radius:6px;padding:2px 7px;background:#f0f2f7;color:#5b6a86;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.addtag{background:none;border:1px dashed #cfd6e4}.addtag:hover,.addtag.on{border-color:#3157de;color:#3157de}.cnote{padding:4px 12px;font-size:11px}

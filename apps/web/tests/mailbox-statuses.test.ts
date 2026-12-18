@@ -15,14 +15,14 @@ test('a new status, order, red and removal', () => {
   const own = profilesOf(saved), z = own('Z-Invoice');
   assert.deepEqual(z.statuses[0], { key: 'on hold', name: 'On Hold', red: true, color: RED });
   assert.ok(!statusTags(z).includes('quote') && statusTags(z).includes('not an invoice'));
-  assert.deepEqual([z.allBefore, z.parser], ['unpaid', 'invoice']);
+  assert.deepEqual([z.allBefore, z.parser], ['paid', 'invoice'], 'All follows the last red status');
   assert.equal(own('z-invoice'), z, 'the same object every time');
   assert.deepEqual([own('hoa').statuses, own('hoa').allBefore], [[{ key: 'open', name: 'OPEN', red: false, color: GREEN }], 'open']);
   assert.equal(own('invoice'), profileOf('invoice'));
 });
-test('All without the status it sat in front of leads the row', () => {
-  const { saved } = checkStatuses([post('z-invoice', (s) => s.filter((t) => t.name !== 'UNPAID')), post('invoice', (s) => s.slice(1))]);
-  assert.deepEqual([profilesOf(saved)('z-invoice').allBefore, profilesOf(saved)('invoice').allBefore], ['pending board', undefined]);
+test('All follows the red statuses; without red ones, it stays in front of its status or leads the row', () => {
+  const { saved } = checkStatuses([post('z-invoice', (s) => s.filter((t) => t.name !== 'UNPAID')), post('invoice', (s) => s.slice(1)), post('insurance', (s) => s.filter((t) => t.name !== 'PAID').map((t) => ({ ...t, red: false })))]);
+  assert.deepEqual(['z-invoice', 'invoice', 'insurance'].map((b) => profilesOf(saved)(b).allBefore), ['paid', 'paid', 'posted']);
 });
 test('what cannot be stored', () => {
   assert.match(checkStatuses([post('shop', (s) => s.slice(1))]).error, /^shop: VERIFIED/);

@@ -119,7 +119,8 @@ export type MailboxProfile = {
   locked?: string[];
   /** The status that is no Zoho tag: it means none of the others is present. */
   computed?: string;
-  /** The status the "All" button sits in front of; without it the row has no All. */
+  /** The status the "All" button sits in front of; without it the row has no All. Red statuses come first: All follows the
+   *  last of them. */
   allBefore?: string;
   /** Choosing a view clears the chosen status; the status row's All opens All mail (a search stays). */
   viewClearsStatus?: boolean;
@@ -131,11 +132,11 @@ export type MailboxProfile = {
 const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
 /** Mailboxes named in no profile. */
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
-const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['unread', 'nolabel', ...AGE_VIEWS.slice(1)], statuses: PAYMENT_STATUSES, viewClearsStatus: true, parser: 'invoice' };
+const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['unread', 'nolabel', ...AGE_VIEWS.slice(1)], statuses: PAYMENT_STATUSES, allBefore: 'paid', viewClearsStatus: true, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
   { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, locked: SHOP_STATUSES.map((t) => t.key), allBefore: 'verified', opensOn: SHOP_DEFAULT },
   INVOICE_PROFILE,
-  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'unpaid' },
+  { ...INVOICE_PROFILE, id: 'z-invoice', boxes: ['z-invoice'], statuses: Z_INVOICE_STATUSES, allBefore: 'paid' },
   { id: 'insurance', boxes: ['insurance', 'z-insurance', 'z-insurnace'], views: AGE_VIEWS, statuses: INSURANCE_STATUSES, allBefore: 'paid', parser: 'insurance' },
   { id: 'leads', boxes: ['leads'], views: AGE_VIEWS, statuses: [], parser: 'leads' }
 ];
@@ -171,6 +172,8 @@ export const VIEW_LABELS: Record<MailboxView, { label: string; hint: string }> =
 export const ALL_VIEWS = Object.keys(VIEW_LABELS) as MailboxView[];
 /** Views every mailbox keeps: the pages rely on them. They can still be moved. */
 export const LOCKED_VIEWS: MailboxView[] = ['unread', 'all'];
+/** The status a mailbox opens on when it opens on All mail: its first red one ('' = none). */
+export const firstRed = (p: Pick<MailboxProfile, 'statuses' | 'computed'>) => p.statuses.find((t) => t.red && t.key !== p.computed)?.key ?? '';
 /** Whether a view leaves the row while it has no mail (All mail never does). */
 export const hidesAtZero = (p: Pick<MailboxProfile, 'showEmpty'>, v: MailboxView) => v !== 'all' && !p.showEmpty?.includes(v);
 /** A status from a stored list: red from the list, or (lists saved before `red`) from the starting status of that name. */
@@ -184,7 +187,10 @@ export function profilesOf(saved: BoxStatuses[] = [], savedViews: BoxViews[] = [
   for (const { box, statuses: list } of saved) {
     const base = profileOf(box), statuses = list.map((t) => painted(t, base)), first = statuses[0]?.key;
     // All stays in front of its status, or leads the row when that one is gone or the mailbox had no statuses before.
-    const allBefore = statuses.some((t) => t.key === base.allBefore) ? base.allBefore : base.allBefore || !base.statuses.length ? first : undefined;
+    let lastRed = -1;
+    statuses.forEach((t, i) => { if (t.red) lastRed = i; });
+    const afterRed = lastRed >= 0 ? statuses[lastRed + 1]?.key : undefined;
+    const allBefore = afterRed ?? (statuses.some((t) => t.key === base.allBefore) ? base.allBefore : base.allBefore || !base.statuses.length ? first : undefined);
     own.set(key(box), { ...base, statuses, allBefore });
   }
   for (const { box, views, showEmpty } of savedViews) {
