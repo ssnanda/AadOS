@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkStatuses, checkViews, GREEN, marketingRule, RED, subjectRule, profileOf, profilesOf, statusTags } from '../src/lib/shared-groups.ts';
+import { checkStatuses, checkViews, GREEN, hidesAtZero, marketingRule, RED, subjectRule, profileOf, profilesOf, statusTags } from '../src/lib/shared-groups.ts';
 
 type Posted = { name: string; red?: boolean; color?: string; auto?: string[]; except?: string[] };
 const post = (box: string, change: (s: Posted[]) => Posted[] = (s) => s) => ({ box, statuses: change(profileOf(box).statuses.map(({ name, red, auto, except }) => ({ name, red, auto, except }))) });
@@ -50,6 +50,12 @@ test('views: own order stored only where it differs; Unread and All mail stay; N
   assert.deepEqual(saved, [{ box: 'z-invoice', views: ['unread', 'nolabel', 'all'] }, { box: 'hoa', views: ['nolabel', 'today', 'unread', 'all'] }]);
   const own = profilesOf([], saved);
   assert.deepEqual([own('Z-Invoice').views, own('hoa').views], [['unread', 'nolabel', 'all'], ['today', 'unread', 'all']]);
+});
+test('views: Hide at 0 unticked is stored (never for All mail) and keeps the view in the row', () => {
+  const saved = checkViews([{ box: 'z-invoice', views: profileOf('z-invoice').views, showEmpty: ['nolabel', 'all', 'week', 'nope'] }]);
+  assert.deepEqual(saved, [{ box: 'z-invoice', views: profileOf('z-invoice').views, showEmpty: ['nolabel', 'week'] }]);
+  const p = profilesOf([], saved)('z-invoice');
+  assert.deepEqual(['nolabel', 'unread', 'week', 'all'].map((v) => hidesAtZero(p, v as never)), [false, true, false, false]);
 });
 
 // PostgreSQL's word edges, as JavaScript has them.

@@ -89,10 +89,13 @@ List<String> _viewsFor(String? box) => box == null
     ? _ageViews
     : _servedViews[_norm(box)] ??
         (_isShop(box) ? const ['unread', 'all'] : _isPaymentBox(box) ? const ['unread', 'nolabel', 'today', 'week', 'month', 'older', 'all'] : _ageViews);
-void _takeViews(Object? views) {
-  if (views is! Map) return;
-  _servedViews = {for (final e in views.entries) _norm('${e.key}'): [for (final v in (e.value as List? ?? const [])) '$v']};
+void _takeViews(Object? views, Object? showEmpty) {
+  if (views is Map) _servedViews = {for (final e in views.entries) _norm('${e.key}'): [for (final v in (e.value as List? ?? const [])) '$v']};
+  if (showEmpty is Map) _servedShowEmpty = {for (final e in showEmpty.entries) _norm('${e.key}'): {for (final v in (e.value as List? ?? const [])) '$v'}};
 }
+/// Views that stay in the row at 0 ("Hide at 0" unticked on the web); every other one but All hides when empty.
+var _servedShowEmpty = <String, Set<String>>{};
+bool _hidesAtZero(String? box, String view) => view != 'all' && !(box != null && (_servedShowEmpty[_norm(box)]?.contains(view) ?? false));
 
 void _takeStatuses(Object? statuses) {
   if (statuses is! Map) return;
@@ -207,7 +210,7 @@ String sharedGroupOf(String boxName) {
 /// Every shared mailbox once (the first account that sees it), from the `boxes` op, in the saved layout's order.
 List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
   _takeStatuses(r['statuses']);
-  _takeViews(r['views']);
+  _takeViews(r['views'], r['showEmpty']);
   final layout = r['layout'];
   if (layout is Map && layout['groups'] is Map) {
     _layout = {for (final e in (layout['groups'] as Map).entries) '${e.key}': [for (final n in (e.value as List? ?? const [])) '$n']};
@@ -441,6 +444,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Unread and No Status hide at 0: once the last one is handled, the next view with mail opens.
   void _leaveEmptyUnread() {
     if (!mounted || _reading || _loading || _q.isNotEmpty || _picked.isNotEmpty) return;
+    if (!_hidesAtZero(_box?.name, _tab)) return;
     final empty = _tab == 'unread' ? !_unread.any((m) => m.unread) : _tab == 'nolabel' && _unlabeled == 0;
     if (!empty) return;
     final next = _shopBox ? 'all' : _openView();
@@ -1327,7 +1331,7 @@ class SharedListScreenState extends State<SharedListScreen> {
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         children: [
           for (final t in _views.where(labels.containsKey))
-            if (t == _tab || t == 'all' || (t == 'unread' ? n['unread']! > 0 : t == 'nolabel' ? _boxStatuses.isNotEmpty && _unlabeled != 0 : !_shopBox && n[t]! > 0 && n[t] != n['unread']))
+            if (t == _tab || !_hidesAtZero(_box?.name, t) || (t == 'unread' ? n['unread']! > 0 : t == 'nolabel' ? _boxStatuses.isNotEmpty && _unlabeled != 0 : !_shopBox && n[t]! > 0 && n[t] != n['unread']))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(

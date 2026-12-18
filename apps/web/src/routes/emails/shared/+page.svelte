@@ -10,7 +10,7 @@
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
-  import { SHARED_GROUPS, needsYou, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, hidesAtZero, needsYou, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
   import { communitiesNamed, ruleOf } from '$lib/community-accounts';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
@@ -245,7 +245,8 @@
   const profile = $derived(sel ? profileOf(sel.name) : PLAIN_PROFILE);
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
   // In the mailbox's own order (Settings → Email views).
-  const tabs = $derived(profile.views.flatMap((v) => TABS.filter(([t]) => t === v)).filter(([t]) => (t === tab || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
+  // A view with "Hide at 0" unticked (Settings → Email views) always shows.
+  const tabs = $derived(profile.views.flatMap((v) => TABS.filter(([t]) => t === v)).filter(([t]) => (t === tab || !hidesAtZero(profile, t) || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
@@ -525,12 +526,12 @@
   });
   // Last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
-    if (history(tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
+    if (history(tab) || !hidesAtZero(profile, tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
     untrack(() => { setTab(openView()); defaulted = true; });
   });
   // Every email has a status: No Status hides and the next view with mail opens.
   $effect(() => {
-    if (tab !== 'nolabel' || unlabeled !== 0 || !loaded || loading || loadingBoxes || open || menu || busy || searchInfo || hasFilter) return;
+    if (tab !== 'nolabel' || !hidesAtZero(profile, tab) || unlabeled !== 0 || !loaded || loading || loadingBoxes || open || menu || busy || searchInfo || hasFilter) return;
     untrack(() => { setTab(openView()); defaulted = true; });
   });
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);

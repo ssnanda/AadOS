@@ -13,7 +13,7 @@ export const rulesText = (r: Rules) => JSON.stringify({
   version: 1,
   parsing: r.parsing.map(({ box, list, since }) => ({ box, ...(since ? { since } : {}), list: list.map(({ tag, accounts }) => ({ tag, accounts })) })),
   statuses: r.statuses.map(({ box, statuses }) => ({ box, statuses: statuses.map(({ name, red, auto, except }) => ({ name, red, ...(auto?.length ? { auto } : {}), ...(except?.length ? { except } : {}) })) })),
-  views: r.views.map(({ box, views }) => ({ box, views })),
+  views: r.views.map(({ box, views, showEmpty }) => ({ box, views, ...(showEmpty?.length ? { showEmpty } : {}) })),
   dashboard: { order: r.dashboard.order, hidden: r.dashboard.hidden }
 }, null, 2) + '\n';
 

@@ -28,6 +28,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // Each mailbox's statuses and views, so the app shows the owner's (Settings → Statuses, Settings → Email views).
   const statusesOf = (names: string[]) => Object.fromEntries(names.map((n) => [n, profileOf(n).statuses.map(({ key, name, color, red }) => ({ key, name, color, red }))]));
   const viewsOf = (names: string[]) => Object.fromEntries(names.map((n) => [n, profileOf(n).views]));
+  // Views that stay in the row at 0 ("Hide at 0" unticked); a separate map so older apps still read `views`.
+  const showEmptyOf = (names: string[]) => Object.fromEntries(names.map((n) => [n, profileOf(n).showEmpty ?? []]));
   // Read emails with a red status, per mailbox: the list shows unread + these.
   const redsOf = async (db: Awaited<ReturnType<typeof sharedDb>>, rows: store.StoredBox[]) => {
     const ids = (x: store.StoredBox) => { const p = profileOf(x.name), keys = p.statuses.filter((t) => t.red && t.key !== p.computed).map((t) => t.key); return x.tags.filter((t) => keys.includes(tagKey(t.name))).map((t) => t.id); };
@@ -46,7 +48,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (b.fresh !== true && hasDatabase()) {
           const db = await sharedDb().catch(() => null), rows = db ? await store.boxes(db, visible.map((a) => a.id)).catch(() => []) : [], { errors } = sharedSyncState();
           const reds = db && rows.length ? await redsOf(db, rows) : new Map<string, number>();
-          if (rows.length) return json({ layout, statuses: statusesOf(rows.map((x) => x.name)), views: viewsOf(rows.map((x) => x.name)), accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0, red: x.syncedAt ? reds.get(`${x.accountId}|${x.address}`) ?? 0 : 0 })) })) });
+          if (rows.length) return json({ layout, statuses: statusesOf(rows.map((x) => x.name)), views: viewsOf(rows.map((x) => x.name)), showEmpty: showEmptyOf(rows.map((x) => x.name)), accounts: visible.map((a) => ({ accountId: a.id, email: a.email, error: errors[a.id] || '', boxes: rows.filter((x) => x.accountId === a.id).map((x) => ({ address: x.address, name: x.name, total: Math.max(0, x.total), unread: x.syncedAt ? x.waiting : 0, red: x.syncedAt ? reds.get(`${x.accountId}|${x.address}`) ?? 0 : 0 })) })) });
         }
         const out: { accountId: string; email: string; boxes: Awaited<ReturnType<typeof sharedBoxes>>; error: string }[] = [];
         for (const a of visible) {
@@ -54,7 +56,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           catch (e) { out.push({ accountId: a.id, email: a.email, boxes: [], error: e instanceof Error ? e.message : 'failed' }); }
         }
         const names = out.flatMap((a) => a.boxes.map((x) => x.name));
-        return json({ layout, statuses: statusesOf(names), views: viewsOf(names), accounts: out });
+        return json({ layout, statuses: statusesOf(names), views: viewsOf(names), showEmpty: showEmptyOf(names), accounts: out });
       }
       // Check Zoho for new mail now; answers after 20 s at most (the sync itself carries on).
       case 'sync': { const p = syncShared().catch(() => undefined); await Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]); return json({ ok: true }); }

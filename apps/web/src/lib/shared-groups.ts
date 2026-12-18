@@ -111,6 +111,8 @@ export type MailboxProfile = {
   /** Row 1, in order (the owner's: Settings → Email views). Unread and No Status hide at 0; age views hide when empty or
    *  when they equal Unread. A mailbox opens on the first one with mail. */
   views: MailboxView[];
+  /** Views that stay at 0 (hidesAtZero). */
+  showEmpty?: MailboxView[];
   /** Row 2, in order. An email has at most one of these. */
   statuses: MailboxStatus[];
   /** Statuses that buttons or jobs rely on: Settings cannot remove them. */
@@ -154,20 +156,23 @@ export const isPaymentBox = (boxName: string) => profileOf(boxName).parser === '
 /** The owner's statuses for one mailbox (Settings → Statuses), stored as AadOSState.statusRules only where they differ. */
 export type BoxStatuses = { box: string; statuses: MailboxStatus[] };
 /** The owner's views for one mailbox, in order (Settings → Email views), stored as AadOSState.viewRules only where they differ. */
-export type BoxViews = { box: string; views: MailboxView[] };
+/** `showEmpty`: views that stay in the row at 0 (unticked "Hide at 0"); every other one but All mail hides when empty. */
+export type BoxViews = { box: string; views: MailboxView[]; showEmpty?: MailboxView[] };
 /** Every view, in the starting order of the row. */
 export const VIEW_LABELS: Record<MailboxView, { label: string; hint: string }> = {
-  nolabel: { label: 'No Status', hint: 'Read and unread emails with none of the mailbox\'s statuses; hidden at 0' },
-  unread: { label: 'Unread', hint: 'Every unread email; hidden at 0' },
-  today: { label: 'Today', hint: 'Unread received today; hidden when empty' },
-  week: { label: 'Last week', hint: 'Unread received yesterday through 7 days ago; hidden when empty' },
-  month: { label: 'Last month', hint: 'Unread received 8–30 days ago; hidden when empty' },
-  older: { label: 'Month before', hint: 'Unread received 31–60 days ago; hidden when empty' },
+  nolabel: { label: 'No Status', hint: 'Read and unread emails with none of the mailbox\'s statuses' },
+  unread: { label: 'Unread', hint: 'Every unread email' },
+  today: { label: 'Today', hint: 'Unread received today' },
+  week: { label: 'Last week', hint: 'Unread received yesterday through 7 days ago' },
+  month: { label: 'Last month', hint: 'Unread received 8–30 days ago' },
+  older: { label: 'Month before', hint: 'Unread received 31–60 days ago' },
   all: { label: 'All mail', hint: 'Read and unread' }
 };
 export const ALL_VIEWS = Object.keys(VIEW_LABELS) as MailboxView[];
 /** Views every mailbox keeps: the pages rely on them. They can still be moved. */
 export const LOCKED_VIEWS: MailboxView[] = ['unread', 'all'];
+/** Whether a view leaves the row while it has no mail (All mail never does). */
+export const hidesAtZero = (p: Pick<MailboxProfile, 'showEmpty'>, v: MailboxView) => v !== 'all' && !p.showEmpty?.includes(v);
 /** A status from a stored list: red from the list, or (lists saved before `red`) from the starting status of that name. */
 const painted = (t: MailboxStatus, base: MailboxProfile): MailboxStatus => {
   const red = typeof t.red === 'boolean' ? t.red : Boolean(base.statuses.find((x) => x.key === t.key)?.red);
@@ -182,10 +187,10 @@ export function profilesOf(saved: BoxStatuses[] = [], savedViews: BoxViews[] = [
     const allBefore = statuses.some((t) => t.key === base.allBefore) ? base.allBefore : base.allBefore || !base.statuses.length ? first : undefined;
     own.set(key(box), { ...base, statuses, allBefore });
   }
-  for (const { box, views } of savedViews) {
+  for (const { box, views, showEmpty } of savedViews) {
     const k = key(box), p = own.get(k) ?? profileOf(box);
     // No Status needs statuses to be without.
-    own.set(k, { ...p, views: views.filter((v) => v !== 'nolabel' || p.statuses.length) });
+    own.set(k, { ...p, views: views.filter((v) => v !== 'nolabel' || p.statuses.length), ...(showEmpty?.length ? { showEmpty } : {}) });
   }
   return (boxName) => own.get(key(boxName)) ?? profileOf(boxName);
 }
@@ -198,7 +203,8 @@ export function checkViews(raw: unknown): BoxViews[] {
     seen.add(key(box));
     const views = [...new Set((Array.isArray(row.views) ? row.views : []).map(String))].filter((v): v is MailboxView => ALL_VIEWS.includes(v as MailboxView));
     for (const v of LOCKED_VIEWS) if (!views.includes(v)) views.push(v);
-    if (views.join() !== profileOf(box).views.join()) saved.push({ box, views });
+    const showEmpty = views.filter((v) => v !== 'all' && Array.isArray(row.showEmpty) && row.showEmpty.map(String).includes(v));
+    if (views.join() !== profileOf(box).views.join() || showEmpty.length) saved.push({ box, views, ...(showEmpty.length ? { showEmpty } : {}) });
   }
   return saved;
 }
