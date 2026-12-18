@@ -55,7 +55,7 @@ function jobs() {
     await updateStateDetached(async s => { added = (await syncLive(s, { force: true })).added; });
     if (added && !queue.includes('rules')) await runRules();
   }, 'mail');
-  add('github','Sync Parsing Logic and Statuses with GitHub','Also on every save','', () => syncRules());
+  add('github','Sync Parsing Logic, Statuses, Email views and Dashboard with GitHub','Also on every save','', () => syncRules());
   add('full','Refresh every connected regular mail view','On demand · all connected views','views', async () => {
     const state = await readState();
     const ids = state.pipelines.filter(p => hasAccount(state,p)).map(p => p.id);

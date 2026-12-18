@@ -10,7 +10,7 @@
   import SharedRelatedPanel from '$lib/components/SharedRelatedPanel.svelte';
   import { asanaApi } from '$lib/asana-client';
   import { EMAIL_IMG_CSS, linkify } from '$lib/email-html';
-  import { SHARED_GROUPS, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
+  import { SHARED_GROUPS, needsYou, mailboxParser, groupIn, guessPlaces, isPaymentBox, newCommunity, PLAIN_PROFILE, profilesOf, SHOP_DEFAULT, SHOP_STATUSES, sortBoxes, statusTags, type MailboxView, tagKey as tagNameKey } from '$lib/shared-groups';
   import { communitiesNamed, ruleOf } from '$lib/community-accounts';
   import type { PageData } from './$types';
   const canCorrect = $derived(Boolean(page.data.shell?.user?.owner));
@@ -19,7 +19,8 @@
   // Every email carries its own mailbox, so one list can hold one mailbox or all of them. `id` is unique across
   // mailboxes (account|address|Zoho id); `mid` is Zoho's own id, used in calls.
   type Ref = { accountId: string; address: string };
-  type Box = { address: string; name: string; total: number; unread: number };
+  /** `red`: read emails with a red status; the list's number is unread + red (needsYou). */
+  type Box = { address: string; name: string; total: number; unread: number; red?: number };
   type Purchase = { order?: string; vendor: string; total: string; po: string; propertyAddress: string; outcome?: 'parsed' | 'missing' | 'failed' | 'skipped'; bill?: { customer: string; account: string; due: string; billed: string; accounts?: { number: string; amount: string }[] } };
   /** Only what needs attention: a finished read shows nothing. */
   const readState = (m: Msg) => m.purchase?.outcome === 'failed' ? 'Reading failed' : !m.purchase && m.supportedReceipt ? 'Not read yet' : '';
@@ -187,16 +188,16 @@
     // Shop always starts with the full unverified queue, including read mail.
     // Only restore its page size. Saved views remain available by explicit selection.
     const previous = readLocal<Position|null>('position:'+scopeKey(),null);
-    // A mailbox with No Status always starts on Unread, then No Status, then All mail.
+    // A mailbox with No Status always starts on its first view with mail (openView).
     const pos = opens || hasNoStatusView() ? null : previous;
     if (!pos) pageSize = previous?.view.pageSize ?? '50';
     if (opens) { tab = 'all'; fTag = tileKey(opens); defaulted = true; }
-    else if (!pos) tab = 'unread';
+    else if (!pos) tab = openView();
     saved = readLocal('views:'+scopeKey(),[]);
     recent = readLocal('recent',[]);
     if (pos) restore(pos.view);
     // Nothing unread: there is no Unread view to open.
-    if (!history(tab) && !boxUnread) { tab = afterUnread(); defaulted = true; }
+    if (!history(tab) && !boxUnread) { tab = openView(); defaulted = true; }
     msgs = history(tab) ? [] : unreadList.filter((m) => inScope(m) && m.unread);
     const u = new URL(page.url);
     for (const k of ['account', 'box', 'group']) u.searchParams.delete(k);
@@ -226,8 +227,9 @@
   const history = (t: Tab) => t === 'all' || t === 'nolabel';
   let unlabeled = $state<number | null>(null); // invoice mailbox: emails with no invoice-status tag
   const hasNoStatusView = () => profile.views.includes('nolabel');
-  /** The view to open when nothing is unread. An unknown No Status count is tried; at 0 the view moves on to All mail. */
-  const afterUnread = (): Tab => (hasNoStatusView() && unlabeled !== 0 ? 'nolabel' : 'all');
+  /** The first view, in the mailbox's order, that may have mail: Unread or an age view with unread mail, No Status unless
+   *  known to be empty (an unknown count is tried; at 0 the next view opens), All mail. */
+  const openView = (): Tab => profile.views.find((t) => t === 'all' || (t === 'nolabel' ? unlabeled !== 0 : unreadCount > 0 && (t === 'unread' || tabCounts[t] > 0))) ?? 'all';
   const DAY = 86_400_000;
   const TABS: [Tab, string, string][] = [['nolabel', 'No Status', 'Read and unread emails with no invoice status'], ['unread', 'Unread', 'Every unread email'], ['today', 'Today', 'Unread received today'], ['week', 'Last week', 'Unread received yesterday through 7 days ago'], ['month', 'Last month', 'Unread received 8–30 days ago'], ['older', 'Month before', 'Unread received 31–60 days ago'], ['all', 'All mail', 'Read and unread']];
   let tab = $state<Tab>('unread'), dayStart = $state(new Date().setHours(0, 0, 0, 0));
@@ -239,10 +241,11 @@
   const unreadCount = $derived(Math.max(tabCounts.unread, boxUnread));
   let defaulted = false; // the All mail tab was opened by choose(), not by a click: the next mailbox starts on Unread again
   // Which views and statuses the open mailbox has: its profile in lib/shared-groups.ts, with the owner's statuses.
-  const profileOf = $derived(profilesOf(data.statuses));
+  const profileOf = $derived(profilesOf(data.statuses, data.views));
   const profile = $derived(sel ? profileOf(sel.name) : PLAIN_PROFILE);
   // Age tabs hide when empty, or when they hold every unread email (Unread already shows them).
-  const tabs = $derived(TABS.filter(([t]) => profile.views.includes(t) && (t === tab || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
+  // In the mailbox's own order (Settings → Email views).
+  const tabs = $derived(profile.views.flatMap((v) => TABS.filter(([t]) => t === v)).filter(([t]) => (t === tab || t === 'all' || (t === 'nolabel' ? (unlabeled ?? 0) > 0 : t === 'unread' ? unreadCount > 0 : tabCounts[t] > 0 && tabCounts[t] !== tabCounts.unread))));
   // In an invoice mailbox a tab shows everything in it: the status tile is cleared (UNPAID is on by default there). Shop keeps its status.
   // Keep the computed tile distinct from a real tag with the same display name.
   const unsetKey = '\u0000shop-default';
@@ -523,12 +526,12 @@
   // Last unread email handled: Unread hides and All mail opens, once nothing from it is open or still held in the list.
   $effect(() => {
     if (history(tab) || !loaded || loading || loadingBoxes || unreadCount || open || menu || busy || searchInfo || hasFilter || matchingMsgs.length) return;
-    untrack(() => { setTab(afterUnread()); defaulted = true; });
+    untrack(() => { setTab(openView()); defaulted = true; });
   });
-  // Every email has a status: No Status hides and All mail opens.
+  // Every email has a status: No Status hides and the next view with mail opens.
   $effect(() => {
     if (tab !== 'nolabel' || unlabeled !== 0 || !loaded || loading || loadingBoxes || open || menu || busy || searchInfo || hasFilter) return;
-    untrack(() => { setTab('all'); defaulted = true; });
+    untrack(() => { setTab(openView()); defaulted = true; });
   });
   const hasNextPage = $derived(history(tab) ? Boolean(next) : (pageIndex + 1) * sizeLimit < matchingMsgs.length);
   function changePage(direction: -1 | 1) {
@@ -765,6 +768,8 @@
       }
     }
     done();
+    // A status change can move a read email in or out of the mailbox's red count.
+    if (list.some((m) => statusKeysFor(m.box).includes(key))) void loadBoxes();
   }
   // Invoice mailboxes, email with no property/community tag yet: the guessed one(s). Clicking a guess applies it.
   const guessesFor = (m: Msg) => norm(m.box) === 'shop' ? (detailsOf(m).uncertain ? [] : propertySuggestions(m, meta[bk(m)]?.tags ?? [], m.tags)) : mailGuesses(m);
@@ -1172,7 +1177,9 @@
     else for (const x of new Set([...msgs, ...unreadList])) if (ids.includes(x.id)) x.unread = !read;
     void loadBoxes();
   }
-  const bump = (m: Ref, delta: number) => { for (const a of accounts) for (const b of a.boxes) if (b.address === m.address) b.unread = Math.max(0, b.unread + delta); };
+  // A red-status email read stays in the mailbox's number: unread moves, red moves the other way.
+  const isRed = (m: Ref) => 'tags' in m && 'box' in m && profileOf((m as Msg).box).statuses.some((t) => t.red && t.key !== profileOf((m as Msg).box).computed && hasStatus(m as Msg, t.key));
+  const bump = (m: Ref, delta: number) => { const red = isRed(m); for (const a of accounts) for (const b of a.boxes) if (b.address === m.address) { b.unread = Math.max(0, b.unread + delta); if (red) b.red = Math.max(0, (b.red ?? 0) - delta); } };
   async function markPreviewRead(m: Msg) {
     m.unread = false; bump(m, -1); held[m.id] = Date.now();
     try { await api('read', { ...call(m), read: true }); }
@@ -1403,11 +1410,11 @@
       {#if loadingBoxes}<p class="muted">Finding your shared mailboxes…</p>{/if}
       {#each accounts.filter((x) => x.error) as a (a.accountId)}<small class="err">Zoho · {a.email}: {a.error}</small>{/each}
       {#each sides as g (g.id)}<div class="acct">
-        {#if g.id}<button class="box all" class:on={!loadingBoxes && !sel && group === g.id} title={g.name} onclick={() => choose(null, g.id)}><span>{groupName(g.id)}</span>{#if g.boxes.reduce((n, b) => n + b.unread, 0)}<i>{g.boxes.reduce((n, b) => n + b.unread, 0)}</i>{/if}</button>{:else}<small class="grp">Other</small>{/if}
+        {#if g.id}<button class="box all" class:on={!loadingBoxes && !sel && group === g.id} title={g.name} onclick={() => choose(null, g.id)}><span>{groupName(g.id)}</span>{#if g.boxes.reduce((n, b) => n + needsYou(b), 0)}<i class:hot={g.boxes.some((b) => b.red)}>{g.boxes.reduce((n, b) => n + needsYou(b), 0)}</i>{/if}</button>{:else}<small class="grp">Other</small>{/if}
         <!-- Unread first, then (with "read below") a gap and the read ones. -->
-        {#each data.layout.readBelow ? [g.boxes.filter((b) => b.unread > 0), g.boxes.filter((b) => !b.unread)] : [g.boxes] as part, pi (pi)}
-          {#if pi > 0 && part.length && g.boxes.some((b) => b.unread > 0)}<small class="sep">Read</small>{/if}
-          {#each part as b, i (b.address)}<button class="box sub" class:alt={i % 2 === 1} class:read={!b.unread} class:on={sel?.accountId === b.accountId && sel?.address === b.address} onclick={() => choose(b)} title={b.name + " · " + b.address}><span>{b.name === 'NC Registered Agent' ? 'NC RA' : b.name}</span>{#if b.unread}<i>{b.unread}</i>{/if}</button>{/each}
+        {#each data.layout.readBelow ? [g.boxes.filter((b) => needsYou(b) > 0), g.boxes.filter((b) => !needsYou(b))] : [g.boxes] as part, pi (pi)}
+          {#if pi > 0 && part.length && g.boxes.some((b) => needsYou(b) > 0)}<small class="sep">Read</small>{/if}
+          {#each part as b, i (b.address)}<button class="box sub" class:alt={i % 2 === 1} class:read={!needsYou(b)} class:on={sel?.accountId === b.accountId && sel?.address === b.address} onclick={() => choose(b)} title={b.name + " · " + b.address + (b.red ? ` · ${b.unread} unread, ${b.red} read with a red status` : '')}><span>{b.name === 'NC Registered Agent' ? 'NC RA' : b.name}</span>{#if needsYou(b)}<i class:hot={b.red}>{needsYou(b)}</i>{/if}</button>{/each}
         {/each}
       </div>{:else}{#if !loadingBoxes}<p class="muted">No Zoho account with shared mailboxes.</p>{/if}{/each}
     </aside>
@@ -1688,7 +1695,7 @@
   .wrap{display:grid;grid-template-columns:125px minmax(280px,1fr);gap:8px;height:calc(100vh - 96px)}.wrap.reading{grid-template-columns:125px minmax(260px,28%) minmax(0,1fr)}
   .boxes,.list,.pane{background:#fff;border:1px solid #e4e9f2;border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:auto}
   .boxes{padding:5px;gap:4px}.box span{min-width:0;overflow-wrap:anywhere}.box i{flex:none}.acct{display:flex;flex-direction:column;gap:2px;flex:none}.acct small{color:#8a95a8}.acct small.grp{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:8px 8px 2px;color:#a0a8b8}
-  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:6px;gap:4px}.box.sub{padding:4px 6px;gap:4px;min-height:28px;font-size:13px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:5px 6px 2px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
+  .box{display:flex;justify-content:space-between;align-items:center;border:0;background:none;text-align:left;padding:4px 8px;border-radius:8px;font-weight:600;color:#29344c;cursor:pointer}.box:hover{background:#f4f6fb}.box.on{background:#eef1ff;color:#3157de}.box.all{font-weight:800;padding:6px;gap:4px}.box.sub{padding:4px 6px;gap:4px;min-height:28px;font-size:13px;font-weight:650;letter-spacing:.1px;color:#1f2a44}.box.sub.alt{background:#f6f8fc}.box.sub.read{font-weight:500;color:#5d677d}.box.sub:hover{background:#eef2fa}.box.sub.on{background:#eef1ff;color:#3157de}.sep{display:flex;align-items:center;gap:8px;margin:5px 6px 2px;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#a0a8b8}.sep::after{content:'';flex:1;border-top:1px solid #e4e9f2}.box i{font-style:normal;background:#3157de;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}.box i.hot{background:#d83a3a}
   .list header,.pane header{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #eef0f5}.list header small{color:#8a95a8}.list header{flex-wrap:wrap;padding:8px 12px;gap:8px 10px}.search{display:flex;gap:6px;align-items:center;flex:1 1 260px}.search .on,.bulk .on{background:#eef1ff;color:#3157de}.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid #d8dde8;border-radius:7px;font:inherit}
   .paging,.switches{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
   .paging{margin-left:auto;gap:8px 14px;padding-left:6px}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Settings → GitHub: Parsing Logic and Statuses kept as rules.json in a private repository (lib/server/rules-sync.ts).
+  // Settings → GitHub: Parsing Logic, Statuses, Email views and the Dashboard kept as rules.json in a private repository (lib/server/rules-sync.ts).
   import { enhance } from '$app/forms';
   import type { ActionData, PageData } from './$types';
 
@@ -22,7 +22,7 @@
 
 <main>
   <header><h1>GitHub</h1>
-    {#if connected}<small>Parsing Logic · Statuses · changed {when(data.changedAt)}{data.checkedAt ? ` · checked ${when(data.checkedAt)}` : ''}</small>{:else}<small>Not connected</small>{/if}
+    {#if connected}<small>Parsing Logic · Statuses · Email views · Dashboard · changed {when(data.changedAt)}{data.checkedAt ? ` · checked ${when(data.checkedAt)}` : ''}</small>{:else}<small>Not connected</small>{/if}
   </header>
   {#if error}<p class="bad" role="alert">{error}</p>{:else if message}<p class="good" role="status">{message}</p>{:else if connected && data.error}<p class="bad">{data.error}</p>{/if}
 

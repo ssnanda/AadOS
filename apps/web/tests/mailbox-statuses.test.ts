@@ -1,23 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkStatuses, marketingRule, subjectRule, profileOf, profilesOf, statusTags } from '../src/lib/shared-groups.ts';
+import { checkStatuses, checkViews, GREEN, marketingRule, RED, subjectRule, profileOf, profilesOf, statusTags } from '../src/lib/shared-groups.ts';
 
-type Posted = { name: string; color: string; auto?: string[]; except?: string[] };
-const post = (box: string, change: (s: Posted[]) => Posted[] = (s) => s) => ({ box, statuses: change(profileOf(box).statuses.map(({ name, color, auto, except }) => ({ name, color, auto, except }))) });
+type Posted = { name: string; red?: boolean; color?: string; auto?: string[]; except?: string[] };
+const post = (box: string, change: (s: Posted[]) => Posted[] = (s) => s) => ({ box, statuses: change(profileOf(box).statuses.map(({ name, red, auto, except }) => ({ name, red, auto, except }))) });
 
 test('unchanged lists are not stored, so the starting ones keep applying', () => {
   assert.deepEqual(checkStatuses(['shop', 'invoice', 'Z-Invoice', 'insurance', 'hoa'].map((b) => post(b))), { saved: [], error: '' });
   assert.equal(profilesOf([])('z-invoice'), profileOf('z-invoice'));
 });
-test('a new status, order, color and removal', () => {
-  const { saved, error } = checkStatuses([post('z-invoice', (s) => [{ name: ' On  Hold ', color: '#ABCDEF' }, ...s.filter((t) => t.name !== 'QUOTE')]), { box: 'hoa', statuses: [{ name: 'OPEN', color: 'red' }, { name: '', color: '' }] }]);
+test('a new status, order, red and removal', () => {
+  const { saved, error } = checkStatuses([post('z-invoice', (s) => [{ name: ' On  Hold ', red: true }, ...s.filter((t) => t.name !== 'QUOTE')]), { box: 'hoa', statuses: [{ name: 'OPEN', color: 'red' }, { name: '' }] }]);
   assert.equal(error, '');
   const own = profilesOf(saved), z = own('Z-Invoice');
-  assert.deepEqual(z.statuses[0], { key: 'on hold', name: 'On Hold', color: '#abcdef' });
+  assert.deepEqual(z.statuses[0], { key: 'on hold', name: 'On Hold', red: true, color: RED });
   assert.ok(!statusTags(z).includes('quote') && statusTags(z).includes('not an invoice'));
   assert.deepEqual([z.allBefore, z.parser], ['unpaid', 'invoice']);
   assert.equal(own('z-invoice'), z, 'the same object every time');
-  assert.deepEqual([own('hoa').statuses, own('hoa').allBefore], [[{ key: 'open', name: 'OPEN', color: '#6b7280' }], 'open']);
+  assert.deepEqual([own('hoa').statuses, own('hoa').allBefore], [[{ key: 'open', name: 'OPEN', red: false, color: GREEN }], 'open']);
   assert.equal(own('invoice'), profileOf('invoice'));
 });
 test('All without the status it sat in front of leads the row', () => {
@@ -27,15 +27,29 @@ test('All without the status it sat in front of leads the row', () => {
 test('what cannot be stored', () => {
   assert.match(checkStatuses([post('shop', (s) => s.slice(1))]).error, /^shop: VERIFIED/);
   assert.match(checkStatuses([post('invoice', (s) => s.map((t) => ({ ...t, auto: ['Board packet'] })))]).error, /under both/);
-  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'not-an invoice', color: '' }])]).error, /twice/);
-  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'AA', color: '' }])], () => ['aa']).error, /Parsing Logic/);
+  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'not-an invoice' }])]).error, /twice/);
+  assert.match(checkStatuses([post('invoice', (s) => [...s, { name: 'AA' }])], () => ['aa']).error, /Parsing Logic/);
 });
 test('JUNK replaced by INFO, with its subject words', () => {
   const { saved, error } = checkStatuses([post('z-invoice', (s) => s.map((t) => (t.name === 'JUNK' ? { ...t, name: 'INFO', auto: ['AquaTech  Visit Summary, Board packet'] } : t)))]);
   assert.equal(error, '');
   const z = profilesOf(saved)('z-invoice');
-  assert.deepEqual(z.statuses.at(-1), { key: 'info', name: 'INFO', color: '#6b7280', auto: ['AquaTech Visit Summary', 'Board packet'] });
+  assert.deepEqual(z.statuses.at(-1), { key: 'info', name: 'INFO', red: false, color: GREEN, auto: ['AquaTech Visit Summary', 'Board packet'] });
   assert.ok(!statusTags(z).includes('junk'));
+});
+test('red: unticking UNPAID is stored; lists from before red keep the starting colors', () => {
+  const { saved } = checkStatuses([post('z-invoice', (s) => s.map((t) => (t.name === 'UNPAID' ? { ...t, red: false } : t)))]);
+  assert.equal(profilesOf(saved)('z-invoice').statuses[0].color, GREEN);
+  const old = [{ box: 'z-invoice', statuses: profileOf('z-invoice').statuses.map(({ key, name }) => ({ key, name, color: '#123456' })) }] as unknown as Parameters<typeof profilesOf>[0];
+  assert.deepEqual(profilesOf(old)('z-invoice').statuses.filter((t) => t.red).map((t) => t.name), ['UNPAID', 'PENDING-BOARD']);
+  assert.ok(profilesOf(old)('z-invoice').statuses.every((t) => t.color === (t.red ? RED : GREEN)));
+});
+test('views: own order stored only where it differs; Unread and All mail stay; No Status needs statuses', () => {
+  assert.deepEqual(checkViews([{ box: 'z-invoice', views: profileOf('z-invoice').views }]), []);
+  const saved = checkViews([{ box: 'z-invoice', views: ['unread', 'nolabel', 'bogus', 'unread'] }, { box: 'hoa', views: ['nolabel', 'today'] }]);
+  assert.deepEqual(saved, [{ box: 'z-invoice', views: ['unread', 'nolabel', 'all'] }, { box: 'hoa', views: ['nolabel', 'today', 'unread', 'all'] }]);
+  const own = profilesOf([], saved);
+  assert.deepEqual([own('Z-Invoice').views, own('hoa').views], [['unread', 'nolabel', 'all'], ['today', 'unread', 'all']]);
 });
 
 // PostgreSQL's word edges, as JavaScript has them.

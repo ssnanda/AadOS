@@ -7,9 +7,9 @@
   let parser = $state('shop');
   const folderLabel = (f: { accountId?: string; source?: string; name: string }, w: { accountId: string; source: string }) => `${(f.source || w.source) === 'gmail' ? 'Gmail' : 'Zoho'} · ${accountLabel(f.accountId || w.accountId)} · ${f.name}`;
 </script>
-<svelte:head><title>Email views · Settings · AadOS</title></svelte:head>
+<svelte:head><title>Dashboard views · Settings · AadOS</title></svelte:head>
 <main>
-<h1>Email views</h1>
+<h1>Dashboard views</h1>
 {#if form && 'error' in form && form.error}<div class="alert">{form.error}</div>{/if}{#if form && 'removedView' in form}<div class="ok">View removed · {form.removed} stored copies cleared.</div>{/if}
 <section id="views"><details class="add-view"><summary>+ Add view</summary><form method="POST" action="?/create" class="grid" use:enhance>
     <label class="wide">Folders or labels<select name="folder" required multiple size="8">{#each data.accounts as a (a.id)}<optgroup label={`${a.provider === 'gmail' ? 'Gmail' : a.provider === 'outlook' ? 'Outlook' : 'Zoho'} — ${a.email || a.id}`}>{#each a.folders as folder}<option value={`${a.id}|${folder.id}`}>{folder.path || folder.name}</option>{/each}</optgroup>{/each}</select><small>Pick one or more, from any accounts. Command/Ctrl-click.</small></label>

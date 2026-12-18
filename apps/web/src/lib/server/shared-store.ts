@@ -266,6 +266,17 @@ export async function savePurchase(db: Db, accountId: string, address: string, i
     WHERE account_id = $1 AND address = $2 AND message_id = $3`, [accountId, address, id, JSON.stringify(purchase), parsedAt]);
 }
 
+/** Read emails per mailbox that carry one of its red status tags (`ids`): with its unread ones, what needs attention. */
+export async function redCounts(db: Db, list: { accountId: string; address: string; ids: string[] }[]): Promise<Map<string, number>> {
+  const rows = list.filter((x) => x.ids.length);
+  if (!rows.length) return new Map();
+  const r = await db.query(`SELECT x.account_id, x.address, count(m.message_id)::int AS n
+    FROM jsonb_to_recordset($1::jsonb) AS x(account_id text, address text, ids text[])
+    JOIN shared_messages m ON m.account_id = x.account_id AND m.address = x.address AND NOT m.gone AND NOT m.unread AND m.tags && x.ids
+    GROUP BY x.account_id, x.address`, [JSON.stringify(rows.map((x) => ({ account_id: x.accountId, address: x.address, ids: x.ids })))]);
+  return new Map(r.rows.map((x) => [`${x.account_id}|${x.address}`, x.n]));
+}
+
 /** Emails stored for these mailboxes that carry none of [tagIds] (read and unread). */
 export async function countWithout(db: Db, scope: FeedQuery['boxes'], tagIds: string[]): Promise<number> {
   const r = await db.query(`SELECT count(*)::int AS n FROM shared_messages m WHERE ${SCOPE} AND NOT (m.tags && $3::text[])`, [scope.map((b) => b.accountId), scope.map((b) => b.address), tagIds]);

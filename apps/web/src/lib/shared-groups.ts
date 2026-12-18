@@ -33,12 +33,14 @@ export function groupIn(layout: SharedLayout, boxName: string): string {
   return '';
 }
 
-/** Mailboxes in the owner's order (unlisted ones after, by name); with readBelow, the ones with unread mail first. */
-export function sortBoxes<T extends { name: string; unread: number }>(layout: SharedLayout, boxes: T[]): T[] {
+/** What a mailbox's number in the list counts: unread emails, and read ones with a red status (`red`). */
+export const needsYou = (b: { unread: number; red?: number }) => b.unread + (b.red ?? 0);
+/** Mailboxes in the owner's order (unlisted ones after, by name); with readBelow, the ones that need you first. */
+export function sortBoxes<T extends { name: string; unread: number; red?: number }>(layout: SharedLayout, boxes: T[]): T[] {
   const rank = new Map<string, number>();
   for (const names of Object.values(layout.groups)) names.forEach((n, i) => rank.set(key(n), i));
   const pos = (b: T) => rank.get(key(b.name)) ?? Number.MAX_SAFE_INTEGER;
-  return [...boxes].sort((a, b) => (layout.readBelow ? Number(b.unread > 0) - Number(a.unread > 0) : 0) || pos(a) - pos(b) || a.name.localeCompare(b.name));
+  return [...boxes].sort((a, b) => (layout.readBelow ? Number(needsYou(b) > 0) - Number(needsYou(a) > 0) : 0) || pos(a) - pos(b) || a.name.localeCompare(b.name));
 }
 
 /** Group id of a mailbox in the starting layout (callers without the stored layout). */
@@ -46,26 +48,29 @@ export const groupOf = (boxName: string) => groupIn(DEFAULT_LAYOUT, boxName);
 
 /** Invoice mailboxes: every email gets exactly one invoice-status tag. */
 export const PAYMENT_BOXES = ['invoice', 'z-invoice'];
+/** Status colors: a red status needs attention (it counts with unread mail in the mailbox list), every other one is green. */
+export const RED = '#d83a3a', GREEN = '#2a9d5c';
+export const statusColor = (red?: boolean) => (red ? RED : GREEN);
 /** In menu order; `name` is what a missing one is created as. Same list as _invoiceStatuses in the Flutter app. */
-export const PAYMENT_STATUSES = [
-  { key: 'unpaid', name: 'UNPAID', color: '#d83a3a' },
-  { key: 'paid', name: 'PAID', color: '#2a9d5c' },
-  { key: 'autopay', name: 'AUTOPAY', color: '#2f7cf6' },
-  { key: 'contract', name: 'CONTRACT', color: '#6a4fe0' },
-  { key: 'quote', name: 'QUOTE', color: '#e8862a' },
-  { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: '#6b7280' }
+export const PAYMENT_STATUSES: MailboxStatus[] = [
+  { key: 'unpaid', name: 'UNPAID', color: RED, red: true },
+  { key: 'paid', name: 'PAID', color: GREEN, red: false },
+  { key: 'autopay', name: 'AUTOPAY', color: GREEN, red: false },
+  { key: 'contract', name: 'CONTRACT', color: GREEN, red: false },
+  { key: 'quote', name: 'QUOTE', color: GREEN, red: false },
+  { key: 'not an invoice', name: 'NOT-AN-INVOICE', color: GREEN, red: false }
 ];
 /** z-invoice@ also has invoices waiting for a community's board, and vendor notices that are no invoices at all (pool service
  *  summaries). */
-const Z_INVOICE_STATUSES = [PAYMENT_STATUSES[0], { key: 'pending board', name: 'PENDING-BOARD', color: '#d4628c', hint: 'Waiting for board approval' }, ...PAYMENT_STATUSES.slice(1), { key: 'junk', name: 'JUNK', color: '#6b7280', auto: ['AquaTech * Visit Summary'] }];
+const Z_INVOICE_STATUSES: MailboxStatus[] = [PAYMENT_STATUSES[0], { key: 'pending board', name: 'PENDING-BOARD', color: RED, red: true, hint: 'Waiting for board approval' }, ...PAYMENT_STATUSES.slice(1), { key: 'junk', name: 'JUNK', color: GREEN, red: false, auto: ['AquaTech * Visit Summary'] }];
 /** Every status of either invoice mailbox. */
 export const PAYMENT_TAGS = Z_INVOICE_STATUSES.map((t) => t.key);
-export const INSURANCE_STATUSES = [
-  { key: 'posted', name: 'POSTED', color: '#3157de', hint: 'Renters insurance posted' },
-  { key: 'unpaid', name: 'UNPAID', color: '#d83a3a', hint: 'Property insurance unpaid' },
-  { key: 'paid', name: 'PAID', color: '#2a9d5c', hint: 'Property insurance paid' },
-  { key: 'audit', name: 'AUDIT', color: '#6a4fe0', hint: 'Insurance policy audit' },
-  { key: 'claim', name: 'CLAIM', color: '#bd6012', hint: 'Insurance claim' }
+export const INSURANCE_STATUSES: MailboxStatus[] = [
+  { key: 'posted', name: 'POSTED', color: GREEN, red: false, hint: 'Renters insurance posted' },
+  { key: 'unpaid', name: 'UNPAID', color: RED, red: true, hint: 'Property insurance unpaid' },
+  { key: 'paid', name: 'PAID', color: GREEN, red: false, hint: 'Property insurance paid' },
+  { key: 'audit', name: 'AUDIT', color: GREEN, red: false, hint: 'Insurance policy audit' },
+  { key: 'claim', name: 'CLAIM', color: GREEN, red: false, hint: 'Insurance claim' }
 ];
 /** Shop marketing: points and rewards, promotions, surveys; never a subject that looks like a receipt or an order. */
 const SHOP_MARKETING = {
@@ -73,10 +78,10 @@ const SHOP_MARKETING = {
   except: ['receipt', 'invoice', 'order #', 'order number', 'order confirm', 'order status', 'your order', 'purchase #', 'purchase confirm', 'purchase is pending', 'PO', 'ready for pickup', 'ready for pick up', 'delivery scheduled', 'delivery update', 'shipped', 'refund', 'return #', 'quote', 'card expir', 'added a card', 'added a credit card', 'added a debit card']
 };
 export const SHOP_STATUSES: MailboxStatus[] = [
-  { key: 'verified', name: 'VERIFIED', color: '#2a9d5c' },
-  { key: 'unverified', name: 'UNVERIFIED', color: '#e8862a' },
-  { key: 'junk', name: 'JUNK', color: '#6b7280', ...SHOP_MARKETING },
-  { key: 'old', name: 'OLD', color: '#6753b8' }
+  { key: 'verified', name: 'VERIFIED', color: GREEN, red: false },
+  { key: 'unverified', name: 'UNVERIFIED', color: GREEN, red: false },
+  { key: 'junk', name: 'JUNK', color: GREEN, red: false, ...SHOP_MARKETING },
+  { key: 'old', name: 'OLD', color: GREEN, red: false }
 ];
 /** Computed when no Shop status tag is present, independent of any legacy UNVERIFIED tag. */
 export const SHOP_DEFAULT = 'unverified';
@@ -85,7 +90,11 @@ export const SHOP_TAGS = SHOP_STATUSES.map((t) => t.key).filter((k) => k !== SHO
 
 /** One button in the top row (view filters). `nolabel` is "No Status": emails carrying none of the mailbox's statuses. */
 export type MailboxView = 'nolabel' | 'unread' | 'today' | 'week' | 'month' | 'older' | 'all';
-export type MailboxStatus = { key: string; name: string; color: string; hint?: string;
+export type MailboxStatus = { key: string; name: string; hint?: string;
+  /** Shown red, and counted with unread mail in the mailbox list (Settings → Statuses). */
+  red: boolean;
+  /** statusColor(red); stored lists from before `red` may hold any color, profilesOf repaints them. */
+  color: string;
   /** Emails that never had a status get this one when their subject has one of these phrases (status job, subjectRule). */
   auto?: string[];
   /** ... unless it also has one of these. */
@@ -99,7 +108,8 @@ export type MailboxProfile = {
   id: string;
   /** Zoho mailbox names, lower case. */
   boxes: string[];
-  /** Row 1, in order. Unread and No Status hide at 0; age views hide when empty or when they equal Unread. */
+  /** Row 1, in order (the owner's: Settings → Email views). Unread and No Status hide at 0; age views hide when empty or
+   *  when they equal Unread. A mailbox opens on the first one with mail. */
   views: MailboxView[];
   /** Row 2, in order. An email has at most one of these. */
   statuses: MailboxStatus[];
@@ -111,8 +121,7 @@ export type MailboxProfile = {
   allBefore?: string;
   /** Choosing a view clears the chosen status; the status row's All opens All mail (a search stays). */
   viewClearsStatus?: boolean;
-  /** Always open on All mail with this status. Otherwise a mailbox opens on Unread, then No Status (if it has that view), then
-   *  All mail: the first one that is not empty. */
+  /** Always open on All mail with this status. Otherwise a mailbox opens on the first of its views that is not empty. */
   opensOn?: string;
   /** Which parser reads details from an opened email. */
   parser?: 'invoice' | 'insurance' | 'leads';
@@ -120,7 +129,7 @@ export type MailboxProfile = {
 const AGE_VIEWS: MailboxView[] = ['unread', 'today', 'week', 'month', 'older', 'all'];
 /** Mailboxes named in no profile. */
 export const PLAIN_PROFILE: MailboxProfile = { id: 'plain', boxes: [], views: AGE_VIEWS, statuses: [] };
-const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['nolabel', ...AGE_VIEWS], statuses: PAYMENT_STATUSES, viewClearsStatus: true, parser: 'invoice' };
+const INVOICE_PROFILE: MailboxProfile = { id: 'invoice', boxes: ['invoice'], views: ['unread', 'nolabel', ...AGE_VIEWS.slice(1)], statuses: PAYMENT_STATUSES, viewClearsStatus: true, parser: 'invoice' };
 export const MAILBOX_PROFILES: MailboxProfile[] = [
   { id: 'shop', boxes: ['shop'], views: ['unread', 'all'], statuses: SHOP_STATUSES, computed: SHOP_DEFAULT, locked: SHOP_STATUSES.map((t) => t.key), allBefore: 'verified', opensOn: SHOP_DEFAULT },
   INVOICE_PROFILE,
@@ -144,15 +153,54 @@ export const isPaymentBox = (boxName: string) => profileOf(boxName).parser === '
 
 /** The owner's statuses for one mailbox (Settings → Statuses), stored as AadOSState.statusRules only where they differ. */
 export type BoxStatuses = { box: string; statuses: MailboxStatus[] };
-/** profileOf with the owner's statuses. The same mailbox always gives the same object. */
-export function profilesOf(saved: BoxStatuses[] = []): (boxName: string) => MailboxProfile {
-  const own = new Map(saved.map(({ box, statuses }) => {
-    const base = profileOf(box), first = statuses[0]?.key;
+/** The owner's views for one mailbox, in order (Settings → Email views), stored as AadOSState.viewRules only where they differ. */
+export type BoxViews = { box: string; views: MailboxView[] };
+/** Every view, in the starting order of the row. */
+export const VIEW_LABELS: Record<MailboxView, { label: string; hint: string }> = {
+  nolabel: { label: 'No Status', hint: 'Read and unread emails with none of the mailbox\'s statuses; hidden at 0' },
+  unread: { label: 'Unread', hint: 'Every unread email; hidden at 0' },
+  today: { label: 'Today', hint: 'Unread received today; hidden when empty' },
+  week: { label: 'Last week', hint: 'Unread received yesterday through 7 days ago; hidden when empty' },
+  month: { label: 'Last month', hint: 'Unread received 8–30 days ago; hidden when empty' },
+  older: { label: 'Month before', hint: 'Unread received 31–60 days ago; hidden when empty' },
+  all: { label: 'All mail', hint: 'Read and unread' }
+};
+export const ALL_VIEWS = Object.keys(VIEW_LABELS) as MailboxView[];
+/** Views every mailbox keeps: the pages rely on them. They can still be moved. */
+export const LOCKED_VIEWS: MailboxView[] = ['unread', 'all'];
+/** A status from a stored list: red from the list, or (lists saved before `red`) from the starting status of that name. */
+const painted = (t: MailboxStatus, base: MailboxProfile): MailboxStatus => {
+  const red = typeof t.red === 'boolean' ? t.red : Boolean(base.statuses.find((x) => x.key === t.key)?.red);
+  return { ...t, red, color: statusColor(red) };
+};
+/** profileOf with the owner's statuses and views. The same mailbox always gives the same object. */
+export function profilesOf(saved: BoxStatuses[] = [], savedViews: BoxViews[] = []): (boxName: string) => MailboxProfile {
+  const own = new Map<string, MailboxProfile>();
+  for (const { box, statuses: list } of saved) {
+    const base = profileOf(box), statuses = list.map((t) => painted(t, base)), first = statuses[0]?.key;
     // All stays in front of its status, or leads the row when that one is gone or the mailbox had no statuses before.
     const allBefore = statuses.some((t) => t.key === base.allBefore) ? base.allBefore : base.allBefore || !base.statuses.length ? first : undefined;
-    return [key(box), { ...base, statuses, allBefore }];
-  }));
+    own.set(key(box), { ...base, statuses, allBefore });
+  }
+  for (const { box, views } of savedViews) {
+    const k = key(box), p = own.get(k) ?? profileOf(box);
+    // No Status needs statuses to be without.
+    own.set(k, { ...p, views: views.filter((v) => v !== 'nolabel' || p.statuses.length) });
+  }
   return (boxName) => own.get(key(boxName)) ?? profileOf(boxName);
+}
+/** The views made safe to store: known ones, each once, Unread and All mail always there; only where they differ. */
+export function checkViews(raw: unknown): BoxViews[] {
+  const saved: BoxViews[] = [], seen = new Set<string>();
+  for (const row of Array.isArray(raw) ? raw.slice(0, 200) : []) {
+    const box = String(row?.box ?? '').trim().slice(0, 120);
+    if (!box || seen.has(key(box))) continue;
+    seen.add(key(box));
+    const views = [...new Set((Array.isArray(row.views) ? row.views : []).map(String))].filter((v): v is MailboxView => ALL_VIEWS.includes(v as MailboxView));
+    for (const v of LOCKED_VIEWS) if (!views.includes(v)) views.push(v);
+    if (views.join() !== profileOf(box).views.join()) saved.push({ box, views });
+  }
+  return saved;
 }
 /** Typed phrases: commas or new lines between them. */
 export const splitPhrases = (text: string) => [...new Map(text.split(/[,\n]+/).map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean).map((p) => [p.toLowerCase(), p])).values()];
@@ -178,7 +226,7 @@ export function checkStatuses(raw: unknown, taken: (box: string) => string[] = (
     seen.add(key(box));
     const bad = (why: string) => ({ saved: [], error: `${box}: ${why}` });
     for (const t of Array.isArray(row.statuses) ? row.statuses.slice(0, 40) : []) {
-      const name = String(t?.name ?? '').replace(/\s+/g, ' ').trim(), k = tagKey(name), color = String(t?.color ?? '');
+      const name = String(t?.name ?? '').replace(/\s+/g, ' ').trim(), k = tagKey(name);
       if (!name) continue;
       if (name.length > 40) return bad(`“${name.slice(0, 40)}…” is too long (40 characters).`);
       if (statuses.some((x) => x.key === k)) return bad(`${name} is listed twice.`);
@@ -193,11 +241,13 @@ export function checkStatuses(raw: unknown, taken: (box: string) => string[] = (
         if (other) return bad(`“${p}” is under both ${other} and ${name}.`);
         phrases.set(p.toLowerCase(), name);
       }
-      statuses.push({ key: k, name, color: /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : '#6b7280', ...(hint ? { hint } : {}), ...(auto.length ? { auto } : {}), ...(except.length ? { except } : {}) });
+      // Lists from before `red` say nothing: the starting status of that name decides.
+      const red = typeof t.red === 'boolean' ? t.red : Boolean(base.statuses.find((x) => x.key === k)?.red);
+      statuses.push({ key: k, name, red, color: statusColor(red), ...(hint ? { hint } : {}), ...(auto.length ? { auto } : {}), ...(except.length ? { except } : {}) });
     }
     const gone = base.locked?.find((k) => !statuses.some((t) => t.key === k));
     if (gone) return bad(`${gone.toUpperCase()} cannot be removed.`);
-    const same = (a: MailboxStatus[], b: MailboxStatus[]) => a.length === b.length && a.every((t, i) => t.key === b[i].key && t.name === b[i].name && t.color === b[i].color && (['auto', 'except'] as const).every((f) => (t[f] ?? []).join() === (b[i][f] ?? []).join()));
+    const same = (a: MailboxStatus[], b: MailboxStatus[]) => a.length === b.length && a.every((t, i) => t.key === b[i].key && t.name === b[i].name && t.red === b[i].red && (['auto', 'except'] as const).every((f) => (t[f] ?? []).join() === (b[i][f] ?? []).join()));
     if (!same(statuses, base.statuses)) saved.push({ box, statuses });
   }
   return { saved, error: '' };

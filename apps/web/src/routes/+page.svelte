@@ -10,6 +10,7 @@
   import { startAutoSync } from '$lib/sync';
   import { freeWindows, greeting, rankAttention, SOURCE_META, type Attention, type AttentionSource } from '$lib/attention';
   import { dayLabel, senderBrand, TRAVEL_KINDS } from '$lib/travel';
+  import type { DashboardCard } from '$lib/dashboard';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
@@ -114,12 +115,21 @@
   const escB = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
   const renderB = (b: any) => escB(b.summary || '').replace(/\[(S\d+)\]/g, (m: string, id: string) => { const s = (b.sources || []).find((x: any) => x.id === id); return s ? `<a class="cite" href="${escB(s.href)}" title="${escB(s.title)}">${id}</a>` : ''; }).replace(/\n/g, '<br>');
   const icon = (parser: string) => parser === 'shop' ? '🛍' : parser === 'health' ? '♡' : '✉';
+  const SIDE_BY_SIDE = ['attention', 'today'];
+  const cardRows = $derived(data.cards.reduce<DashboardCard[][]>((rows, id) => {
+    const last = rows.at(-1);
+    if (last?.length === 1 && SIDE_BY_SIDE.includes(last[0]) && SIDE_BY_SIDE.includes(id) && last[0] !== id) last.push(id); else rows.push([id]);
+    return rows;
+  }, []));
 </script>
 
 <svelte:head><title>Dashboard · AadOS</title></svelte:head>
 <AppShell title="Dashboard">
 <div class="dash">
+  {#snippet card_lunch()}
   {#if lunch}<LunchToday {lunch} hour={hourIn(now)} monthHref={data.lunchHref} />{:else if lunchFailed}<p class="err">Hot lunch emails couldn't be read yet. Refresh in a minute.</p>{/if}
+  {/snippet}
+  {#snippet card_hero()}
   <!-- Hero: who/when, the one-line pulse, what's next, money pulse -->
   <section class="hero">
     <div class="hi">
@@ -140,7 +150,8 @@
         {#if fin.spark.length > 1}<svg viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"><polyline points={spark(fin.spark)} /></svg>{/if}</a>{/if}
     </div>
   </section>
-
+  {/snippet}
+  {#snippet card_saved()}
   <!-- Coupons, gift cards and travel, with counts; expiring items and the next 7 days of travel listed under them -->
   {#if data.saved.coupons || data.saved.giftCards || trips?.length || tripsLoading}<section class="saved">
     <div class="tiles">
@@ -156,7 +167,8 @@
       <li class:today={t.startDate <= data.calendar.today}><a href="/travel"><span title={k.label}>{k.icon}</span><b>{t.startLabel || k.label} {tripWhen(t.startDate, t.startTime)}</b><i>{[t.route, t.location].filter(Boolean).join(' · ') || t.subject}</i><time>{t.endDate ? `${t.endLabel || 'Ends'} ${tripWhen(t.endDate, t.endTime)}` : senderBrand(t.sender)}</time></a></li>
     {/each}</ul>{/if}
   </section>{/if}
-
+  {/snippet}
+  {#snippet card_work()}
   <section class="card work">
     <header><h2>Asana + Emails</h2><small class="muted">One work queue</small><span class="sp"></span><a href="/asana">All Asana</a><a href="/emails">All emails</a></header>
     {#if openTask && asanaData}<div class="work-detail"><TaskDetail task={openTask} sections={asanaData.sections} timeZone={data.tz} timer={workTimers[openTask.gid]} {now} aiAvailable={data.briefing.configured} onchange={replaceTask} onremove={removeTask} onclose={() => (openTask = null)} ontimer={(gid, timer) => { const next = { ...workTimers }; if (timer) next[gid] = timer; else delete next[gid]; workTimers = next; }} /></div>
@@ -166,8 +178,8 @@
       <section><h3><span>✉</span> Emails <b>{workEmails.length}</b></h3><div class="work-list">{#each workEmails.slice(0, 12) as email (email.key)}<button onclick={() => (openEmail = email)}><span class="mail-dot"></span><span><strong>{email.subject || '(no subject)'}</strong><small>{email.sender}</small></span><i>›</i></button>{:else}<p class="muted">No unread emails.</p>{/each}</div></section>
     </div>{/if}
   </section>
-
-  <div class="grid">
+  {/snippet}
+  {#snippet card_attention()}
     <!-- Ranked attention list -->
     <section class="card attn">
       <header><h2>Needs your attention</h2>{#if pending.length}<small class="muted">checking {pending.join(' · ')}…</small>{/if}</header>
@@ -186,7 +198,8 @@
       {:else if !pending.length}<div class="zero"><span>✨</span><b>Inbox zero, life edition.</b><small>No replies, bills, Asana tasks or texts waiting.</small></div>
       {:else}<p class="muted">Loading…</p>{/if}
     </section>
-
+  {/snippet}
+  {#snippet card_today()}
     <!-- Today: timeline with free focus windows -->
     <section class="card today">
       <header><h2><a href="/calendar?view=day">Today</a></h2><small class="muted">{timed.length} event{timed.length === 1 ? '' : 's'}{focus.length ? ` · ${dur(focus.reduce((t, w) => t + (w.e - w.s) * 3_600_000, 0))} free` : ''}</small></header>
@@ -202,8 +215,8 @@
         {#each data.calendar.week as d (d.date)}<span class:td={d.date === data.calendar.today}><i style="height:{4 + (d.count / weekMax) * 26}px" class:none={!d.count}></i><small>{dayName(d.date)}</small><em>{d.count || ''}</em></span>{/each}
       </a>{/if}
     </section>
-  </div>
-
+  {/snippet}
+  {#snippet card_briefing()}
   {#if data.briefing.configured}<section class="card ai">
     <header><button class="link" onclick={() => (briefOpen = !briefOpen)}><b>✦ AI briefing</b></button>{#if briefing?.generatedAt}<small class="muted">{new Date(briefing.generatedAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}{briefing.day && briefing.day !== data.calendar.today ? ' · out of date' : ''}</small>{/if}
       <span class="sp"></span>{#if data.briefing.aiEnabled}<button onclick={refreshBriefing} disabled={briefBusy}>{briefBusy ? 'Generating…' : briefing ? 'Refresh' : 'Generate'}</button>{:else}<a href="/settings/ai">Enable AI</a>{/if}</header>
@@ -212,12 +225,20 @@
       {#if briefOpen && briefing.sources?.length}<button class="link" onclick={() => (srcOpen = !srcOpen)}>{srcOpen ? 'Hide' : 'Show'} sources ({briefing.sources.length})</button>{#if srcOpen}<ul class="srcs">{#each briefing.sources as s (s.id)}<li><a href={s.href}><b>{s.id}</b> {s.title}{s.date ? ` · ${s.date}` : ''}</a></li>{/each}</ul>{/if}{/if}
     {/if}
   </section>{/if}
-
+  {/snippet}
+  {#snippet card_credit()}
   {#if data.inbox.disputes || data.inbox.unsure}<section class="views disputes"><h2>Credit card</h2><div>{#if data.inbox.disputes}<a href="/emails?view=disputes"><span>⚠</span><b>Dispute</b><em>{data.inbox.disputes}</em></a>{/if}{#if data.inbox.unsure}<a class="unsure" href="/emails?view=unsure"><span>?</span><b>Not sure</b><em>{data.inbox.unsure}</em></a>{/if}</div></section>{/if}
-
+  {/snippet}
+  {#snippet card_views()}
   {#if data.tiles.some((t) => t.count > 0)}<section class="views"><h2>Views with unread</h2><div>
     {#each data.tiles.filter((t) => t.count > 0) as t (t.id)}<a href={`/pipelines/${t.id}`} title={t.latest.map((m) => m.subject).join('\n')}><span>{icon(t.parser)}</span><b>{t.name}</b><em>{t.count}</em>{#if t.lastError}<i class="err" title={t.lastError}>!</i>{/if}</a>{/each}
   </div></section>{/if}
+  {/snippet}
+  {#snippet card(id: DashboardCard)}{#if id === 'lunch'}{@render card_lunch()}{:else if id === 'hero'}{@render card_hero()}{:else if id === 'saved'}{@render card_saved()}{:else if id === 'work'}{@render card_work()}{:else if id === 'attention'}{@render card_attention()}{:else if id === 'today'}{@render card_today()}{:else if id === 'briefing'}{@render card_briefing()}{:else if id === 'credit'}{@render card_credit()}{:else if id === 'views'}{@render card_views()}{/if}{/snippet}
+  <!-- Cards in the owner's order (Settings → Dashboard); Needs your attention and Today side by side when next to each other. -->
+  {#each cardRows as row (row.join())}
+    {#if row.length === 2}<div class="grid">{@render card(row[0])}{@render card(row[1])}</div>{:else}{@render card(row[0])}{/if}
+  {/each}
 </div>
 </AppShell>
 

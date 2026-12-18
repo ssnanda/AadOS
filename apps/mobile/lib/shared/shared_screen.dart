@@ -44,18 +44,21 @@ String _norm(String v) => v.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim()
 /// Invoice mailboxes: every email gets exactly one invoice-status tag.
 bool _isPaymentBox(String boxName) => const {'invoice', 'z-invoice'}.contains(_norm(boxName));
 
+/// Red statuses need attention (they count with unread mail in the mailbox picker); every other one is green (web
+/// Settings → Statuses). The server sends the owner's; these are the starting ones.
+const _red = '#d83a3a', _green = '#2a9d5c';
 const _invoiceStatuses = <String, ({String label, String hex})>{
-  'unpaid': (label: 'UNPAID', hex: '#d83a3a'),
-  'paid': (label: 'PAID', hex: '#2a9d5c'),
-  'autopay': (label: 'AUTOPAY', hex: '#2f7cf6'),
-  'contract': (label: 'CONTRACT', hex: '#6a4fe0'),
-  'quote': (label: 'QUOTE', hex: '#e8862a'),
-  'not an invoice': (label: 'NOT-AN-INVOICE', hex: '#6b7280'),
+  'unpaid': (label: 'UNPAID', hex: _red),
+  'paid': (label: 'PAID', hex: _green),
+  'autopay': (label: 'AUTOPAY', hex: _green),
+  'contract': (label: 'CONTRACT', hex: _green),
+  'quote': (label: 'QUOTE', hex: _green),
+  'not an invoice': (label: 'NOT-AN-INVOICE', hex: _green),
 };
 /// z-invoice@ also has invoices waiting for a community's board, after UNPAID (Z_INVOICE_STATUSES on the web).
 final _zInvoiceStatuses = <String, ({String label, String hex})>{
   'unpaid': _invoiceStatuses['unpaid']!,
-  'pending board': (label: 'PENDING-BOARD', hex: '#d4628c'),
+  'pending board': (label: 'PENDING-BOARD', hex: _red),
   ..._invoiceStatuses,
 };
 /// A status of either invoice mailbox.
@@ -63,18 +66,39 @@ bool _isInvoiceStatus(String? key) => _zInvoiceStatuses.containsKey(key);
 
 bool _isInsurance(String box) => const {'insurance', 'z-insurance', 'z-insurnace'}.contains(_norm(box));
 const _insuranceStatuses = <String, ({String label, String hex})>{
-  'posted': (label: 'POSTED', hex: '#3157de'),
-  'unpaid': (label: 'UNPAID', hex: '#d83a3a'),
-  'paid': (label: 'PAID', hex: '#2a9d5c'),
-  'audit': (label: 'AUDIT', hex: '#6a4fe0'),
-  'claim': (label: 'CLAIM', hex: '#bd6012'),
+  'posted': (label: 'POSTED', hex: _green),
+  'unpaid': (label: 'UNPAID', hex: _red),
+  'paid': (label: 'PAID', hex: _green),
+  'audit': (label: 'AUDIT', hex: _green),
+  'claim': (label: 'CLAIM', hex: _green),
 };
 
 /// The owner's statuses per mailbox (web Settings → Statuses), sent with every `boxes` reply. Until one arrives, the lists here.
 /// Equal lists are one object, so emails from mailboxes with the same statuses can be changed together.
 var _served = <String, Map<String, ({String label, String hex})>>{};
+/// The red statuses per mailbox (`red` in the same reply).
+var _servedRed = <String, Set<String>>{};
+Set<String> _redKeys(String box) =>
+    _servedRed[_norm(box)] ?? {for (final e in _startStatuses(box).entries) if (e.value.hex == _red) e.key};
+
+/// Each mailbox's views in order (web Settings → Email views), sent with every `boxes` reply. Until one arrives, the
+/// starting ones (MAILBOX_PROFILES on the web).
+var _servedViews = <String, List<String>>{};
+const _ageViews = ['unread', 'today', 'week', 'month', 'older', 'all'];
+List<String> _viewsFor(String? box) => box == null
+    ? _ageViews
+    : _servedViews[_norm(box)] ??
+        (_isShop(box) ? const ['unread', 'all'] : _isPaymentBox(box) ? const ['unread', 'nolabel', 'today', 'week', 'month', 'older', 'all'] : _ageViews);
+void _takeViews(Object? views) {
+  if (views is! Map) return;
+  _servedViews = {for (final e in views.entries) _norm('${e.key}'): [for (final v in (e.value as List? ?? const [])) '$v']};
+}
+
 void _takeStatuses(Object? statuses) {
   if (statuses is! Map) return;
+  _servedRed = {
+    for (final e in statuses.entries) _norm('${e.key}'): {for (final t in maps(e.value)) if (t['red'] == true) str(t['key'])},
+  };
   final same = <String, Map<String, ({String label, String hex})>>{for (final v in _served.values) _listId(v): v};
   _served = {
     for (final e in statuses.entries)
@@ -98,10 +122,10 @@ const _shopDefault = 'unverified';
 const _unsetKey = '\u0000shop-default';
 String _tileKey(String key) => key == _shopDefault ? _unsetKey : key;
 const _shopStatuses = <String, ({String label, String hex})>{
-  'verified': (label: 'VERIFIED', hex: '#2a9d5c'),
-  _shopDefault: (label: 'UNVERIFIED', hex: '#e8862a'),
-  'old': (label: 'OLD', hex: '#6753b8'),
-  'junk': (label: 'JUNK', hex: '#6b7280'),
+  'verified': (label: 'VERIFIED', hex: _green),
+  _shopDefault: (label: 'UNVERIFIED', hex: _green),
+  'old': (label: 'OLD', hex: _green),
+  'junk': (label: 'JUNK', hex: _green),
 };
 /// Shop's statuses that are real Zoho tags.
 Iterable<String> get _shopTags => _statusesFor('shop').keys.where((k) => k != _shopDefault);
@@ -183,6 +207,7 @@ String sharedGroupOf(String boxName) {
 /// Every shared mailbox once (the first account that sees it), from the `boxes` op, in the saved layout's order.
 List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
   _takeStatuses(r['statuses']);
+  _takeViews(r['views']);
   final layout = r['layout'];
   if (layout is Map && layout['groups'] is Map) {
     _layout = {for (final e in (layout['groups'] as Map).entries) '${e.key}': [for (final n in (e.value as List? ?? const [])) '$n']};
@@ -198,7 +223,7 @@ List<SharedBox> sharedBoxesOf(Map<String, dynamic> r) {
   final rank = <String, int>{for (final names in _layout.values) for (var i = 0; i < names.length; i++) _norm(names[i]): i};
   int pos(SharedBox b) => rank[_norm(b.name)] ?? 1 << 30;
   out.sort((a, b) {
-    if (_readBelow && (a.unread > 0) != (b.unread > 0)) return a.unread > 0 ? -1 : 1;
+    if (_readBelow && (a.needsYou > 0) != (b.needsYou > 0)) return a.needsYou > 0 ? -1 : 1;
     final p = pos(a).compareTo(pos(b));
     return p != 0 ? p : a.name.toLowerCase().compareTo(b.name.toLowerCase());
   });
@@ -256,10 +281,14 @@ class SharedBox {
       : address = str(j['address']),
         name = str(j['name']),
         total = numOf(j['total']).toInt(),
-        unread = numOf(j['unread']).toInt();
+        unread = numOf(j['unread']).toInt(),
+        red = numOf(j['red']).toInt();
   final String accountId, account, address, name;
   final int total;
   int unread;
+  /// Read emails with a red status: the picker shows unread + these.
+  int red;
+  int get needsYou => unread + red;
   String get group => sharedGroupOf(name);
 }
 
@@ -364,7 +393,18 @@ class SharedListScreenState extends State<SharedListScreen> {
   Map<String, dynamic> get _scope => _box == null ? {'group': widget.group.id} : {'accountId': _box!.accountId, 'address': _box!.address};
 
   // Tabs: unread ones filter `_unread` (every unread email in scope) on the phone; 'all' pages through the stored copy.
+  // Shown in the mailbox's order (web Settings → Email views).
   static const _tabs = [('nolabel', 'No Status'), ('unread', 'Unread'), ('today', 'Today'), ('week', 'Last week'), ('month', 'Last month'), ('older', 'Month before'), ('all', 'All')];
+  List<String> get _views => _viewsFor(_box?.name);
+  /// The first view, in the mailbox's order, that may have mail: Unread with unread mail, No Status unless known to be
+  /// empty, All. An age view is never opened by itself.
+  String _openView() {
+    final unread = math.max(_unread.where((m) => m.unread).length, _box == null ? _mine.fold<int>(0, (s, b) => s + b.unread) : _boxRow?.unread ?? 0);
+    for (final t in _views) {
+      if (t == 'all' || (t == 'nolabel' && _unlabeled != 0) || (t == 'unread' && unread > 0)) return t;
+    }
+    return 'all';
+  }
   String _tab = 'unread';
   /// All and No Status page through the stored copy (read and unread).
   bool get _all => _tab == 'all' || _tab == 'nolabel';
@@ -384,22 +424,28 @@ class SharedListScreenState extends State<SharedListScreen> {
     });
     _load();
   }
-  /// All was opened because Unread was empty, not by a tap: the next mailbox starts on Unread again.
-  bool _autoAll = false;
   /// The reader walks [_msgs], so the list must not switch under it.
   bool _reading = false;
   SharedBox? get _boxRow => _boxes.where((b) => b.accountId == _box?.accountId && b.address == _box?.address).firstOrNull;
   void _bump(SharedMsg m, int by) {
+    // A red-status email read stays in the picker's number: unread moves, red moves the other way.
+    final red = _redKeys(m.box).any((k) => _hasTag(m, k));
     for (final b in _boxes) {
-      if (b.accountId == m.accountId && b.address == m.address) b.unread = math.max(0, b.unread + by);
+      if (b.accountId == m.accountId && b.address == m.address) {
+        b.unread = math.max(0, b.unread + by);
+        if (red) b.red = math.max(0, b.red - by);
+      }
     }
   }
 
-  /// Shop's Unread hides at 0: once the last one is handled, All opens.
+  /// Unread and No Status hide at 0: once the last one is handled, the next view with mail opens.
   void _leaveEmptyUnread() {
-    if (!mounted || !_shopBox || _tab != 'unread' || _reading || _loading || _q.isNotEmpty || _picked.isNotEmpty || _unread.any((m) => m.unread)) return;
-    _setTab('all');
-    _autoAll = true;
+    if (!mounted || _reading || _loading || _q.isNotEmpty || _picked.isNotEmpty) return;
+    final empty = _tab == 'unread' ? !_unread.any((m) => m.unread) : _tab == 'nolabel' && _unlabeled == 0;
+    if (!empty) return;
+    final next = _shopBox ? 'all' : _openView();
+    if (next == _tab) return;
+    _setTab(next);
   }
   bool get _insuranceBox => _box != null && _isInsurance(_box!.name);
   bool get _paymentBox => _box != null && _isPaymentBox(_box!.name);
@@ -596,17 +642,15 @@ class SharedListScreenState extends State<SharedListScreen> {
   void _pick(SharedBox? b) {
     setState(() {
       _box = b;
-      if ((_tab == 'nolabel' && !_paymentBox) || _autoAll) _tab = 'unread';
-      _autoAll = _shopBox && _boxRow?.unread == 0;
-      if (_shopBox) _tab = _autoAll ? 'all' : 'unread';
-      final defaultUnpaid = _paymentBox && _boxRow?.unread == 0;
-      if (defaultUnpaid) _tab = 'all';
       _view = '';
       _filters = {};
       _unlabeled = null;
+      _unread = [];
+      // Shop opens on Unread, else All; every other mailbox on its first view with mail (_openView).
+      _tab = _shopBox ? (_boxRow?.unread == 0 ? 'all' : 'unread') : _openView();
+      final defaultUnpaid = _paymentBox && _tab == 'all';
       _fTag = _shopBox ? _unsetKey : defaultUnpaid && _boxStatuses.containsKey('unpaid') ? 'unpaid' : ''; // Shop opens on UNVERIFIED
       _fWho = '';
-      _unread = [];
       _allMsgs.clear();
       _next = null;
       _tally = null;
@@ -623,7 +667,6 @@ class SharedListScreenState extends State<SharedListScreen> {
       if (_paymentBox && _boxStatuses.containsKey(_fTag)) _fTag = '';
       _tab = t;
       if (_view == 'junk') _fTag = _unsetKey;
-      _autoAll = false;
       _view = '';
       _refilter();
     });
@@ -634,7 +677,6 @@ class SharedListScreenState extends State<SharedListScreen> {
     if (v == _view) return;
     setState(() {
       _tab = 'all';
-      _autoAll = false;
       // A vendor keeps the status; Junk looks at every status.
       _fTag = v == 'junk' ? '' : _view == 'junk' ? _unsetKey : _fTag;
       _filters.remove('sender');
@@ -745,6 +787,7 @@ class SharedListScreenState extends State<SharedListScreen> {
           if (r['unlabeled'] != null) _unlabeled = numOf(r['unlabeled']).toInt();
           if (_boxStatuses.isNotEmpty && _all && r['tally'] is Map) _tally = mapOf(r['tally']);
         });
+        _leaveEmptyUnread(); // every email got a status: No Status hides
       } on ApiException {/* keep the last count */}
     });
   }
@@ -1032,7 +1075,8 @@ class SharedListScreenState extends State<SharedListScreen> {
   Future<void> _picker() async {
     final cs = Theme.of(context).colorScheme;
     Widget row(BuildContext c, SharedBox? b, double h, {bool alt = false}) {
-      final n = b?.unread ?? _mine.fold<int>(0, (s, x) => s + x.unread), on = _box?.address == b?.address;
+      final n = b?.needsYou ?? _mine.fold<int>(0, (s, x) => s + x.needsYou), on = _box?.address == b?.address;
+      final hot = b == null ? _mine.any((x) => x.red > 0) : b.red > 0;
       return Material(
         color: on ? cs.primaryContainer.withValues(alpha: 0.7) : alt ? cs.surfaceContainerHighest.withValues(alpha: 0.45) : Colors.transparent,
         child: InkWell(
@@ -1059,7 +1103,7 @@ class SharedListScreenState extends State<SharedListScreen> {
                     ),
                   ),
                 ),
-                if (n > 0) Badge(label: Text('$n'), backgroundColor: cs.primary),
+                if (n > 0) Badge(label: Text('$n'), backgroundColor: hot ? const Color(0xFFD83A3A) : cs.primary),
               ]),
             ),
           ),
@@ -1076,8 +1120,8 @@ class SharedListScreenState extends State<SharedListScreen> {
           ]),
         );
 
-    final unread = _readBelow ? _mine.where((b) => b.unread > 0).toList() : _mine;
-    final read = _readBelow ? _mine.where((b) => b.unread == 0).toList() : <SharedBox>[];
+    final unread = _readBelow ? _mine.where((b) => b.needsYou > 0).toList() : _mine;
+    final read = _readBelow ? _mine.where((b) => b.needsYou == 0).toList() : <SharedBox>[];
     final count = 1 + _mine.length + _other.length;
     await showModalBottomSheet<void>(
       context: context,
@@ -1274,20 +1318,21 @@ class SharedListScreenState extends State<SharedListScreen> {
   Widget _tabBar() {
     final n = {for (final (t, _) in _tabs) t: _unread.where((m) => m.unread && _inAge(m, t)).length};
     // On All the unread list may not be loaded: the mailbox count stands in for it.
-    if (_shopBox) n['unread'] = math.max(n['unread']!, _boxRow?.unread ?? 0);
+    n['unread'] = math.max(n['unread']!, _box == null ? _mine.fold<int>(0, (s, b) => s + b.unread) : _boxRow?.unread ?? 0);
+    final labels = {for (final (t, label) in _tabs) t: label};
     return SizedBox(
       height: 46,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         children: [
-          for (final (t, label) in _tabs)
-            if (_shopBox ? t == 'all' || (t == 'unread' && (n['unread']! > 0 || _tab == 'unread')) : t == 'nolabel' ? _paymentBox : t == _tab || t == 'unread' || t == 'all' || (n[t]! > 0 && n[t] != n['unread']))
+          for (final t in _views.where(labels.containsKey))
+            if (t == _tab || t == 'all' || (t == 'unread' ? n['unread']! > 0 : t == 'nolabel' ? _boxStatuses.isNotEmpty && _unlabeled != 0 : !_shopBox && n[t]! > 0 && n[t] != n['unread']))
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
                   avatar: t == 'unread' ? const Icon(Icons.mark_email_unread_outlined, size: 16) : t == 'all' ? const Icon(Icons.all_inbox_outlined, size: 16) : null,
-                  label: Text(t == 'all' ? label : t == 'nolabel' ? '$label ${_unlabeled ?? '…'}' : '$label ${n[t]}'),
+                  label: Text(t == 'all' ? labels[t]! : t == 'nolabel' ? '${labels[t]} ${_unlabeled ?? '…'}' : '${labels[t]} ${n[t]}'),
                   selected: _tab == t && _view.isEmpty,
                   onSelected: (_) => _setTab(t),
                 ),

@@ -1,5 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { pipelineFolders, readState, visiblePipelines } from '$lib/server/aados-store';
+import { dashboardOf, shownCards } from '$lib/dashboard';
 import { isUnread } from '$lib/server/search';
 import { buildRows, queryInbox } from '$lib/server/inbox';
 import { overview } from '$lib/server/overview';
@@ -130,6 +131,7 @@ export const load: PageServerLoad = async ({ locals }) => {
   return {
     attention, messages, finance, saved, travel, lunch,
     lunchHref: lunchHref(state),
+    cards: shownCards(dashboardOf(full.dashboard)),
     greetingName: user?.name || '',
     asana,
     workEmails: rows.filter((r) => r.unread).slice(0, 40),

@@ -1,4 +1,4 @@
-// Parsing Logic and Statuses ↔ rules.json in the owner's GitHub repository (Settings → GitHub). A save in Settings is
+// Parsing Logic, Statuses, Email views and the Dashboard ↔ rules.json in the owner's GitHub repository (Settings → GitHub). A save in Settings is
 // committed right away; the job picks up what another copy of AadOS, or an edit of the file, put there.
 // The lists hold account numbers, so a repository that is not private is refused, at every sync.
 import { defaultGithub, readState, updateState, type AadOSState } from './aados-store';
@@ -6,6 +6,7 @@ import { registerClock } from './job-clock';
 import { recordJob, skip, status, track } from './job-monitor';
 import { communitiesChanged, runEnrichment } from './shared-sync';
 import { boxRules } from '$lib/community-accounts';
+import { dashboardOf, isDefaultDashboard } from '$lib/dashboard';
 import { changeNote, mergeRules, noRules, parseRules, repoName, RULES_FILE, rulesText, type Rules } from '$lib/rules-file';
 
 type Access = { repo: string; token: string };
@@ -37,19 +38,19 @@ async function readFile(a: Access, ref = ''): Promise<{ sha: string; text: strin
   } catch (e) { if (e instanceof GitHubError && e.status === 404) return null; throw e; }
 }
 const parsed = (text: string) => { const { rules, error } = parseRules(text); if (error) throw new Error(`${RULES_FILE} in GitHub: ${error}`); return rules; };
-const rulesOf = (state: AadOSState): Rules => ({ parsing: boxRules(state), statuses: state.statusRules ?? [] });
-const untouched = (state: AadOSState) => !state.parsingRules && !state.communityAccounts?.length && !state.statusRules;
+const rulesOf = (state: AadOSState): Rules => ({ parsing: boxRules(state), statuses: state.statusRules ?? [], views: state.viewRules ?? [], dashboard: dashboardOf(state.dashboard) });
+const untouched = (state: AadOSState) => !state.parsingRules && !state.communityAccounts?.length && !state.statusRules && !state.viewRules && !state.dashboard;
 
 /** Takes lists in, unless Settings changed them meanwhile, and starts what a save would start. */
 async function take(next: Rules, expected?: string): Promise<boolean> {
   let was = noRules(), ok = false;
   await updateState((s) => {
     was = rulesOf(s); ok = !expected || rulesText(was) === expected;
-    if (ok) { s.parsingRules = next.parsing; s.statusRules = next.statuses; }
+    if (ok) { s.parsingRules = next.parsing; s.statusRules = next.statuses; s.viewRules = next.views; s.dashboard = isDefaultDashboard(next.dashboard) ? undefined : next.dashboard; }
   });
   if (!ok) return false;
   const differs = (part: (r: Rules) => Rules) => rulesText(part(was)) !== rulesText(part(next));
-  const tags = differs((r) => ({ ...r, statuses: [] })), statuses = differs((r) => ({ ...r, parsing: [] }));
+  const tags = differs((r) => ({ ...noRules(), parsing: r.parsing })), statuses = differs((r) => ({ ...noRules(), statuses: r.statuses }));
   void (async () => { if (tags) await communitiesChanged(); if (statuses) await runEnrichment('shop', true); })().catch((e) => console.warn('[aados] after GitHub rules:', e instanceof Error ? e.message : e));
   return true;
 }
