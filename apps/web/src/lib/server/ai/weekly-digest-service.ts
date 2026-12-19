@@ -10,13 +10,17 @@ import { extractText } from '../documents/extract';
 import { sniff } from '../documents/validate';
 import { htmlToText } from './email-ai';
 import { AiError, describeError } from './ajmcp';
-import { aiConfigured, chat, tzOf } from './service';
+import { aiConfigured, chat, task, tzOf } from './service';
+import { buildTopics, isPaid, knownTopics, type Topic } from './digest-history';
+import { fullSyncCompletion, startFullSync, syncJob } from '../sync-job';
+import { recipients } from '../../recipients';
+import { ajmcpConfig } from '../integrations';
 import { todayIn } from '../../calendar/view';
 import * as asana from '../asana';
 import { duePayload } from '../../asana-model';
 import type { Attention } from '../../attention';
 import {
-  DEFAULT_FOCUS, DIGEST_DAYS, KEEP_DAYS, MAX_ATTEMPTS, buildDigest, chunkText, combineParts, digestScore, emptyDigest, needsReview, parseReview,
+  CHUNK_CHARS, DEFAULT_FOCUS, KEEP_DAYS, MAX_ATTEMPTS, MAX_WHOLE_PARTS, WHOLE_CHARS, briefBasis, briefPrompt, parseBrief, buildDigest, chunkText, combineParts, digestScore, emptyDigest, needsReview, parseReview,
   reviewFingerprint, reviewPrompt, type DigestEmail, type DigestState, type EmailReview
 } from './weekly-digest';
 import { SESSION_KEEP_DAYS, emptySessions, narrativePrompt, parseSession, sessionFingerprint, sessionPrompt, sessionSourceOf, sessionTrends, trendBasis, type Session } from './session-tracker';
@@ -25,18 +29,33 @@ const CONCURRENCY = 2;
 /** AJMCP allows 30 requests/minute per identity; stay under it (shared with other AadOS AI use). */
 const MIN_GAP_MS = 2300;
 let nextSlot = 0;
-async function ask(state: AadOSState, content: string) {
+async function slot() {
   const now = Date.now(), at = Math.max(now, nextSlot);
   nextSlot = at + MIN_GAP_MS;
   if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+/** The gateway can't take the job whole: no task endpoint (404) or a lower size limit (413). */
+const tooBig = (e: unknown) => e instanceof AiError && (e.kind === 'too_large' || e.status === 404);
+/** One job. `own`: the folder's own assistant (Settings → AJMCP → Assistants) adds its parsing instructions. */
+async function ask(state: AadOSState, content: string, own = false) {
+  await slot();
+  try { return await task(state, content, 'digest', own); }
+  catch (e) { if (!tooBig(e)) throw e; }
+  await slot();
   return chat(state, [{ role: 'user', content }], undefined, 'digest');
 }
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Non-PDF coverage stays bounded; every PDF attached to an AAD review email is inspected. */
 const MAX_OTHER_ATTACHMENTS = 4;
 const MAX_PDF_CHUNKS = 20;
-/** Background runs: at most once per this interval per view (only new mail is read, so this is cheap). */
-const AUTO_EVERY_MS = 12 * 3_600_000;
+/** Background runs: at most once per this interval per view (only new mail goes to the AI, so this is cheap). */
+const AUTO_EVERY_MS = 25 * 60_000;
+/** An open page asks for a run when it shows unread-by-AI mail; not more often than this. */
+const PAGE_EVERY_MS = 4 * 60_000;
+/** Mail older than KEEP_DAYS (owner's request): this many per run, so other AI use keeps its share. */
+const OLDER_PER_RUN = 60;
+/** Results are saved as they come in: a restart costs at most this many emails. */
+const SAVE_EVERY = 5;
 
 type Progress = { running: boolean; done: number; total: number; note: string };
 declare global { var __aadosDigest: Map<string, Progress> | undefined; }
@@ -48,17 +67,25 @@ const childOf = (p: Pipeline) => p.name.replace(/\b(summary|review|weekly|school
 const ownerOf = (s: AadOSState, i: PipelineItem) => i.accountId || s.pipelines.find((p) => p.id === i.pipelineId)?.accountId || '';
 const keyOf = (s: AadOSState, i: PipelineItem) => `${ownerOf(s, i)}:${i.messageId}`;
 
-type Email = DigestEmail & { item: PipelineItem; session: boolean };
+/** Why AJMCP may not read this view now; '' = it may. */
+export const readBlocked = (state: AadOSState, p: Pipeline) => !state.ai.enabled ? 'Turn on AI in Settings → AI.'
+  : !aiConfigured(state, 'digest') ? 'Connect AJMCP in Settings → AI.'
+  : !state.ai.share.email ? 'Allow Email in Settings → AI.'
+  : !(p.aiRead ?? state.ai.emailBodies) ? `Turn on “${p.name}” in Settings → AI → Focused AI.` : '';
+const ownAssistant = (state: AadOSState) => ajmcpConfig(state, 'digest').from.token === 'feature';
+
+type Email = DigestEmail & { item: PipelineItem; session: boolean; toChild: boolean };
 /** This view's emails, one per source message, newest kept window. */
-function emailsOf(state: AadOSState, pipeline: Pipeline, now = Date.now()): Email[] {
+function emailsOf(state: AadOSState, pipeline: Pipeline, keepDays = KEEP_DAYS, now = Date.now()): Email[] {
+  const child = childOf(pipeline).toLowerCase();
   const seen = new Set<string>(), out: Email[] = [];
   for (const item of state.items.filter((i) => i.pipelineId === pipeline.id)) {
     const key = keyOf(state, item);
     const session = Boolean(sessionSourceOf(item));
     const age = (now - Date.parse(item.receivedAt)) / 86_400_000;
-    if (seen.has(key) || age > (session ? SESSION_KEEP_DAYS : KEEP_DAYS)) continue;
+    if (seen.has(key) || age > (session ? SESSION_KEEP_DAYS : keepDays)) continue;
     seen.add(key);
-    out.push({ key, subject: item.subject || '(no subject)', sender: item.sender, receivedAt: item.receivedAt, href: `/emails?view=all&q=${encodeURIComponent((item.subject || '').slice(0, 60))}`, item, session });
+    out.push({ key, subject: item.subject || '(no subject)', sender: item.sender, receivedAt: item.receivedAt, href: `/emails?view=all&q=${encodeURIComponent((item.subject || '').slice(0, 60))}`, item, session, toChild: recipients(item.to).some((a) => a.split(/[@+]/)[0] === child) });
   }
   return out;
 }
@@ -108,51 +135,68 @@ export async function runDigest(pipelineId: string): Promise<void> {
       let state = await readState();
       const pipeline = state.pipelines.find((p) => p.id === pipelineId);
       if (!pipeline || pipeline.parser !== 'digest') throw new Error('Not a weekly review view.');
-      if (!state.ai.enabled || !aiConfigured(state)) throw new Error('Turn on AI in Settings → AI.');
-      if (!state.ai.share.email || !state.ai.emailBodies) throw new Error('Allow email sharing and email bodies in Settings → AI.');
+      const blocked = readBlocked(state, pipeline);
+      if (blocked) throw new Error(blocked);
       // Newest mail first (a request-bound sync adds at most ~100 per folder).
       await updateStateDetached(async (s) => { const p = s.pipelines.find((x) => x.id === pipelineId); if (!p) return; await syncZohoPipeline(s, p); await syncGmailPipeline(s, p); }).catch((e) => { progress.note = `Sync failed (${e instanceof Error ? e.message : e}); using stored mail.`; });
       state = await readState();
       const view = state.pipelines.find((p) => p.id === pipelineId)!;
-      const focus = focusOf(view), tz = tzOf(state), today = todayIn(tz);
+      const focus = focusOf(view), tz = tzOf(state), today = todayIn(tz), own = ownAssistant(state);
       const prev = state.digests?.[pipelineId] || emptyDigest();
       const sessionsPrev = prev.sessions || emptySessions();
       const emails = emailsOf(state, view);
-      const recent = Date.now() - DIGEST_DAYS * 86_400_000;
-      // School mail: the window plus anything already reviewed (kept for future-dated items). Session reports: all kept.
-      const school = emails.filter((e) => !e.session && Date.parse(e.receivedAt) >= recent).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) }));
-      const toReview = needsReview(school, prev.reviews);
+      const recentKeys = new Set(emails.map((e) => e.key));
+      // School mail of the last KEEP_DAYS; older mail (owner's request) once each, newest first.
+      const toReview = needsReview(emails.filter((e) => !e.session).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) })), prev.reviews);
+      if (prev.older) toReview.push(...olderWaiting(state, view, recentKeys).slice(0, OLDER_PER_RUN).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) })));
+      toReview.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
       const sessions = emails.filter((e) => e.session).map((e) => ({ ...e, fp: sessionFingerprint(e) }));
       const toExtract = sessions.filter((e) => { const r = sessionsPrev.records[e.key]; return !r || r.fp !== e.fp || (r.error && (r.attempts || 0) < MAX_ATTEMPTS); });
       progress.total = toReview.length + toExtract.length; job.total += progress.total;
       progress.note = progress.total ? `Reading ${progress.total} emails…` : 'Up to date.';
       const reviews: Record<string, EmailReview> = {}, records: NonNullable<DigestState['sessions']>['records'] = {};
-      let stop = '';
+      const known = () => knownTopics({ ...prev.reviews, ...reviews });
+      let stop = '', unsaved = 0;
+      const saveReviews = async () => {
+        unsaved = 0;
+        const done = { ...reviews };
+        await updateState((s) => { if (s.pipelines.some((p) => p.id === pipelineId)) Object.assign(((s.digests ||= {})[pipelineId] ||= emptyDigest()).reviews, done); });
+      };
       const fatal = (e: unknown) => e instanceof AiError && ['auth', 'forbidden', 'rate_limit', 'not_configured', 'disabled', 'cancelled'].includes(e.kind);
       // Bodies are read on one detached snapshot per email so refreshed tokens are saved.
       const read = async (e: Email) => { let out: Awaited<ReturnType<typeof readEmail>> = { text: '', sources: [], attachments: [] }; await updateStateDetached(async (s) => { out = await readEmail(s, view, e.item); }); return out; };
+      const parse = (reply: string) => { const p = parseReview(reply); if (!p) throw new AiError('invalid_response', 'review'); return p; };
       await pool(toReview, async (e) => {
-        const attempts = (prev.reviews[e.key]?.fp === e.fp ? prev.reviews[e.key]?.attempts || 0 : 0) + 1;
+        const before = prev.reviews[e.key];
+        const attempts = (before && (before.fp === e.fp || before.tryFp === e.fp) ? before.attempts || 0 : 0) + 1;
+        const email = { subject: e.subject, sender: e.sender, receivedAt: e.receivedAt, toChild: e.toChild };
+        const about = { ...e, to: e.item.to };
         try {
-          const { sources, attachments } = await read(e);
-          const reviewSources: ReadSource[] = sources.length ? sources : [{ label: 'Email body', text: e.item.summary }];
-          const pieces = reviewSources.map((source) => {
-            const result = chunkText(source.text, undefined, source.maxChunks);
-            return { ...result, chunks: result.chunks.map((chunk) => `[${source.label}]\n${chunk}`) };
-          });
-          const chunks = pieces.flatMap((x) => x.chunks), truncated = pieces.some((x) => x.truncated);
+          const { text, sources, attachments } = await read(e);
+          const whole = chunkText(text || e.item.summary, WHOLE_CHARS, MAX_WHOLE_PARTS);
           const parts = [];
-          for (let i = 0; i < chunks.length; i++) {
-            const r = await ask(state, reviewPrompt(focus, e, chunks[i], i + 1, chunks.length, today));
-            const parsed = parseReview(r.reply);
-            if (!parsed) throw new AiError('invalid_response', 'review');
-            parts.push(parsed);
+          let count = whole.chunks.length, truncated = whole.truncated;
+          try {
+            for (let i = 0; i < whole.chunks.length; i++) { await slot(); parts.push(parse((await task(state, reviewPrompt(focus, about, whole.chunks[i], i + 1, count, today, known()), 'digest', own)).reply)); }
+          } catch (err) {
+            if (!tooBig(err)) throw err;
+            // A gateway without whole-email jobs: small pieces per source, as chat messages.
+            parts.length = 0;
+            const pieces = (sources.length ? sources : [{ label: 'Email body', text: e.item.summary } as ReadSource]).map((source) => {
+              const result = chunkText(source.text, CHUNK_CHARS, source.maxChunks);
+              return { ...result, chunks: result.chunks.map((chunk) => `[${source.label}]\n${chunk}`) };
+            });
+            const chunks = pieces.flatMap((x) => x.chunks);
+            count = chunks.length; truncated = pieces.some((x) => x.truncated);
+            for (let i = 0; i < chunks.length; i++) { await slot(); parts.push(parse((await chat(state, [{ role: 'user', content: reviewPrompt(focus, about, chunks[i], i + 1, count, today) }], undefined, 'digest')).reply)); }
           }
-          reviews[e.key] = { fp: e.fp, ...combineParts(parts), at: new Date().toISOString(), chunks: chunks.length, truncated, attachments, attempts };
+          reviews[e.key] = { fp: e.fp, ...combineParts(parts), at: new Date().toISOString(), chunks: count, truncated, attachments, attempts, email };
         } catch (err) {
           if (fatal(err)) stop = describeError(err);
-          else reviews[e.key] = { fp: e.fp, relevant: 'no', reason: '', items: [], at: new Date().toISOString(), chunks: 0, truncated: false, attachments: [], error: describeError(err).slice(0, 200), attempts };
-        } finally { progress.done++; job.done++; }
+          // A failed re-read keeps what was known before.
+          else if (before && !before.error) reviews[e.key] = { ...before, email, attempts, ...(attempts < MAX_ATTEMPTS ? { tryFp: e.fp } : { fp: e.fp }) };
+          else reviews[e.key] = { fp: e.fp, relevant: 'no', reason: '', items: [], at: new Date().toISOString(), chunks: 0, truncated: false, attachments: [], error: describeError(err).slice(0, 200), attempts, email };
+        } finally { progress.done++; job.done++; if (++unsaved >= SAVE_EVERY) await saveReviews().catch(() => undefined); }
       }, () => Boolean(stop));
       await pool(toExtract, async (e) => {
         const attempts = (sessionsPrev.records[e.key]?.fp === e.fp ? sessionsPrev.records[e.key]?.attempts || 0 : 0) + 1;
@@ -179,17 +223,33 @@ export async function runDigest(pipelineId: string): Promise<void> {
           catch (err) { if (fatal(err)) stop = describeError(err); }
         }
       }
-      const keepSchool = new Set(emails.filter((e) => !e.session).map((e) => e.key)), keepSessions = new Set(sessions.map((e) => e.key));
+      const keepSessions = new Set(sessions.map((e) => e.key));
       await updateState((s) => {
+        if (!s.pipelines.some((p) => p.id === pipelineId)) return; // view removed meanwhile
         const d = (s.digests ||= {})[pipelineId] ||= emptyDigest();
         Object.assign(d.reviews, reviews);
-        for (const k of Object.keys(d.reviews)) if (!keepSchool.has(k)) delete d.reviews[k];
+        // Reviews stay as history. Gone: mail deleted in AadOS, and "not relevant" or failed ones whose email is gone.
+        const deleted = new Set(s.dismissed), stored = new Set(s.items.filter((i) => i.pipelineId === pipelineId).map((i) => keyOf(s, i)));
+        for (const [k, r] of Object.entries(d.reviews)) {
+          if (stored.has(k)) continue;
+          if (!r.email || r.error || r.relevant === 'no' || deleted.has(`${pipelineId}:${k.slice(k.indexOf(':') + 1)}`)) delete d.reviews[k];
+        }
         const ss = d.sessions ||= emptySessions();
         Object.assign(ss.records, records);
         for (const k of Object.keys(ss.records)) if (!keepSessions.has(k)) delete ss.records[k];
         if (narrative) ss.narrative = narrative;
-        d.lastRun = new Date().toISOString(); d.error = stop;
       });
+      // "Right now" lines: rewritten only when the open items or the day changed.
+      let brief: DigestState['brief'] | null = null;
+      if (!stop) {
+        const now = await readState(), p = now.pipelines.find((x) => x.id === pipelineId);
+        const basis = p ? briefBasis(digestView(now, p).digest, today) : '';
+        if (basis && basis !== prev.brief?.basis) {
+          try { const lines = parseBrief((await ask(state, briefPrompt(basis))).reply); if (lines?.length) brief = { lines, at: new Date().toISOString(), basis }; }
+          catch (err) { if (fatal(err)) stop = describeError(err); }
+        } else if (!basis) brief = { lines: [], at: new Date().toISOString(), basis: '' };
+      }
+      await updateState((s) => { const d = s.digests?.[pipelineId]; if (!d) return; if (brief) d.brief = brief; d.lastRun = new Date().toISOString(); d.error = stop; });
       progress.note = stop ? `Stopped: ${stop}` : 'Up to date.';
       error = stop;
     } catch (e) {
@@ -205,8 +265,9 @@ export async function runDigest(pipelineId: string): Promise<void> {
 /** Scheduler hook: refresh each enabled review view at most every AUTO_EVERY_MS. */
 export async function digestTick(force = false) {
   const state = await readState();
-  if (!state.ai.enabled || !state.ai.emailBodies) { skip('digest', 'AI or email bodies disabled'); return; }
-  const views = state.pipelines.filter(x => x.parser === 'digest' && x.enabled);
+  const all = state.pipelines.filter(x => x.parser === 'digest' && x.enabled);
+  const views = all.filter(x => !readBlocked(state, x));
+  if (all.length && !views.length) { skip('digest', readBlocked(state, all[0])); return; }
   let due = false;
   for (const p of views) {
     const last = Date.parse(state.digests?.[p.id]?.lastRun || '') || 0;
@@ -215,27 +276,53 @@ export async function digestTick(force = false) {
   if (!due) skip('digest', views.length ? 'No review due yet' : 'No enabled review views');
 }
 
-/** Everything the view page shows. */
-export function digestView(state: AadOSState, pipeline: Pipeline) {
+/** Mail older than KEEP_DAYS that was never read (or failed, with attempts left), newest first. */
+function olderWaiting(state: AadOSState, p: Pipeline, recent: Set<string>): Email[] {
+  const reviews = state.digests?.[p.id]?.reviews || {};
+  return emailsOf(state, p, Infinity).filter((e) => !e.session && !recent.has(e.key) && (!reviews[e.key] || (reviews[e.key].error && (reviews[e.key].attempts || 0) < MAX_ATTEMPTS)))
+    .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+}
+
+/** Owner's request: fetch the whole folder and read every older email too. Goes on in the background runs until done. */
+export async function readOlder(pipelineId: string) {
+  await updateState((s) => { if (!s.pipelines.some((p) => p.id === pipelineId && p.parser === 'digest')) throw new Error('View not found.'); ((s.digests ||= {})[pipelineId] ||= emptyDigest()).older ||= new Date().toISOString(); });
+  if (startFullSync([pipelineId])) await fullSyncCompletion();
+  await runDigest(pipelineId);
+}
+
+/** An open page noticed mail the AI has not read yet. */
+export async function digestFromPage(pipelineId: string) {
+  const s = await readState(), p = s.pipelines.find((x) => x.id === pipelineId);
+  if (!p || readBlocked(s, p) || Date.now() - (Date.parse(s.digests?.[pipelineId]?.lastRun || '') || 0) < PAGE_EVERY_MS) return;
+  await runDigest(pipelineId);
+}
+
+/** Everything the view page shows. `history` adds every topic with its emails (the History tab only: it is large). */
+export function digestView(state: AadOSState, pipeline: Pipeline, history = false) {
   const d = state.digests?.[pipeline.id] || emptyDigest();
   const focus = focusOf(pipeline), today = todayIn(tzOf(state));
-  const blocked = !state.ai.enabled ? 'Turn on AI in Settings → AI.'
-    : !aiConfigured(state) ? 'Connect AJMCP in Settings → AI.'
-    : !state.ai.share.email ? 'Allow Email in Settings → AI.'
-    : !state.ai.emailBodies ? 'Allow full email text in Settings → AI.' : '';
+  const blocked = readBlocked(state, pipeline);
   // A configuration error from an earlier run is stale once the corresponding settings are enabled.
-  const error = blocked || (/^(Turn on AI|Connect AJMCP|Allow email sharing|Allow Email|Allow full email text)/.test(d.error) ? '' : d.error);
+  const error = blocked || (/^(Turn on|Connect AJMCP|Allow )/.test(d.error) ? '' : d.error);
   const emails = emailsOf(state, pipeline);
   const school = emails.filter((e) => !e.session);
   const fps = Object.fromEntries(school.map((e) => [e.key, reviewFingerprint(e, focus)]));
-  const digest = buildDigest(school.map(({ item: _i, session: _s, ...e }) => e), d, fps, today);
+  const digest = buildDigest(school.map(({ item: _i, session: _s, toChild: _c, ...e }) => e), d, fps, today);
+  const topics = buildTopics(d.reviews, today), byTopic = new Map<string, Topic>(topics.map((t) => [t.id, t]));
+  for (const i of digest.actions) if (isPaid(i, byTopic)) i.paid = true;
+  const owed = topics.filter((t) => t.owed);
   const ss = d.sessions || emptySessions();
   const sessionEmails = emails.filter((e) => e.session);
   const rows: (Session & { key: string })[] = sessionEmails.flatMap((e) => (ss.records[e.key]?.session ? [{ ...ss.records[e.key].session!, key: e.key }] : []));
   const sessionFailed = sessionEmails.filter((e) => ss.records[e.key]?.error).length;
   const sessionPending = sessionEmails.filter((e) => !ss.records[e.key]).length;
   return {
-    focus, lastRun: d.lastRun, error, progress: digestProgress(pipeline.id), digest, today,
+    name: childOf(pipeline), focus, lastRun: d.lastRun, error, blocked: Boolean(blocked), progress: digestProgress(pipeline.id), digest, today,
+    brief: blocked ? null : d.brief?.lines.length ? { lines: d.brief.lines, at: d.brief.at } : null,
+    owed: { total: owed.reduce((n, t) => n + t.owed, 0), topics: owed.map((t) => ({ id: t.id, name: t.name, amount: t.owed, by: t.owedBy })) },
+    topicCount: topics.length,
+    topics: history ? topics : null,
+    older: { on: Boolean(d.older), waiting: history ? olderWaiting(state, pipeline, new Set(emails.map((e) => e.key))).length : 0, syncing: syncJob().running },
     sessions: sessionEmails.length ? { label: sessionSourceOf(sessionEmails[0].item)!.label, trends: sessionTrends(rows, today), narrative: ss.narrative?.text || '', narrativeAt: ss.narrative?.at || '', failed: sessionFailed, pending: sessionPending } : null
   };
 }
@@ -248,7 +335,7 @@ export function digestAttention(state: AadOSState): Attention[] {
   return state.pipelines.filter((p) => p.parser === 'digest' && state.digests?.[p.id]).flatMap((p) => {
     const { digest } = digestView(state, p);
     return digest.actions
-      .filter((i) => !i.mark && (!i.due || i.due >= addDays(today, -3)))
+      .filter((i) => !i.mark && !i.paid && (!i.due || i.due >= addDays(today, -3)))
       .map((i) => ({ id: `digest:${p.id}:${i.id}`, source: 'digest' as const, title: `${p.name}: ${i.title}`, why: [i.due ? (i.kind === 'action' ? `Due ${i.due}` : i.due) : '', i.detail].filter(Boolean).join(' · ').slice(0, 160), href: `/pipelines/${p.id}#review`, score: digestScore(i, today), at: i.sources[0]?.receivedAt }));
   });
 }

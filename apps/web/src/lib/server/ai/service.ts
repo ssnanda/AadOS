@@ -46,6 +46,12 @@ export async function chat(state: Pick<AadOSState, 'ai' | 'integrations'>, messa
   catch (e) { await recordAi({ ok: false, error: e }); throw e; }
 }
 
+/** One internal AI job with status bookkeeping. A feature's own assistant brings its instructions unless `own` is false. */
+export async function task(state: Pick<AadOSState, 'ai' | 'integrations'>, prompt: string, feature: AiFeature, own = true): Promise<ChatResult> {
+  try { const r = await client(state, { feature }).task(prompt, own && ajmcpConfig(state, feature).from.token === 'feature'); await recordAi({ ok: true, provider: r.provider, model: r.model }); return r; }
+  catch (e) { await recordAi({ ok: false, error: e }); throw e; }
+}
+
 // ---- in-memory rate limiting for owner AI/file routes (single replica; bounds accidental loops) ----
 const buckets = new Map<string, number[]>();
 export function rateLimited(key: string, perMinute: number, now = Date.now()): boolean {

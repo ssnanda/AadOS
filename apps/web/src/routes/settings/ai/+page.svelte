@@ -1,6 +1,10 @@
 <script lang="ts">
   import type { ActionData, PageData } from './$types';
+  import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
+  import { DEFAULT_FOCUS } from '$lib/digest-defaults';
   let { data, form }: { data: PageData; form: ActionData } = $props();
+  $effect(() => { if (!data.focused.some((v) => v.progress.running)) return; const t = setInterval(() => void invalidateAll(), 4000); return () => clearInterval(t); });
   const when = (iso: string) => (iso ? new Date(iso).toLocaleString() : 'never');
 </script>
 <svelte:head><title>AI · Settings · AadOS</title></svelte:head>
@@ -27,7 +31,7 @@
     <form method="POST" action="?/save" class="opts">
       <label><input type="checkbox" name="enabled" checked={data.ai.enabled}> <b>Enable AI</b> <small>Assistant answers, summaries, drafts and briefings</small></label>
       <label><input type="checkbox" name="background" checked={data.ai.background}> Background email triage <small>Classifies new email (last 21 days) every few minutes; each message once</small></label>
-      <label><input type="checkbox" name="emailBodies" checked={data.ai.emailBodies}> Send full email text for summaries and drafts <small>Off: subject, sender and preview only</small></label>
+      <label><input type="checkbox" name="emailBodies" checked={data.ai.emailBodies}> Send full email text for summaries and drafts <small>Off: subject, sender and preview only. Focused AI folders have their own switch below.</small></label>
       <h3>Data the AI may see</h3>
       <div class="grid">
         <label><input type="checkbox" name="shareEmail" checked={data.ai.share.email}> Email</label>
@@ -39,16 +43,24 @@
     </form>
   </section>
 
-  <section><h2>Email triage</h2>
-    <dl><dt>Classified</dt><dd>{data.insights ? `${data.insights.done} done · ${data.insights.failed} failed` : '—'}{data.insights?.last ? ` · last ${when(data.insights.last)}` : ''}</dd>
-      <dt>Last pass</dt><dd>{data.triage.last ? `${when(data.triage.last)} · ${data.triage.note}` : '—'}</dd></dl>
-    <form method="POST" action="?/triage"><button disabled={!data.ai.enabled || !data.ai.background}>Run triage now</button></form>
+  <section id="focused"><h2>Focused AI</h2>
+    {#each data.focused as v (v.id)}
+      <form method="POST" action="?/focused" class="opts focus" use:enhance={() => async ({ update }) => update({ reset: false })}><input type="hidden" name="id" value={v.id}>
+        <label><input type="checkbox" name="on" checked={v.on}> <b>{v.name}</b> · {v.folder}<small>AJMCP reads every email of this folder in full, with attachments, and keeps its dashboard updated</small></label>
+        <label class="what">What to look for<textarea name="focus" rows="3" maxlength="400" placeholder={DEFAULT_FOCUS} value={v.focus}></textarea></label>
+        <dl><dt>Assistant</dt><dd>{data.assistant || 'Default'} · <a href="/settings/ajmcp">Change</a></dd>
+          <dt>Read</dt><dd>{v.progress.running ? `Reading ${v.progress.done}/${v.progress.total}…` : `${v.read} emails${v.failed ? ` · ${v.failed} failed` : ''} · last ${when(v.last)}`}</dd>
+          {#if v.error}<dt>Last error</dt><dd class="err">{v.error}</dd>{/if}</dl>
+        <div class="row"><button>Save</button><button name="read" value="1" disabled={!data.configured || !data.ai.enabled || v.progress.running}>Save and read now</button><a href={`/pipelines/${v.id}`}>Open dashboard</a></div>
+      </form>
+    {:else}<p class="none">No folders yet.</p>{/each}
+    <p class="none"><a href="/settings/views">+ Add a folder</a> (view type “Weekly review (AI)”)</p>
   </section>
 
   <details><summary>Privacy</summary>
     <ul>
       <li>Nothing is sent to AJMCP until AI is enabled here. Sync, search and the dashboard work without AI.</li>
-      <li>Only short, relevant excerpts are sent (never whole mailboxes or document libraries), and only from the data types allowed above.</li>
+      <li>Only short, relevant excerpts are sent (never whole mailboxes or document libraries), and only from the data types allowed above. Focused AI folders are sent in full, without a transcript on AJMCP.</li>
       <li>AJMCP may route requests to an external model provider configured on the gateway; AadOS cannot choose the provider or model.</li>
       <li>AJMCP keeps recent request transcripts in memory (bounded, cleared on restart) and shows them to its admin. Provider-side retention follows the provider's policy.</li>
       <li>The AJMCP token stays on the server. AI output is labelled as a suggestion and never sends email or changes provider data.</li>
@@ -56,6 +68,7 @@
   </details>
 </main>
 <style>
+  .focus{padding:4px 0 14px}.focus + .focus{border-top:1px solid #e3e8f1;padding-top:14px}.opts .what{display:grid;gap:4px;font-size:12px;font-weight:700;color:#53607a}.what textarea{border:1px solid #dbe1eb;border-radius:8px;padding:8px;font:inherit;font-size:13px;font-weight:400;resize:vertical;width:100%;box-sizing:border-box}.focus dl{margin:4px 0}.focus a,.none a{color:#3157de;font-size:13px;text-decoration:none}.none{color:#8a95a8;font-size:12px;margin:6px 0 0}
   main{padding:35px;color:#29344c;max-width:760px}header{display:flex;gap:10px;align-items:center;margin-bottom:14px}h1{margin:0}h2{margin:0 0 10px;font-size:15px}h3{margin:12px 0 6px;font-size:12px;color:#53607a}
   .pill{font-size:11px;font-weight:800;border-radius:99px;padding:3px 9px;background:#f0f2f7;color:#5b6a86}.pill.ok{background:#e3f6f3;color:#0f7f74}
   section{background:#fff;border:1px solid #e3e8f1;border-radius:14px;padding:16px 20px;margin-bottom:12px}

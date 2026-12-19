@@ -457,6 +457,14 @@ Keep scope small: deliver useful inbox access before extending to household task
 ### Purge keeps local email data (2026-12-17)
 - [~] Purge emails / Clear data keep what was set in AadOS (Handled, Posted, Dispute, Not sure, coupons and gift cards, follow-up, importance, reviewed, categories, opened, lead contact and AJOps lead id) and put it back when the email syncs again (`mailMarks`, lib/server/mail-marks.ts); emails removed in AadOS stay removed
 
+### Focused AI: Aad dashboard (2026-12-18)
+- [~] Settings → AI → Focused AI (replaces the Email triage card; its Run now stays in Background Jobs): per folder a switch, what to look for, assistant, Read now. Full text of that folder only; the general full-text setting can stay off
+- [~] Whole emails with PDFs go to AJMCP in one internal job (`/v1/assistant`, no transcript), with the instructions of the folder's own assistant; older gateways still get small pieces
+- [~] New mail is read every 30 minutes, or within minutes while Dashboard → Aad is open; results are saved as they come in
+- [~] Aad page: "right now" lines, To pay, paid marks, and History (one row per topic with every email, date, payment and receipt; earlier school years through Read older emails)
+- [x] Unit tests `tests/weekly-digest.test.ts`
+- [ ] Try against real emails; AJMCP assistant `aad` must be pushed and chosen first
+
 ### Email reader matches Gmail (2026-12-17)
 - [~] Web: bare web addresses in an email are clickable, and logos sized only by height keep their size (`lib/email-html.ts`, Emails and shared mailboxes)
 - [ ] App: same two fixes in `email/body_view.dart`

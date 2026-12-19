@@ -28,6 +28,8 @@ export type Pipeline = {
   parser: PipelineParser;
   /** Weekly review views: who/what to keep (e.g. "5th grade only"); empty = DEFAULT_FOCUS. */
   focus?: string;
+  /** Focused AI (Settings → AI): AJMCP may read this view's full emails; unset = the general full-text setting. */
+  aiRead?: boolean;
   enabled: boolean;
   cursor: number;
   lastSync: string;

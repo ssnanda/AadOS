@@ -1,14 +1,20 @@
 <script lang="ts">
   // Weekly review (AI) for a view: actions / dates / updates / FYI with sources, ignored emails, and tutoring trends.
   import { enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import type { DigestEntry } from '$lib/server/ai/weekly-digest';
   import type { DigestViewData as Review } from '$lib/server/ai/weekly-digest-service';
   import { page } from '$app/state';
+  import TopicHistory from './TopicHistory.svelte';
   import LunchMonth from './LunchMonth.svelte';
   import type { LunchData } from '$lib/lunch';
   let { review, lunch = null }: { review: Review; lunch?: Promise<LunchData | null> | null } = $props();
-  let tab = $state<'week' | 'sessions' | 'lunch'>(page.url.searchParams.get('tab') === 'lunch' ? 'lunch' : 'week');
+  type Tab = 'week' | 'sessions' | 'lunch' | 'history';
+  const asked = page.url.searchParams.get('tab');
+  let tab = $state<Tab>(asked === 'lunch' || asked === 'history' ? asked : 'week');
+  // History is loaded only while its tab is open.
+  const pick = (to: Tab) => { tab = to; const q = new URLSearchParams(page.url.searchParams); if (to === 'week') q.delete('tab'); else q.set('tab', to); void goto(`?${q}`, { replaceState: true, noScroll: true, keepFocus: true }); };
+  const usd = (n: number) => n.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
   // Kept while the page refreshes, so the calendar doesn't flash.
   let lunchNow = $state<LunchData | null>(null), lunchFailed = $state(false);
   $effect(() => { if (lunch) void lunch.then((x) => { if (x) lunchNow = x; lunchFailed = !x; }); });
@@ -17,11 +23,19 @@
   const s = $derived(review.sessions);
   // Poll while a run is in progress (the run happens in the background on the server).
   $effect(() => { if (!review.progress.running) return; const t = setInterval(() => void invalidateAll(), 4000); return () => clearInterval(t); });
+  // New mail on the page that AJMCP has not read yet: read it now instead of at the next background pass.
+  let askedAt = 0;
+  $effect(() => {
+    if (!d.pending.length || review.progress.running || review.blocked || Date.now() - askedAt < 300_000) return;
+    askedAt = Date.now();
+    const body = new FormData(); body.set('auto', '1');
+    void fetch('?/review', { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' } }).then(() => setTimeout(() => void invalidateAll(), 3000)).catch(() => undefined);
+  });
   const fmt = (iso: string) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '');
   const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
   const open = (list: DigestEntry[]) => list.filter((i) => showDone || !i.mark);
   const late = (i: DigestEntry) => i.due && i.due < review.today;
-  const activeActions = $derived(d.actions.filter((i) => !i.mark));
+  const activeActions = $derived(d.actions.filter((i) => !i.mark && !i.paid));
   const urgentActions = $derived(activeActions.filter((i) => i.priority === 'urgent' || late(i)));
   const nextDate = $derived(d.dates.filter((i) => !i.mark && i.due >= review.today).sort((a, b) => a.due.localeCompare(b.due))[0]);
   const maxWeek = $derived(Math.max(1, ...(s?.trends.weeks.map((w) => w.sessions) || [1])));
@@ -30,22 +44,24 @@
 <section class="review" id="review">
   <div class="bar">
     <form method="POST" action="?/review" use:enhance={() => async () => { await invalidateAll(); }}><button class="review-now" disabled={review.progress.running}>{review.progress.running ? `Reading ${review.progress.done}/${review.progress.total}…` : 'Review now'}</button></form>
-    <div class="tabs"><button class:on={tab === 'week'} onclick={() => (tab = 'week')}>Action report <i>{d.actions.filter((i) => !i.mark).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => (tab = 'sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => (tab = 'lunch')}>Lunch</button>{/if}</div>
+    <div class="tabs"><button class:on={tab === 'week'} onclick={() => pick('week')}>Action report <i>{d.actions.filter((i) => !i.mark && !i.paid).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => pick('sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => pick('lunch')}>Lunch</button>{/if}<button class:on={tab === 'history'} onclick={() => pick('history')}>History <i>{review.topicCount}</i></button></div>
     <span class="meta">{#if review.progress.running}Reading {review.progress.done}/{review.progress.total}… {review.progress.note}{:else}Reviewed {when(review.lastRun)}{/if}</span>
   </div>
-  {#if review.error}<div class="alert">{review.error}</div>{/if}
+  {#if review.error}<div class="alert">{review.error}{#if review.blocked} <a href="/settings/ai#focused">Open settings</a>{/if}</div>{/if}
 
   {#if tab === 'week'}
+    {#if review.brief}<div class="brief"><ul>{#each review.brief.lines as line}<li>{line}</li>{/each}</ul><small>AJMCP · {when(review.brief.at)}</small></div>{/if}
     <p class="meta">AJMCP reviewed {d.reviewed} of {d.inWindow} emails since {fmt(d.from.slice(0, 10))}, including readable PDFs · {d.ignored.length} not for this focus{d.pending.length ? ` · ${d.pending.length} waiting` : ''}{d.failed.length ? ` · ${d.failed.length} failed` : ''} · <label class="inline"><input type="checkbox" bind:checked={showDone}> show done</label></p>
     <div class="overview">
       <div class:hot={urgentActions.length > 0}><b>{urgentActions.length}</b><span>urgent</span><small>{urgentActions[0]?.title || 'Nothing urgent'}</small></div>
       <div><b>{activeActions.length}</b><span>open actions</span><small>{activeActions.length ? 'Assigned to parent, Aad, or both' : 'Nothing waiting'}</small></div>
       <div><b>{nextDate ? fmt(nextDate.due) : '—'}</b><span>next date</span><small>{nextDate?.title || 'No upcoming date'}</small></div>
+      <div><b>{review.owed.total ? usd(review.owed.total) : '—'}</b><span>to pay</span><small>{review.owed.topics.map((t) => t.name).join(', ') || 'Nothing due'}</small></div>
       <div><b>{d.updates.length}</b><span>updates</span><small>{d.fyi.length} additional FYI</small></div>
     </div>
     {#snippet entry(i: DigestEntry)}
       <li class:muted={i.mark} class:late={late(i) && !i.mark}>
-        <div class="main"><b>{i.title}</b>{#if i.priority && i.kind === 'action'}<span class="priority {i.priority}">{i.priority}</span>{/if}{#if i.owner}<span class="owner">{i.owner}</span>{/if}{#if i.due}<span class="due">{i.kind === 'action' ? 'Due ' : ''}{fmt(i.due)}</span>{/if}{#if i.audience}<span class="aud">{i.audience}</span>{/if}
+        <div class="main"><b>{i.title}</b>{#if i.priority && i.kind === 'action'}<span class="priority {i.priority}">{i.priority}</span>{/if}{#if i.owner}<span class="owner">{i.owner}</span>{/if}{#if i.due}<span class="due">{i.kind === 'action' ? 'Due ' : ''}{fmt(i.due)}</span>{/if}{#if i.amountDue}<span class="amt">{usd(i.amountDue)}</span>{/if}{#if i.paid}<span class="priority paid">paid</span>{/if}{#if i.audience}<span class="aud">{i.audience}</span>{/if}
           {#if i.detail}<p>{i.detail}</p>{/if}
           {#if i.url}<a class="go" href={i.url} target="_blank" rel="noreferrer">Open form or link ↗</a>{/if}
           <small>{#each i.sources as src, n}{n ? ' · ' : ''}<a href={src.href}>{src.subject}</a> ({src.receivedAt.slice(5, 10)}){/each}</small></div>
@@ -63,9 +79,11 @@
     </div>
     {#if d.ignored.length}<details><summary>Not for this focus ({d.ignored.length})</summary><ul class="plain">{#each d.ignored as e (e.key)}<li><a href={e.href}>{e.subject}</a> <small>{e.receivedAt.slice(5, 10)} · {e.reason}</small></li>{/each}</ul></details>{/if}
     {#if d.failed.length}<details open><summary>Could not read ({d.failed.length})</summary><ul class="plain">{#each d.failed as e (e.key)}<li><a href={e.href}>{e.subject}</a> <small>{e.error}</small></li>{/each}</ul></details>{/if}
-    <details><summary>Focus</summary><p class="meta">{review.focus} <a href="/settings/views">Edit</a></p></details>
+    <details><summary>Focus</summary><p class="meta">{review.focus} <a href="/settings/ai#focused">Edit</a></p></details>
   {:else if tab === 'lunch'}
     {#if lunchNow}<LunchMonth lunch={lunchNow} />{:else}<p class="meta">{lunchFailed ? "Lunch emails couldn't be read. Refresh to try again." : 'Reading lunch emails…'}</p>{/if}
+  {:else if tab === 'history'}
+    <TopicHistory {review} />
   {:else if s}
     {@const t = s.trends}
     <div class="stats">
@@ -107,7 +125,8 @@
   button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:5px 10px;font-weight:700;font-size:12px;color:#43516c;cursor:pointer}button:disabled{opacity:.5}
   button.review-now{background:#168a55;border-color:#168a55;color:#fff;border-radius:10px;padding:11px 22px;font-size:15px;box-shadow:0 4px 12px #168a5530}button.review-now:hover{background:#107446;border-color:#107446}
   .alert{padding:8px 12px;background:#fff0f1;color:#a5414d;border-radius:8px;margin:8px 0;font-size:13px}
-  .overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0 4px}.overview>div{display:grid;gap:2px;border:1px solid #e4e9f2;border-radius:10px;padding:10px 12px;min-width:0}.overview>div.hot{background:#fff3f4;border-color:#efc2c8}.overview b{font-size:20px;color:#29344c}.overview span{font-size:10px;font-weight:800;color:#7d899f;text-transform:uppercase;letter-spacing:.06em}.overview small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#53607a;font-size:11px}
+  .brief{background:#f5f8ff;border-radius:10px;padding:10px 14px;margin:8px 0}.brief ul{display:block;list-style:disc;padding-left:18px}.brief li{display:list-item;border:0;padding:2px 0;font-size:14px;font-weight:600}.brief small{color:#8a95a8;font-size:11px}.amt{margin-left:7px;font-size:11px;font-weight:800;color:#0f7f74}.priority.paid{background:#e3f6f3;color:#0f7f74}.alert a{color:inherit;font-weight:700}
+  .overview{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0 4px}.overview>div{display:grid;gap:2px;border:1px solid #e4e9f2;border-radius:10px;padding:10px 12px;min-width:0}.overview>div.hot{background:#fff3f4;border-color:#efc2c8}.overview b{font-size:20px;color:#29344c}.overview span{font-size:10px;font-weight:800;color:#7d899f;text-transform:uppercase;letter-spacing:.06em}.overview small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#53607a;font-size:11px}
   .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}.cols.three{grid-template-columns:1fr 1fr 1fr}
   h3{font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#8a95a8;margin:12px 0 6px}
   ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}.none{color:#a3adbf;font-size:12px;margin:0}

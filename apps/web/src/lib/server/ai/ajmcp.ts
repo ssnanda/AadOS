@@ -79,16 +79,19 @@ export function fitMessages(messages: ChatMessage[], limits: Limits = DEFAULT_LI
   return out;
 }
 
+/** One internal job per call (POST /v1/assistant, task mode): up to 80k characters, no chat transcript kept by AJMCP. */
+export const MAX_TASK_CHARS = 78_000;
+
 export function createAjmcpClient(opts: ClientOptions) {
   const limits: Limits = { ...DEFAULT_LIMITS, ...(opts.limits || {}) };
   const fetchImpl = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const timeoutMs = opts.timeoutMs ?? 60_000, retries = Math.min(Math.max(opts.retries ?? 2, 0), 4);
+  const retries = Math.min(Math.max(opts.retries ?? 2, 0), 4);
   const base = normalizeBaseUrl(opts.baseUrl);
   if (!base || !opts.token) throw new AiError('not_configured', 'missing URL or token');
   if (!validBaseUrl(base, opts.httpHosts)) throw new AiError('not_configured', 'AJMCP URL must be https');
 
-  async function call(path: string, init: RequestInit, signal?: AbortSignal): Promise<{ body: any; latencyMs: number }> {
+  async function call(path: string, init: RequestInit, signal?: AbortSignal, timeoutMs = opts.timeoutMs ?? 60_000): Promise<{ body: any; latencyMs: number }> {
     let last: AiError = new AiError('unavailable', 'no attempt');
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (signal?.aborted) throw new AiError('cancelled', 'cancelled');
@@ -125,6 +128,14 @@ export function createAjmcpClient(opts: ClientOptions) {
       if (!body || typeof body.reply !== 'string' || !body.reply.trim()) throw new AiError('invalid_response', 'missing reply');
       const usage = body.usage && typeof body.usage === 'object' ? Object.fromEntries(Object.entries(body.usage).filter(([, v]) => typeof v === 'number')) as Record<string, number> : null;
       return { reply: body.reply.trim(), provider: String(body.provider || ''), model: String(body.model || ''), usage, requestId: String(body.requestId || ''), latencyMs };
+    },
+    /** `own`: the token belongs to an assistant made for this job, so its instructions and knowledge apply too. */
+    async task(prompt: string, own = false, signal?: AbortSignal): Promise<ChatResult> {
+      if (prompt.length > MAX_TASK_CHARS) throw new AiError('too_large', `task longer than ${MAX_TASK_CHARS} characters`);
+      const payload = { task: true, ...(own ? { ownInstructions: true } : {}), purpose: 'internal', tools: [], messages: [{ role: 'user', content: prompt }] };
+      const { body, latencyMs } = await call('/v1/assistant', { method: 'POST', body: JSON.stringify(payload) }, signal, Math.max(opts.timeoutMs ?? 0, 110_000));
+      if (!body || typeof body.text !== 'string' || !body.text.trim()) throw new AiError('invalid_response', 'missing text');
+      return { reply: body.text.trim(), provider: String(body.provider || ''), model: String(body.model || ''), usage: null, requestId: String(body.requestId || ''), latencyMs };
     }
   };
 }

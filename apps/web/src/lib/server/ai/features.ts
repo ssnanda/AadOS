@@ -5,7 +5,7 @@ export const AI_FEATURES = [
   { id: 'documents', label: 'Document questions' },
   { id: 'email', label: 'Email (summaries, insights, drafts, triage)' },
   { id: 'briefing', label: 'Briefing' },
-  { id: 'digest', label: 'Weekly digest' },
+  { id: 'digest', label: 'Focused AI (Aad dashboard)' },
   { id: 'messages', label: 'Messages' },
   { id: 'asana', label: 'Asana' }
 ] as const;

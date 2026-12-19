@@ -80,13 +80,6 @@ export const actions: Actions = {
     catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not remove view.' }); }
     return { removedView: id, removed };
   },
-  // Weekly review views: edit what the AI keeps (cached reviews re-run when this changes).
-  focus: async ({ request }) => {
-    const form = await request.formData(), id = String(form.get('id') || ''), focus = String(form.get('focus') || '').trim().slice(0, 400);
-    try { await updateState((state) => { const w = state.pipelines.find((item) => item.id === id && item.parser === 'digest'); if (!w) throw new Error('Weekly review view not found.'); if (focus) w.focus = focus; else delete w.focus; }); }
-    catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not save.' }); }
-    return { focused: id };
-  },
   saveZoho: async ({ request }) => { const f=await request.formData(), id=String(f.get('clientId')||'').trim(), secret=String(f.get('clientSecret')||'').trim(); if(!id)return fail(400,{error:'Zoho Client ID is required.'}); await updateState((s)=>{s.zoho.clientId=id;if(secret)s.zoho.clientSecret=secret;s.zoho.dataCenter=String(f.get('dataCenter')||'com');}); return {saved:'zoho'}; },
   connectZoho: async ({ url }) => { let target=''; await updateState((s)=>{if(!s.zoho.clientId||!s.zoho.clientSecret)throw new Error('Save Zoho credentials first.');target=beginZoho(s,`${url.origin}/oauth/zoho/callback`,{calendar:s.accounts.some((a)=>a.provider==='zoho'&&a.calendar)});}); throw redirect(303,target); },
   saveGmail: async ({ request }) => {

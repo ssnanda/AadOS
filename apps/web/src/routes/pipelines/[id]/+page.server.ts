@@ -4,7 +4,7 @@ import type { PageServerLoad } from './$types';
 import { hasDatabase, readState, updateState } from '$lib/server/aados-store';
 import { clean, parseMessage } from '$lib/server/pipeline-parser';
 import { filterItems } from '$lib/server/search';
-import { digestView, markDigestItem, runDigest } from '$lib/server/ai/weekly-digest-service';
+import { digestFromPage, digestView, markDigestItem, readOlder, runDigest } from '$lib/server/ai/weekly-digest-service';
 import { buildRows, messageKey } from '$lib/server/inbox';
 import type { AadOSState, Pipeline } from '$lib/server/aados-store';
 import { aiConfigured } from '$lib/server/ai/service';
@@ -69,14 +69,20 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
       const accountId = item.accountId || pipeline.accountId;
       return { ...item, accountId, key: messageKey(accountId, item.messageId) };
     }),
-    // Weekly review views: AI review of the last 7 days + tutoring session trends.
-    review: pipeline.parser === 'digest' ? digestView(state, pipeline) : null
+    // Weekly review views: AI action report, topic history, tutoring session trends.
+    review: pipeline.parser === 'digest' ? digestView(state, pipeline, url.searchParams.get('tab') === 'history') : null
   };
 };
 
 export const actions: Actions = {
   // Weekly review: start in the background (the page polls progress); only new/changed emails are read.
-  review: async ({ params }) => { void runDigest(params.id ?? ''); return { reviewing: true }; },
+  review: async ({ params, request }) => {
+    const id = params.id ?? '', auto = (await request.formData()).get('auto') === '1';
+    void (auto ? digestFromPage(id) : runDigest(id)).catch((e) => console.warn('[aados] review failed:', e instanceof Error ? e.message : e));
+    return { reviewing: true };
+  },
+  // Also read mail older than 30 days, for the history. Runs in the background.
+  reviewOlder: async ({ params }) => { void readOlder(params.id ?? '').catch((e) => console.warn('[aados] older mail failed:', e instanceof Error ? e.message : e)); return { reviewing: true }; },
   reviewMark: async ({ params, request }) => {
     const f = await request.formData(), op = String(f.get('op') || '') as 'done' | 'dismissed' | 'clear' | 'task';
     if (!['done', 'dismissed', 'clear', 'task'].includes(op)) return fail(400, { error: 'Unknown action.' });

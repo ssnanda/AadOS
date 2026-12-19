@@ -6,13 +6,19 @@ import { env } from '$env/dynamic/private';
 import { aiConfigured, client, gatewayHost, recordAi } from '$lib/server/ai/service';
 import { normalizeBaseUrl, validBaseUrl } from '$lib/server/ai/ajmcp';
 import { ajmcpConfig } from '$lib/server/integrations';
-import { triagePass, triageStatus, triageSummary } from '$lib/server/ai/email-service';
+import { digestProgress, runDigest } from '$lib/server/ai/weekly-digest-service';
 
 export const load: PageServerLoad = async () => {
   const state = await readState();
   const cfg = ajmcpConfig(state);
   // The token is never sent to the page: only whether one is saved and where it comes from.
-  return { gateway: { url: cfg.url, urlFromEnv: cfg.from.url === 'env', hasToken: Boolean(cfg.token), tokenFromEnv: cfg.from.token === 'env' }, ai: state.ai, status: state.aiStatus, configured: aiConfigured(state), host: gatewayHost(state), triage: triageStatus(), insights: await triageSummary() };
+  // Focused AI: the folders AJMCP reads in full, each with its own switch and instructions.
+  const link = state.integrations.ajmcp.features?.digest;
+  const focused = state.pipelines.filter((p) => p.parser === 'digest' && !p.system).map((p) => {
+    const d = state.digests?.[p.id], reviews = Object.values(d?.reviews || {});
+    return { id: p.id, name: p.name, folder: p.folders.map((f) => f.name).join(' + '), on: p.aiRead ?? state.ai.emailBodies, focus: p.focus || '', read: reviews.filter((r) => !r.error).length, failed: reviews.filter((r) => r.error).length, last: d?.lastRun || '', error: d?.error || '', progress: digestProgress(p.id) };
+  });
+  return { focused, assistant: link?.token ? link.assistant : '', gateway: { url: cfg.url, urlFromEnv: cfg.from.url === 'env', hasToken: Boolean(cfg.token), tokenFromEnv: cfg.from.token === 'env' }, ai: state.ai, status: state.aiStatus, configured: aiConfigured(state), host: gatewayHost(state) };
 };
 
 const bool = (f: FormData, k: string) => f.get(k) === 'on';
@@ -52,8 +58,17 @@ export const actions: Actions = {
       return fail(400, { error: describeError(e) });
     }
   },
-  triage: async () => {
-    const r = await triagePass();
-    return { triaged: true, message: `${r.processed} classified, ${r.failed} failed. ${r.note}` };
+  focused: async ({ request }) => {
+    const f = await request.formData(), id = String(f.get('id') || ''), focus = String(f.get('focus') || '').trim().slice(0, 400);
+    try {
+      await updateState((s) => {
+        const p = s.pipelines.find((x) => x.id === id && x.parser === 'digest');
+        if (!p) throw new Error('Folder not found.');
+        p.aiRead = bool(f, 'on');
+        if (focus) p.focus = focus; else delete p.focus;
+      });
+    } catch (e) { return fail(400, { error: e instanceof Error ? e.message : 'Could not save.' }); }
+    if (f.get('read') === '1') { void runDigest(id); return { message: 'Saved. Reading in the background.' }; }
+    return { message: 'Saved.' };
   }
 };
