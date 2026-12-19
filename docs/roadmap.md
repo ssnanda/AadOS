@@ -1,5 +1,24 @@
 # AadOS — email-first delivery roadmap
 
+## Flutter feature parity (owner device verification pending)
+
+1. [x] More opens Contacts, Documents, OneDrive and Assistant.
+2. [x] More opens Travel and Benefits.
+3. [x] Link seven web settings and rename native Dashboard views.
+4. [x] Create Asana tasks from regular and shared mail and restore unread status.
+5. [x] Recognize and trash card alerts, set and clear Dispute and Not sure.
+6. [x] Add leads to AJOps, preview bulk Residential replies and trash confirmed sends in the combined action.
+7. [x] Shop Verify & next, Verify order and Tag order.
+8. [x] Correct receipt totals, parse again and group by order.
+9. [x] Filter and sort loaded Shop mail by property, vendor and amount.
+10. [x] Shake to undo the latest shared tag batch.
+11. [x] Use z-invoice bill customers in tag suggestions.
+12. [x] Open signed-in Dashboard attention, weekly review and AI briefing cards.
+13. [x] Add and move subtasks, edit repeat rules and save timer notes.
+14. [x] Create tasks from Messages, manage replies and sender groups, move to Spam reports.
+15. [x] Create an Asana task from a Calendar event.
+16. [x] Expand conversations and adjust AI draft tone and length.
+
 ## Shared mailbox filter framework (web, owner browser verification pending)
 1. [x] One profile per mailbox type (`MAILBOX_PROFILES` in `lib/shared-groups.ts`) sets its views, statuses and opening filter. Shop, Invoice and Insurance moved onto it unchanged.
 2. [ ] Owner: choose statuses for the mailboxes that have none (Settings → Statuses).

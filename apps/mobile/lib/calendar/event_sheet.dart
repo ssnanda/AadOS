@@ -1,8 +1,10 @@
+import '../core/actions.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/ui.dart';
+import '../core/scope.dart' show SessionScope;
 import 'calendar_api.dart';
 
 String eventWhen(CalEvent e) {
@@ -39,6 +41,7 @@ Future<bool> showEventSheet(BuildContext context, CalendarApi api, CalEvent e, {
             Expanded(child: Text(e.title, style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
           ]),
           const SizedBox(height: 8),
+          if(SessionScope.read(c).user?.can('asana')??false)TextButton.icon(icon:const Icon(Icons.add_task), label:const Text('Create Asana task'), onPressed:()=>createTask(c,api.api,e.title,[eventWhen(e),e.location,e.rawDescription].join('\n'),day:ymd(e.start))),
           row(Icons.schedule, Text(eventWhen(e))),
           if (e.recurrence.isNotEmpty || e.recurring) row(Icons.repeat, Text(e.recurrence.isNotEmpty ? e.recurrence : 'Repeats')),
           if (e.tentative) row(Icons.help_outline, const Text('Tentative')),

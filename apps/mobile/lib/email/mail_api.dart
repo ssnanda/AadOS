@@ -107,8 +107,8 @@ class MailApi {
   }
 
   /// A reply draft; with [current] text the AI polishes it instead of replacing it.
-  Future<String> draft(String key, {String current = ''}) async {
-    final r = await api.post('/emails/ai', {'op': 'draft', 'key': key, 'tone': current.trim().isEmpty ? 'reply' : 'polish', 'current': current},
+  Future<String> draft(String key, {String tone='', String current = ''}) async {
+    final r = await api.post('/emails/ai', {'op': 'draft', 'key': key, 'tone': tone.isNotEmpty?tone:current.trim().isEmpty ? 'reply' : 'polish', 'current': current},
         timeout: const Duration(seconds: 90)) as Map<String, dynamic>;
     return ((r['draft'] as Map?)?['content'] ?? '').toString();
   }

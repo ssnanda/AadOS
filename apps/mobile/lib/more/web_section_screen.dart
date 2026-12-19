@@ -4,10 +4,13 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/session.dart';
 
+enum DashboardTarget {attention,briefing}
+
 /// A section that is not native yet (Calendar, Asana, Finance…) shown from the AadOS web app, signed in with
 /// the app's session token as the `aados_session` cookie. Links off the AadOS server open in the browser.
 class WebSectionScreen extends StatefulWidget {
-  const WebSectionScreen({super.key, required this.session, required this.title, required this.path});
+  const WebSectionScreen({super.key, required this.session, required this.title, required this.path,this.target});
+  final DashboardTarget? target;
   final Session session;
   final String title, path;
 
@@ -30,6 +33,12 @@ class _WebSectionScreenState extends State<WebSectionScreen> {
     _web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(NavigationDelegate(
+        onPageFinished:(url)async{
+          final u=Uri.tryParse(url);
+          if(widget.target==null||u?.host!=_server.host||u?.path!='/')return;
+          final selector=widget.target==DashboardTarget.attention?'section.attn':'section.ai';
+          await _web.runJavaScript("document.querySelector('$selector')?.scrollIntoView({block:'start'})");
+        },
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },

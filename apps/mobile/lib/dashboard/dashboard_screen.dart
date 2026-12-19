@@ -205,6 +205,13 @@ class DashboardScreenState extends State<DashboardScreen> {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             if (_loading && d == null) const LinearProgressIndicator(minHeight: 2),
+            Wrap(children:[
+              for(final (target,label,icon) in [
+                (DashboardTarget.attention,'Needs your attention · Weekly review',Icons.checklist),
+                if(SessionScope.of(context).user?.can('assistant')??false)
+                  (DashboardTarget.briefing,'AI briefing',Icons.auto_awesome),
+              ]) TextButton.icon(icon:Icon(icon),label:Text(label),onPressed:()=>_push(()=>WebSectionScreen(session:SessionScope.read(context),title:label,path:'/',target:target))),
+            ]),
             if (_jobs case final jobs? when jobs.isNotEmpty) JobsCard(jobs: jobs, onTap: _openJobs),
             if (_lunch case final lunch?)
               LunchCard(

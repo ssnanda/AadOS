@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../core/actions.dart';
+import '../core/scope.dart' show SessionScope;
 import 'package:intl/intl.dart';
 
 import '../core/api.dart';
@@ -93,7 +95,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Map<String, dynamic> get _people => mapOf(_d?['people']);
 
   String nameOf(String address) => str(_people[addressKey(address)]).isNotEmpty ? str(_people[addressKey(address)]) : prettyAddress(address);
-  String titleOf(Chat c) => c.title.isNotEmpty ? c.title : c.participants.map(nameOf).join(', ');
+  Map<String,dynamic>? _groupFor(Chat c)=>c.group?null:maps(_d?['groups']).where((g)=>c.participants.any((p)=>(g['addresses'] as List).contains(addressKey(p)))).firstOrNull;
+  String titleOf(Chat c) => _groupFor(c)!=null?str(_groupFor(c)?['name']): c.title.isNotEmpty ? c.title : c.participants.map(nameOf).join(', ');
 
   String _folderOf(Chat c) {
     final keys = c.participants.map(addressKey).toList();
@@ -143,6 +146,30 @@ class _MessagesScreenState extends State<MessagesScreen> {
     if (r != null) _load();
   }
 
+  Future<void> _save(String op,Map<String,dynamic> body)async{
+    if(await guarded(context,()=>_api.op(op,body))!=null&&mounted)await _load();
+  }
+  Future<void> _template(Map<String,dynamic> t)async{
+    final v=await editFields(context,'Canned reply',{'Title':str(t['title']),'Reply':str(t['text'])});
+    if(v!=null&&mounted)await _save('templates.save',{...t,'title':v.first,'text':v.last});
+  }
+  Future<void> _groupContacts(Chat c,bool multiple)async{
+    final selected=c.participants.map(addressKey).toSet();
+    if(multiple){
+      final chats=maps(_d?['chats']).map(Chat.new).where((x)=>!x.group&&x.participants.isNotEmpty);
+      final ok=await showDialog<bool>(context:context,builder:(d)=>StatefulBuilder(builder:(d,set)=>AlertDialog(
+        title:const Text('Group contacts'),content:SizedBox(width:320,child:ListView(shrinkWrap:true,children:[
+          for(final x in chats)CheckboxListTile(title:Text(titleOf(x)),subtitle:Text(x.participants.first),value:selected.contains(addressKey(x.participants.first)),onChanged:(on)=>set((){
+            final key=addressKey(x.participants.first);
+            if(on==true){selected.add(key);}else{selected.remove(key);}
+          })),
+        ])),actions:[TextButton(onPressed:()=>Navigator.pop(d,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(d,true),child:const Text('Next'))])));
+      if(ok!=true||selected.isEmpty||!mounted)return;
+    }
+    final v=await editFields(context,multiple?'Group contacts':'Name sender',{'Name':str(_groupFor(c)?['name'])});
+    if(v!=null&&mounted)await _save('groups.add',{'addresses':selected.toList(),'name':v.first});
+  }
+
   Future<void> _spamToggle(Chat c, bool spam) async {
     final r = await guarded(context, () => _api.op('spam.set', {'addresses': c.participants, 'spam': spam}));
     if (r != null) _load();
@@ -156,6 +183,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
       appBar: AppBar(
         title: _searching ? TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search conversations', border: InputBorder.none), onChanged: (v) => setState(() => _q = v)) : const Text('Messages'),
         actions: [
+          PopupMenuButton<Map<String,dynamic>>(tooltip:'Edit canned replies',icon:const Icon(Icons.quickreply),onSelected:_template,itemBuilder:(_)=>[
+            const PopupMenuItem(value:<String,dynamic>{},child:Text('New canned reply')),
+            for(final t in maps(d?['templates']))PopupMenuItem(value:t,child:Text(str(t['title']))),
+          ]),
           IconButton(icon: Icon(_searching ? Icons.close : Icons.search), onPressed: () => setState(() {
                     _searching = !_searching;
                     _q = '';
@@ -198,12 +229,15 @@ class _MessagesScreenState extends State<MessagesScreen> {
                             final text = str(c.last['text']).isNotEmpty ? str(c.last['text']) : (maps(c.last['attachments']).isNotEmpty ? '📎 Attachment' : '');
                             return ListTile(
                               onTap: () => _open(c),
-                              onLongPress: c.group
+                              onLongPress: c.group||c.participants.isEmpty
                                   ? null
                                   : () => showModalBottomSheet<void>(
                                         context: context,
                                         builder: (s) => SafeArea(
                                           child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                            for(final multi in [false,true])ListTile(title:Text(multi?'Group contacts':'Name sender'),onTap:(){Navigator.pop(s);_groupContacts(c,multi);}),
+                                            if(_groupFor(c)!=null)ListTile(title:const Text('Remove from group'),onTap:(){Navigator.pop(s);_save('groups.removeAddress',{'id':_groupFor(c)?['id'],'address':addressKey(c.participants.first),'addresses':c.participants.map(addressKey).toList()});}),
+                                            if(_folderOf(c)!='reports')ListTile(title:const Text('Move to Spam reports'),onTap:(){Navigator.pop(s);_save('spam.done',{'addresses':c.participants,'done':true});}),
                                             if (_folderOf(c) == 'spam' || _folderOf(c) == 'reports')
                                               ListTile(leading: const Icon(Icons.verified_outlined), title: const Text('Not spam'), onTap: () {
                                                 Navigator.pop(s);
@@ -384,6 +418,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                           decoration: BoxDecoration(color: bubble, borderRadius: BorderRadius.circular(18)),
                           child: SelectableText(str(m['text']), style: TextStyle(color: me ? Colors.white : cs.onSurface, fontSize: 15)),
                         ),
+                      if(SessionScope.read(context).user?.can('asana')??false)TextButton.icon(style:TextButton.styleFrom(visualDensity:VisualDensity.compact),icon:const Icon(Icons.add_task,size:14),label:const Text('Asana'),onPressed:(){
+                        final text=str(m['text']);
+                        createTask(context,api,text.isEmpty?widget.title:text.split('\n').first,'${widget.title} · ${me?'Me':widget.nameOf(str(m['sender']))} · $at\n$text');
+                      }),
                       if (me && m['error'] == true) Text('Not delivered', style: TextStyle(fontSize: 11, color: cs.error)),
                     ]);
                   },

@@ -45,7 +45,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     super.dispose();
   }
 
-  Future<void> _aiDraft() async {
+  Future<void> _aiDraft([String tone=""]) async {
     if (!widget.aiReady) {
       toast(context, widget.aiBlocked.isNotEmpty ? widget.aiBlocked : 'AI is not available.');
       return;
@@ -53,7 +53,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     setState(() => _ai = true);
     try {
       // Typed text is the owner's draft/notes: the AI polishes it instead of replacing it.
-      final out = await widget.mail.draft(widget.emailKey, current: _text.text);
+      final out = await widget.mail.draft(widget.emailKey, tone:tone,current: _text.text);
       if (mounted && out.trim().isNotEmpty) _text.text = out;
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message);
@@ -121,6 +121,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
         appBar: AppBar(
           title: Text(_title),
           actions: [
+            if(widget.aiReady) PopupMenuButton<String>(tooltip:'Adjust draft',enabled:!_ai&&!_sending,onSelected:(tone){
+              if(_text.text.trim().isEmpty){toast(context,'Write or generate a draft first');return;}
+              _aiDraft(tone);
+            },itemBuilder:(_)=>const [
+              PopupMenuItem(value:'shorten',child:Text('Shorter')),
+              PopupMenuItem(value:'formal',child:Text('More formal')),
+              PopupMenuItem(value:'friendly',child:Text('Friendlier')),
+            ]),
             IconButton(
               tooltip: _text.text.trim().isEmpty ? 'Draft with AI' : 'Polish with AI',
               onPressed: _ai || _sending ? null : _aiDraft,

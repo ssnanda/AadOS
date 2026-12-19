@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/actions.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -447,6 +448,48 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
     super.dispose();
   }
 
+  late String _timerNote=str(mapOf(widget.data.timers[t.gid])['note']);
+  Future<void> _moveUnder()async{
+    final q=await editFields(context,'Find parent task',{'Task name':''},action:'Search');
+    if(q==null||q.first.isEmpty||!mounted)return;
+    final r=await guarded(context,()=>widget.api.op('search',{'q':q.first}));
+    if(r==null||!mounted)return;
+    final options=maps(r['tasks']).where((x)=>x['gid']!=t.gid);
+    if(options.isEmpty){notice(context,'No tasks found');return;}
+    final parent=await showModalBottomSheet<String>(context:context,builder:(d)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+      const ListTile(title:Text('Move under…')),
+      for(final x in options)ListTile(title:Text(str(x['name'])),subtitle:Text(str(x['gid'])),onTap:()=>Navigator.pop(d,str(x['gid']))),
+    ])));
+    if(parent!=null&&mounted)await _do('setParent',{'parent':parent},done:'Task moved');
+  }
+  Future<void> _repeat()async{
+    final current=mapOf(t.j['recurrence']),data=mapOf(current['data']);
+    final type=await showModalBottomSheet<String>(context:context,builder:(d)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+      for(final kind in ['never','daily','weekly','monthly','yearly'])ListTile(title:Text(kind),selected:kind==current['type'],onTap:()=>Navigator.pop(d,kind))
+    ])));
+    if(type==null||!mounted)return;
+    final rule=<String,dynamic>{'type':type,'data':null};
+    if(type!='never'){
+      final date=DateTime.tryParse(t.dueDay??'')??DateTime.now();
+      final v=await editFields(context,'Repeat $type',{
+        'Every (1–99)':str(data['frequency']??1),
+        if(type=='weekly')'Days (Sun 0 to Sat 6)':(data['days_of_week'] as List? ?? [date.weekday%7]).join(','),
+        if(type=='monthly'||type=='yearly')'Day of month':str(data['date']??date.day),
+        if(type=='yearly')'Month (1–12)':str(data['month']??date.month),
+      });
+      if(v==null||!mounted)return;
+      final frequency=int.tryParse(v.first)??0;
+      final days=type=='weekly'?v[1].split(',').map((s)=>int.tryParse(s.trim())??-1).toSet().toList():<int>[];
+      final day=type=='monthly'||type=='yearly'?int.tryParse(v[1])??0:1;
+      final month=type=='yearly'?int.tryParse(v.last)??0:1;
+      if(frequency<1||frequency>99||days.any((d)=>d<0||d>6)||day<1||day>31||month<1||month>12){
+        notice(context,'Invalid repeat interval or date');return;
+      }
+      rule['data']={'frequency':frequency,if(type=='weekly')'days_of_week':days,if(type=='monthly'||type=='yearly')'date':day,if(type=='yearly')'month':month};
+    }
+    await _do('recurrence',{'recurrence':rule},done:'Repeat updated');
+  }
+
   Future<void> _loadDetail() async {
     try {
       final r = await widget.api.op('detail', {'gid': t.gid});
@@ -571,6 +614,17 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
               ),
           ]),
           const SizedBox(height: 8),
+          Wrap(children:[
+            TextButton(onPressed:_busy?null:()async{
+              if(await createTask(context,widget.api.api,'','',parent:t.gid)&&mounted){_changed=true;await _loadDetail();}
+            },child:const Text('Add subtask')),
+            TextButton(onPressed:_busy?null:_moveUnder,child:const Text('Move under…')),
+            TextButton(onPressed:_busy?null:_repeat,child:Text('Repeat · ${mapOf(t.j['recurrence'])['type']??'never'}')),
+            if(_timing)TextButton(onPressed:_busy?null:()async{
+              final v=await editFields(context,'Timer note',{'Notes':_timerNote});
+              if(v!=null&&mounted&&await _do('timerNote',{'note':v.first},done:'Note saved'))_timerNote=v.first;
+            },child:const Text('Timer note')),
+          ]),
           OutlinedButton.icon(
             icon: Icon(_timing ? Icons.stop_circle_outlined : Icons.timer_outlined, color: _timing ? cs.error : null),
             label: Text(_timing ? 'Stop timer (logs time as a comment)' : 'Start timer'),
@@ -584,7 +638,7 @@ class _AsanaTaskScreenState extends State<AsanaTaskScreen> {
                   _loadDetail();
                 }
               } else if (await _do('timerStart', {'name': t.name, 'toDoing': true}, done: 'Timer started')) {
-                setState(() => _timing = true);
+                setState(() {_timing=true;_timerNote='';});
               }
             },
           ),

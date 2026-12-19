@@ -207,6 +207,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         await _asanaTab.currentState?.history(shake: true);
         return;
       }
+      if(_sharedTabs.containsKey(_tab)){
+        await _sharedTabs[_tab]?.currentState?.undoTags();
+        return;
+      }
       if (_tab != 'mail') return;
       final info = await _mail.latestUndo();
       if (!mounted || _tab != 'mail') return;

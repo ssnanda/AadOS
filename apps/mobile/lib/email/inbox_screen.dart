@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import '../core/actions.dart';
 
 import '../core/format.dart';
+import '../core/ui.dart' show maps, str, guarded;
 import '../core/scope.dart';
 import '../core/theme.dart';
 import '../more/web_section_screen.dart';
@@ -78,9 +80,50 @@ class _InboxScreenState extends State<InboxScreen> {
     return 'All inboxes';
   }
 
+  static const _decisions={'recognized':'Recognized · Delete','dispute':'Dispute','clear-dispute':'Clear dispute','unsure':'Not sure','clear-unsure':'Clear Not sure'};
+  static const _leads={'ajops':'Add to AJOps','residentialBulk':'Residential reply','allInOne':'AJOps + Reply + Delete'};
+
+  bool _processing=false;
+  Future<void> _process(String op,List<String> keys) async {
+    final label=_leads[op]??_decisions[op]!;
+    final api=c.mail.api;
+    final preview=op=='residentialBulk'||op=='allInOne';
+    final limit=preview?50:op=='ajops'?100:500;
+    if(keys.length>limit){notice(context,'Select up to $limit emails at a time');return;}
+    String detail=c.rows.where((r)=>keys.contains(r.key)).map((r)=>r.subject).join('\n');
+    if(preview){
+      final result=await guarded(context,()=>api.post('/emails/tools',{'op':'residentialBulk','keys':keys,'send':false}));
+      if(result==null||!mounted)return;
+      final rows=maps(result['results']);
+      keys=[for(final r in rows)if(r['status']=='ready')str(r['key'])];
+      detail=[str(result['templateTitle']),str(result['from']),for(final r in rows)"${r['status']} · ${r['to']} ${str(r['cc'])}\n${r['subject']} ${str(r['error'])}"].join('\n');
+      if(keys.isEmpty){notice(context,detail);return;}
+    }
+    if(await editFields(context,'$label (${keys.length})',{},detail:detail,action:label)==null||!mounted)return;
+    final summary=await guarded<String>(context,()async{
+      if(op=='recognized')return c.delete(keys);
+      if(!_leads.containsKey(op))return c.mail.mark(op,keys);
+      final result=await api.post(op=='residentialBulk'?'/emails/tools':'/emails/leads',{'op':op,'keys':keys,if(op=='residentialBulk')'send':true},timeout:const Duration(minutes:3));
+      final rows=[...maps(result['results']),...maps(result['ajops']),...maps(result['replies'])];
+      final sent=[for(final r in maps(result['replies']))if(r['status']=='sent'&&keys.contains(r['key']))str(r['key'])];
+      final warning=sent.isEmpty?'':await c.delete(sent);
+      return [for(final r in rows)"${str(r['to'])} ${r['status']} ${str(r['error'])}",if(warning.isNotEmpty)warning].join('\n');
+    });
+    if(!mounted||summary==null)return;
+    setState(_selected.clear);
+    if(summary.isNotEmpty)notice(context,summary);
+    await c.load();
+  }
+
   Future<void> _bulk(String op) async {
     final keys = _selected.toList();
     if (keys.isEmpty) return;
+    if (_decisions.containsKey(op) || _leads.containsKey(op)) {
+      if(_processing)return;
+      _processing=true;
+      try{await _process(op,keys);}finally{_processing=false;}
+      return;
+    }
     // Rule from the selection: the server finds what the emails have in common. Selection stays.
     if (op == 'rule') { await RuleScreen.open(context, c.mail, keys); return; }
     if (op == 'save-coupon' || op == 'save-gift-card') {
@@ -166,6 +209,8 @@ class _InboxScreenState extends State<InboxScreen> {
           PopupMenuButton<String>(
             onSelected: _bulk,
             itemBuilder: (_) => [
+              for(final e in (c.query.view=='leads'?_leads:const ['cc','unsure','disputes'].contains(c.query.view)?_decisions:const <String,String>{}).entries)
+                if(!const ['ajops','allInOne'].contains(e.key)||(SessionScope.read(context).user?.owner??false))PopupMenuItem(value:e.key,child:Text(e.value)),
               const PopupMenuItem(value: 'important', child: Text('★ Important')),
               if (c.query.view == 'cashapp' || c.query.view == 'rentec') PopupMenuItem(value: 'posted', child: Text(c.query.view == 'rentec' ? '✓ Handled' : '✓ Posted')),
               const PopupMenuItem(value: 'save-coupon', child: Text('🏷 Save as coupon')),
@@ -249,7 +294,7 @@ class _InboxScreenState extends State<InboxScreen> {
 
   /// Top strip: Unread, the property tiles (Leads, Scanned Docs, Rentec, P2P) and All mail, with counts.
   // Age chips, unread only and non-overlapping: Today; Last week = yesterday–7 days back; Last month = 8–30; Month before = 31–60.
-  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Last week', 'unread-month': 'Last month', 'unread-older': 'Month before', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'disputes': 'Dispute', 'all': 'All mail'};
+  static const _viewNames = {'unread': 'Unread', 'unread-today': 'Today', 'unread-week': 'Last week', 'unread-month': 'Last month', 'unread-older': 'Month before', 'recent': 'Recent', 'leads': 'Leads', 'scans': 'Scanned Docs', 'rentec': 'Rentec', 'cashapp': 'P2P', 'cc':'Credit cards','unsure':'Not sure','disputes': 'Dispute', 'all': 'All mail'};
   // Same rule as the web: these tabs show only when they have something (or are the one open).
   static const _hideWhenEmpty = {'leads', 'scans', 'rentec', 'cashapp', 'disputes'};
   // Age chips also hide when empty or when they hold every unread message (Unread already shows them).
@@ -261,7 +306,7 @@ class _InboxScreenState extends State<InboxScreen> {
     if (_ageViews.contains(v)) return n > 0 && n != c.count('unread');
     return true;
   }
-  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'unread-older': Icons.history, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'disputes': Icons.report_problem_outlined, 'all': Icons.all_inbox_outlined};
+  static const _viewIcons = {'unread': Icons.mark_email_unread_outlined, 'unread-today': Icons.today_outlined, 'unread-week': Icons.view_week_outlined, 'unread-month': Icons.calendar_month_outlined, 'unread-older': Icons.history, 'recent': Icons.schedule, 'leads': Icons.home_work_outlined, 'scans': Icons.print_outlined, 'rentec': Icons.account_balance_outlined, 'cashapp': Icons.payments_outlined, 'cc':Icons.credit_card,'unsure':Icons.help_outline,'disputes': Icons.report_problem_outlined, 'all': Icons.all_inbox_outlined};
   bool get _viewStrip => c.query.pipeline.isEmpty && c.query.q.isEmpty && c.query.thread.isEmpty && !_searching;
 
   Widget _views() => SizedBox(

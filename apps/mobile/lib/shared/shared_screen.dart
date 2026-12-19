@@ -4,8 +4,11 @@ import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../core/actions.dart';
 
 import '../core/api.dart';
+import '../core/scope.dart' show SessionScope;
+import 'receipt.dart';
 import '../core/format.dart';
 import '../core/ui.dart';
 import '../email/apple_calendar.dart';
@@ -180,9 +183,13 @@ List<String> _phrasesOf(SharedTag t) => _placePhrases[t.key] ??= () {
 List<SharedTag> _guessPlaces(SharedMsg m, SharedBoxMeta meta) {
   final statuses = _statusesFor(m.box), places = meta.tags.where((t) => !_isInvoiceStatus(t.key) && !statuses.containsKey(t.key)).toList();
   if (places.isEmpty || m.tags.any((id) => places.any((t) => t.id == id))) return const [];
-  final text = ' ${_placeWords('${m.subject} ${m.summary} ${displayName(m.from)}').join(' ')} ';
+  final customer=_norm(m.box)=='z-invoice'?str(mapOf(mapOf(m.j['purchase'])['bill'])['customer']):'';
+  final text = ' ${_placeWords('$customer ${m.subject} ${m.summary} ${displayName(m.from)}').join(' ')} ';
   final hits = <String, ({SharedTag tag, int len})>{};
   for (final t in places) {
+    if(t.name.toLowerCase()=='fg'&&RegExp(r'\bfountain\s*grove\b',caseSensitive:false).hasMatch(customer)){
+      hits[t.key]=(tag:t,len:100);
+    }
     for (final p in _phrasesOf(t)) {
       if (!text.contains(' $p ')) continue;
       if ((hits[t.key]?.len ?? 0) < p.length) hits[t.key] = (tag: t, len: p.length);
@@ -297,6 +304,7 @@ class SharedBox {
 
 class SharedMsg {
   SharedMsg(this.j);
+  Receipt get receipt=>Receipt(j);
   Map<String, String>? parsed;
   final Map<String, dynamic> j;
   String get id => str(j['id']);
@@ -501,9 +509,46 @@ class SharedListScreenState extends State<SharedListScreen> {
     });
   }
 
-  void _refilter() => _msgs
+  List<String> _shopFilters=['','','',''];
+  String _sort='Newest';
+  bool _group=false;
+  Future<void> _filterShop()async{
+    final v=await editFields(context,'Filter loaded receipts',{'Property or tag':_shopFilters[0],'Vendor':_shopFilters[1],'Min amount':_shopFilters[2],'Max amount':_shopFilters[3]},action:'Apply');
+    if(v==null||!mounted)return;
+    if(v.skip(2).any((s)=>s.isNotEmpty&&double.tryParse(s)==null)){notice(context,'Enter numeric amounts');return;}
+    setState((){_shopFilters=v;_picked.clear();_refilter();});
+  }
+  void _refilter() {
+    _msgs
     ..clear()
     ..addAll(_all ? _allMsgs : _unread.where((m) => m.unread && _inAge(m, _tab) && _match(m)));
+    if(!_shopBox)return;
+    final receipts={for(final m in _msgs)m:m.receipt};
+    final f=_shopFilters.map((s)=>s.toLowerCase()).toList();
+    final min=double.tryParse(f[2]),max=double.tryParse(f[3]);
+    _msgs.removeWhere((m){
+      final r=receipts[m]!,amount=r.amount;
+      final tags=m.tags.map((id)=>metaOf(m).displayedTag(id).name).join(' ');
+      return !'${r.property} $tags'.toLowerCase().contains(f[0])||!r.vendor.toLowerCase().contains(f[1])||
+        (min!=null&&(amount==null||amount<min))||(max!=null&&(amount==null||amount>max));
+    });
+    _msgs.sort((a,b){
+      final x=receipts[a]!,y=receipts[b]!;
+      final cmp=switch(_sort){
+        'Oldest'=>a.atMs.compareTo(b.atMs),
+        'Vendor'=>x.vendor.compareTo(y.vendor),
+        'Property'=>x.property.compareTo(y.property),
+        'Highest'=>(y.amount??-1).compareTo(x.amount??-1),
+        'Lowest'=>(x.amount??double.infinity).compareTo(y.amount??double.infinity),
+        _=>0};
+      return cmp!=0?cmp:b.atMs.compareTo(a.atMs);
+    });
+    if(_group){
+      final groups=<String,List<SharedMsg>>{};
+      for(final m in _msgs){(groups[receipts[m]!.key]??=[]).add(m);}
+      _msgs..clear()..addAll(groups.values.expand((g)=>g));
+    }
+  }
 
   // Tile filters: tag = lower-cased name; who = member id, '?' = assigned to someone else, 'none'.
   String _fTag = '', _fWho = '';
@@ -597,6 +642,7 @@ class SharedListScreenState extends State<SharedListScreen> {
       final r = await _api.op('feed', {
         ..._scope,
         'unreadOnly': !all,
+        if(_shopBox)'pageSize':100,
         if (_tab == 'nolabel') 'unlabeled': true,
         if (_q.length > 1) 'q': _q,
         'filter': {
@@ -649,6 +695,7 @@ class SharedListScreenState extends State<SharedListScreen> {
   void _pick(SharedBox? b) {
     setState(() {
       _box = b;
+      _shopFilters=['','','',''];
       _view = '';
       _filters = {};
       _unlabeled = null;
@@ -732,13 +779,41 @@ class SharedListScreenState extends State<SharedListScreen> {
   bool hasStatus(SharedMsg m, String key) => key == _shopDefault && _isShop(m.box) ? !_shopTags.any((k) => _hasTag(m, k)) : _hasTag(m, key);
 
   /// Back to UNVERIFIED: takes VERIFIED and JUNK off.
-  Future<String?> clearShopStatus(SharedMsg m) async {
+  final _changes=<(SharedMsg,SharedTag,bool)>[];
+  bool _tagBusy=false;
+  VoidCallback? _updateReader;
+  Future<String?> _record(Future<String?> Function() work)async{
+    if(_tagBusy)return 'Tag update in progress';
+    _tagBusy=true;
+    _changes.clear();
+    try{return await work();}finally{_tagBusy=false;}
+  }
+  Future<void> undoTags()async{
+    if(_changes.isEmpty||_tagBusy)return;
+    _tagBusy=true;
+    try{
+      final labels=_changes.map((e)=>e.$2.name).toSet().join(', ');
+      if(await editFields(context,'Undo tags?',{},detail:'$labels · ${_changes.map((e)=>e.$1.key).toSet().length} messages',action:'Undo')==null||!mounted)return;
+      while(_changes.isNotEmpty&&mounted){
+        final (m,t,add)=_changes.last;
+        if(m.tags.contains(t.id)==add){
+          final error=await _setTag(m,t,!add,record:false);
+          if(error!=null){if(mounted)notice(context,error);return;}
+        }
+        _changes.removeLast();
+      }
+      _updateReader?.call();
+      if(mounted&&!_reading)await reload();
+    }finally{_tagBusy=false;}
+  }
+
+  Future<String?> clearShopStatus(SharedMsg m) =>_record(()async{
     for (final k in _shopTags.where((k) => _hasTag(m, k)).toList()) {
       final error = await _setTag(m, metaOf(m).named(k)!, false);
       if (error != null) return error;
     }
     return null;
-  }
+  });
 
   /// Tag names across these emails' mailboxes, one entry per name.
   List<SharedTag> _tagsFor(Iterable<String> boxKeys) {
@@ -752,7 +827,8 @@ class SharedListScreenState extends State<SharedListScreen> {
 
   /// Adds the tag [name] to all of [list] (or removes it when all have it). Invoice statuses are mutually exclusive
   /// and cannot be unticked without choosing a replacement status.
-  Future<String?> tagMany(List<SharedMsg> list, String name, {String? hex}) async {
+  Future<String?> tagMany(List<SharedMsg> list, String name, {String? hex})=>_record(()=>_tagBatch(list,name,hex));
+  Future<String?> _tagBatch(List<SharedMsg> list,String name,String? hex)async{
     final key = _tagKey(name);
     // Mixed selections have no shared status rules. Ordinary tags remain independent.
     final specs = _statusesFor(list.isEmpty ? '' : list.first.box);
@@ -802,15 +878,16 @@ class SharedListScreenState extends State<SharedListScreen> {
   /// Guess chip tapped: tag the email with the guessed property/community (shown at once, rolled back on failure).
   Future<void> _applyGuess(SharedMsg m, SharedTag t) async {
     final messenger = ScaffoldMessenger.of(context);
-    final error = await _setTag(m, t, true);
+    final error = await _record(()=>_setTag(m,t,true));
     if (error != null) _toastHere(messenger, error);
   }
 
-  Future<String?> _setTag(SharedMsg m, SharedTag t, bool add) async {
+  Future<String?> _setTag(SharedMsg m, SharedTag t, bool add,{bool record=true}) async {
     final before = m.tags;
     setState(() => m.tags = add ? [...m.tags, t.id] : m.tags.where((x) => x != t.id).toList());
     try {
       await _api.op('tag', {...m.ref, 'tagIds': [t.id], 'add': add});
+      if(record)_changes.add((m,t,add));
       _changedTags.add(m.key);
       _refreshUnlabeled();
       return null;
@@ -1228,6 +1305,7 @@ class SharedListScreenState extends State<SharedListScreen> {
                 const SizedBox(height: 2),
                 if (_isPaymentBox(m.box))
                   Text('To · ${m.to.isEmpty ? m.address : m.to}', maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall?.copyWith(color: muted)),
+                if(_isShop(m.box))Text(m.receipt.label,maxLines:2,overflow:TextOverflow.ellipsis,style:t.textTheme.labelSmall),
                 Text(m.subject.isEmpty ? '(no subject)' : m.subject, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.bodyMedium?.copyWith(fontWeight: m.unread ? FontWeight.w700 : FontWeight.w500)),
                 if (m.summary.isNotEmpty) Text(m.summary.replaceAll(RegExp(r'\s+'), ' ').trim(), maxLines: 2, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall?.copyWith(color: muted, height: 1.3)),
                 if (chips.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 5), child: Wrap(spacing: 5, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: chips)),
@@ -1440,6 +1518,13 @@ class SharedListScreenState extends State<SharedListScreen> {
                 ),
       body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _tabBar(),
+        if(_shopBox) SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+          TextButton(onPressed:_filterShop,child:Text(_shopFilters.any((s)=>s.isNotEmpty)?'Filtered · Edit':'Receipt filters')),
+          if(_shopFilters.any((s)=>s.isNotEmpty))IconButton(icon:const Icon(Icons.clear),onPressed:()=>setState((){_shopFilters=['','','',''];_refilter();})),
+          FilterChip(label:const Text('Group by order'),selected:_group,onSelected:(v)=>setState((){_group=v;_refilter();})),
+          DropdownButton<String>(value:_sort,items:[for(final s in ['Newest','Oldest','Highest','Lowest','Vendor','Property'])DropdownMenuItem(value:s,child:Text(s))],onChanged:(s)=>setState((){_sort=s!;_refilter();})),
+          if(_all&&_next!=null)TextButton(onPressed:()=>_load(more:true),child:const Text('Load more')),
+        ])),
         if (_meta.isNotEmpty) _tiles(cs),
         if (status != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text(status, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
         for (final e in _errors) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text(e, style: TextStyle(fontSize: 12, color: cs.error), maxLines: 2, overflow: TextOverflow.ellipsis)),
@@ -1472,7 +1557,11 @@ class SharedListScreenState extends State<SharedListScreen> {
                           }
                           return false;
                         },
-                        child: _row(m, i, cs),
+                        child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                          if(_shopBox&&_group&&(i==0||_msgs[i-1].receipt.key!=m.receipt.key))
+                            Padding(padding:const EdgeInsets.all(8),child:Text(m.receipt.order.isEmpty?'Single message':'Order #${m.receipt.order}',style:Theme.of(context).textTheme.titleSmall)),
+                          _row(m,i,cs),
+                        ]),
                       );
                     },
                   ),
@@ -1540,6 +1629,7 @@ class _SharedReaderState extends State<_SharedReader> {
 
   @override
   void dispose() {
+    widget.list._updateReader=null;
     _find.dispose();
     super.dispose();
   }
@@ -1560,6 +1650,7 @@ class _SharedReaderState extends State<_SharedReader> {
       Navigator.of(context).pop();
       return;
     }
+    widget.list._updateReader=(){if(mounted)setState((){});};
     final m = _msgs[i];
     final generation = ++_generation;
     setState(() {
@@ -1596,6 +1687,7 @@ class _SharedReaderState extends State<_SharedReader> {
     if (m.parsed == null) unawaited(_parse(m, generation));
     // Opening marks it read (in Zoho too), like the web; it stays in this list while the reader is open.
     if (m.unread && mounted) await widget.list.setRead(m, true, keep: true);
+    if(mounted&&generation==_generation)setState(()=>_ready=generation);
   }
 
   Map<String, String> _attQuery(SharedMsg m) => {'accountId': m.accountId, 'address': m.address, 'id': m.id};
@@ -1608,6 +1700,42 @@ class _SharedReaderState extends State<_SharedReader> {
   Future<void> _assignSheet(SharedMsg m) async {
     await widget.list.assignSheet(context, [m]);
     if (mounted) setState(() {});
+  }
+
+  int _ready=-1;
+  bool _working=false;
+  Future<void> _shopAction(SharedMsg m,String action)async{
+    if(_working)return;
+    setState(()=>_working=true);
+    final list=widget.list;
+    final r=m.receipt;
+    final group=action=='order'||action=='tag'?_msgs.where((x)=>x.receipt.key==r.key).toList():<SharedMsg>[];
+    try{
+      if(action=='asana'){
+        if(await createTask(context,_raw,m.subject,'From: ${m.from} · ${m.box}\n\n${_messageText.ifEmpty(m.summary)}')&&list.mounted)await list.setRead(m,false,keep:true);
+      }else if(action=='tag'){
+        await list.tagSheet(context,group);
+      }else if(action=='correct'){
+        final v=await editFields(context,'Correct order total',{'Amount':r.total.replaceAll(RegExp(r'[^0-9.]'),'')},detail:r.label);
+        if(v==null||!mounted)return;
+        final result=await list._api.op('correctTotal',{...m.ref,'key':r.key,'amount':v.first},timeout:const Duration(minutes:2));
+        for(final x in list._pool.values.where((x)=>x.receipt.key==r.key)){x.j['manualTotal']=result['total'];}
+      }else if(action=='parse'){
+        final result=await list._api.op('parseReceipt',m.ref,timeout:const Duration(seconds:90));
+        m.j['purchase']=result['purchase'];
+      }else{
+        final batch=action=='next'?[m]:group;
+        if(action!='next'&&await editFields(context,'Verify order #${r.order}?',{},detail:'Replace status on ${batch.length} filtered messages.',action:'Verify')==null)return;
+        if(!mounted)return;
+        final status=_statusesFor(m.box)['verified'];
+        if(status==null){notice(context,'Verified status is unavailable');return;}
+        final err=await list.tagMany(batch,status.label,hex:status.hex);
+        if(!mounted)return;
+        if(err!=null){notice(context,err);return;}
+        if(action=='next'&&_m==m)_advance(removed:false);
+      }
+    }on ApiException catch(e){if(mounted)notice(context,e.message);}
+    finally{if(mounted)setState(()=>_working=false);}
   }
 
   Future<void> _setStatus(SharedMsg m, String key) async {
@@ -1771,6 +1899,20 @@ class _SharedReaderState extends State<_SharedReader> {
             child: SingleChildScrollView(key: ValueKey(m.key), child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+                if(_isShop(m.box))TextButton(onPressed:_working?null:()=>_shopAction(m,'next'),child:const Text('Verify & next')),
+                if(_isShop(m.box)&&m.receipt.order.isNotEmpty)...[
+                  TextButton(onPressed:_working?null:()=>_shopAction(m,'order'),child:const Text('Verify order')),
+                  TextButton(onPressed:_working?null:()=>_shopAction(m,'tag'),child:const Text('Tag order')),
+                ],
+                if(SessionScope.read(context).user?.can('asana')??false)TextButton(onPressed:_working||_ready!=_generation?null:()=>_shopAction(m,'asana'),child:const Text('Asana · Keep unread')),
+                if(_isShop(m.box)||m.j['supportedReceipt']==true)...[
+                  if(_isShop(m.box)&&(SessionScope.read(context).user?.owner??false))TextButton(onPressed:_working?null:()=>_shopAction(m,'correct'),child:const Text('Correct total')),
+                  TextButton(onPressed:_working?null:()=>_shopAction(m,'parse'),child:const Text('Parse again')),
+                ],
+              ])),
+              if(_working)const LinearProgressIndicator(),
+              if(_isShop(m.box)||m.j['supportedReceipt']==true)Text(m.receipt.label),
               Text(m.subject, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 4),
               Text(m.from, style: const TextStyle(fontWeight: FontWeight.w600)),

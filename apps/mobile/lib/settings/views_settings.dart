@@ -50,7 +50,7 @@ class _ViewsState extends SettingsPageState<ViewsSettingsScreen> {
 
   @override
   Widget build(BuildContext context) => scaffold(
-    'Email views',
+    'Dashboard views',
     (d) {
       final accounts = {for (final a in maps(d['accounts'])) str(a['id']): str(a['email'])};
       final counts = mapOf(d['itemCounts']);

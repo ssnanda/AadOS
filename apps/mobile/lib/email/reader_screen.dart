@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../core/actions.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api.dart';
+import '../core/ui.dart' show maps,str;
 import '../core/format.dart';
 import '../core/scope.dart';
 import '../core/theme.dart';
@@ -67,10 +69,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   /// Showing an email loads its body without the prefetch flag, so the server marks it read (AadOS + mailbox).
   /// Neighbours (the next email, a half-swiped page) load with `prefetch` and stay unread.
+  final _opening=<String,Future<MessageBody>>{};
+  Future<void> _task(EmailRow row) async {
+    final body=await _busy(_opening[row.key]??_peek(row));
+    if(!mounted||body==null)return;
+    if(await createTask(context,_mail.api,row.subject,'From: ${row.sender}\n\n${body.text.isEmpty?row.summary:body.text}')){
+      final error=await widget.inbox.setUnread([row.key],true);
+      if(error.isEmpty)row.unread=true;
+      if(mounted&&error.isNotEmpty)notice(context,error);
+    }
+  }
+
   void _opened(int i) {
     final row = _rows[i];
     if (_read.add(row.key)) {
-      final f = _mail.body(row);
+      final f = _opening[row.key] = _mail.body(row);
       _bodies[row.key] ??= f;
       f.then((_) => widget.inbox.markSeen(row.key), onError: (Object _) {});
       row.unread = false;
@@ -366,6 +379,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _menu(String v) {
     final row = _row;
     switch (v) {
+      case 'asana': _task(row);
       case 'rule':
         RuleScreen.open(context, _mail, [row.key]);
       case 'delete-close':
@@ -475,6 +489,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             PopupMenuButton<String>(
               onSelected: _menu,
               itemBuilder: (_) => [
+                if(SessionScope.read(context).user?.can('asana')??false)const PopupMenuItem(value:'asana',child:Text('Asana task · Keep unread')),
                 const PopupMenuItem(
                   value: 'delete-close',
                   child: ListTile(
@@ -641,7 +656,7 @@ class _EmailPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
+        ConstrainedBox(constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(context).height*.28),child:SingleChildScrollView(child:Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -737,7 +752,7 @@ class _EmailPage extends StatelessWidget {
               ],
             ],
           ),
-        ),
+        ))),
         const Divider(height: 1),
         if (onPosted != null)
           Padding(
@@ -755,6 +770,7 @@ class _EmailPage extends StatelessWidget {
                     onPressed: onPosted,
                   ),
           ),
+        _Conversation(key:ValueKey(row.key),mail:mail,row:row),
         Expanded(
           child: FutureBuilder<MessageBody>(
             future: body,
@@ -815,4 +831,42 @@ class _EmailPage extends StatelessWidget {
       ],
     );
   }
+}
+
+class _Conversation extends StatefulWidget {
+  const _Conversation({super.key,required this.mail,required this.row});
+  final MailApi mail;
+  final EmailRow row;
+  @override
+  State<_Conversation> createState()=>_ConversationState();
+}
+
+class _ConversationState extends State<_Conversation>{
+  Future<dynamic>? rows;
+  final bodies=<String,Future<MessageBody>>{};
+  Future<MessageBody> fetch(Map<String,dynamic> r)async{
+    final api=widget.mail.api;
+    final data=str(r['folderId']).isNotEmpty
+      ?await api.post('/emails/tools',{'op':'threadBody','key':widget.row.key,'folderId':r['folderId'],'messageId':r['messageId']})
+      :await api.get('/pipelines/${Uri.encodeComponent(str(r['pipelineId']))}/message/${Uri.encodeComponent(str(r['messageId']))}',query:{'prefetch':'1'});
+    return MessageBody(str(data['html']),str(data['text']));
+  }
+  @override
+  Widget build(BuildContext context)=>ConstrainedBox(
+    constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(context).height*.31),
+    child:SingleChildScrollView(child:ExpansionTile(
+      dense:true,title:const Text('Conversation'),
+      onExpansionChanged:(open){if(open)setState(()=>rows??=widget.mail.api.post('/emails/tools',{'op':'thread','key':widget.row.key}));},
+      children:[FutureBuilder<dynamic>(future:rows,builder:(context,s){
+        if(s.hasError)return Text('${s.error}');
+        if(!s.hasData)return const LinearProgressIndicator();
+        final list=maps(s.data['rows']);
+        if(list.isEmpty)return const Text('No other messages');
+        return Column(children:[for(final r in list)ExpansionTile(
+          dense:true,title:Text(str(r['sender'])),subtitle:Text(str(r['summary']),maxLines:1),
+          onExpansionChanged:(open){if(open)setState(()=>bodies[str(r['key'])]??=fetch(r));},
+          children:[FutureBuilder<MessageBody>(future:bodies[str(r['key'])],builder:(context,b)=>b.hasError?Text('${b.error}'):b.hasData?SizedBox(height:220,child:EmailBodyView(body:b.data!)):const LinearProgressIndicator())],
+        )]);
+      })],
+    )));
 }
