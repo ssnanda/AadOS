@@ -104,7 +104,7 @@ export const actions: Actions = {
   reviewMark: async ({ params, request }) => {
     const f = await request.formData(), op = String(f.get('op') || '') as 'done' | 'dismissed' | 'clear' | 'task';
     if (!['done', 'dismissed', 'clear', 'task'].includes(op)) return fail(400, { error: 'Unknown action.' });
-    try { const task = await markDigestItem(params.id ?? '', String(f.get('item') || ''), op); return { marked: op, task }; }
+    try { const task = await markDigestItem(params.id ?? '', f.getAll('item').map(String).filter(Boolean), op); return { marked: op, task }; }
     catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Update failed.' }); }
   },
   // Re-run the parser over stored fields (subject, sender, summary) without re-syncing.

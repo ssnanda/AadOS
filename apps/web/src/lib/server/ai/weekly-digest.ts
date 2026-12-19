@@ -23,6 +23,7 @@ export const MAX_ATTEMPTS = 3;
 /** Bump when coverage or instructions change so cached email reviews are refreshed. */
 export const REVIEW_VERSION = 5;
 
+import { PAST_DUE_DAYS, pastDue } from '../../digest-defaults.ts';
 export { DEFAULT_FOCUS } from '../../digest-defaults.ts';
 
 export type DigestKind = 'action' | 'date' | 'update' | 'fyi';
@@ -153,10 +154,11 @@ export const itemId = (i: Pick<ReviewItem, 'kind' | 'title' | 'due'>) => hash(`$
 
 /**
  * Deterministic merge for display. Window = last DIGEST_DAYS days; older reviewed emails, of any age, still supply
- * actions/dates due today or later. Same item from several emails is shown once with every source.
+ * actions/dates due today or later, and actions up to PAST_DUE_DAYS after their due date. Same item from several emails is shown once with every source.
  */
 export function buildDigest(emails: DigestEmail[], state: DigestState, fps: Record<string, string>, today: string, now = Date.now()): Digest {
   const from = new Date(now - DIGEST_DAYS * 86_400_000).toISOString();
+  const keepFrom = new Date(Date.parse(`${today}T00:00:00Z`) - PAST_DUE_DAYS * 86_400_000).toISOString().slice(0, 10);
   const byId = new Map<string, DigestEntry>();
   const ignored: Digest['ignored'] = [], failed: Digest['failed'] = [], pending: DigestEmail[] = [];
   let reviewed = 0, inWindow = 0;
@@ -171,7 +173,7 @@ export function buildDigest(emails: DigestEmail[], state: DigestState, fps: Reco
     if (recent) reviewed++;
     if (r.relevant === 'no') { if (recent) ignored.push({ ...e, reason: r.reason }); continue; }
     for (const item of r.items) {
-      if (!recent && !((item.kind === 'action' || item.kind === 'date') && item.due && item.due >= today)) continue;
+      if (!recent && !((item.kind === 'action' || item.kind === 'date') && item.due && item.due >= (item.kind === 'action' ? keepFrom : today))) continue;
       const id = itemId(item);
       const prev = byId.get(id);
       if (prev) { if (!prev.sources.some((s) => s.key === e.key)) prev.sources.push(e); if (item.detail.length > prev.detail.length) prev.detail = item.detail; prev.topic ||= item.topic; prev.amountDue ||= item.amountDue; prev.url ||= item.url; if (item.kind === 'action') prev.kind = 'action'; continue; }
@@ -201,7 +203,7 @@ export function digestScore(item: Pick<DigestEntry, 'kind' | 'due'>, today: stri
 /** Open items as short lines: what the brief is written from; it is rewritten only when these (or the day) change. */
 export function briefBasis(digest: Pick<Digest, 'actions' | 'dates' | 'updates'>, today: string): string {
   const line = (i: DigestEntry) => `${i.kind} | ${i.due || 'no date'} | ${i.title}${i.amountDue ? ` | $${i.amountDue}` : ''} | ${i.detail.slice(0, 160)}`;
-  const open = [...digest.actions, ...digest.dates.filter((i) => !i.due || i.due >= today), ...digest.updates].filter((i) => !i.mark && !(i.paid && i.kind === 'action')).slice(0, 30);
+  const open = [...digest.actions.filter((i) => !pastDue(i, today)), ...digest.dates.filter((i) => !i.due || i.due >= today), ...digest.updates].filter((i) => !i.mark && !(i.paid && i.kind === 'action')).slice(0, 30);
   return open.length ? [`Today is ${today}.`, ...open.map(line)].join('\n') : '';
 }
 export const briefPrompt = (basis: string) => [

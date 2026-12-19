@@ -473,6 +473,9 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] Web: bare web addresses in an email are clickable, and logos sized only by height keep their size (`lib/email-html.ts`, Emails and shared mailboxes)
 - [ ] App: same two fixes in `email/body_view.dart`
 
+### Weekly review: past due (2026-12-19)
+- [~] Past-due actions in their own collapsed group (30 days, "All not needed"), no longer urgent and not on the Dashboard; money still owed stays open; passed dates leave by themselves. Waiting on verification
+
 ### Rules in GitHub (2026-12-17)
 - [~] Settings → GitHub: Parsing Logic and Statuses kept as `rules.json` in a separate private repository. Every save is committed, every copy of AadOS checks for changes every 5 minutes (job "Sync Parsing Logic and Statuses with GitHub"), older versions can be restored. A repository that is not private is refused. Waiting on verification
 - [~] `release-all.sh` clones or pulls the local copy (`../aados-rules`) before the release table

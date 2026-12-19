@@ -12,7 +12,7 @@ import { htmlToText } from './email-ai';
 import { AiError, describeError } from './ajmcp';
 import { aiConfigured, chat, task, tzOf } from './service';
 import { buildTopics, isPaid, knownTopics, type Topic } from './digest-history';
-import { DEFAULT_READ_DAYS, READ_WINDOWS } from '../../digest-defaults';
+import { DEFAULT_READ_DAYS, READ_WINDOWS, pastDue } from '../../digest-defaults';
 import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '../sync-job';
 import { recipients } from '../../recipients';
 import { emailSearchHref } from '../../email-link';
@@ -354,22 +354,22 @@ export function digestAttention(state: AadOSState): Attention[] {
   return state.pipelines.filter((p) => p.parser === 'digest' && state.digests?.[p.id]).flatMap((p) => {
     const { digest } = digestView(state, p);
     return digest.actions
-      .filter((i) => !i.mark && !i.paid && (!i.due || i.due >= addDays(today, -3)))
+      .filter((i) => !i.mark && !i.paid && !pastDue(i, today))
       .map((i) => ({ id: `digest:${p.id}:${i.id}`, source: 'digest' as const, title: `${p.name}: ${i.title}`, why: [i.due ? (i.kind === 'action' ? `Due ${i.due}` : i.due) : '', i.detail].filter(Boolean).join(' · ').slice(0, 160), href: `/pipelines/${p.id}#review`, score: digestScore(i, today), at: i.sources[0]?.receivedAt }));
   });
 }
-const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-/** Mark an item done/dismissed (or clear) locally, or turn it into an Asana task (its link is remembered). */
-export async function markDigestItem(pipelineId: string, itemId: string, op: 'done' | 'dismissed' | 'clear' | 'task') {
+/** Mark items done/dismissed (or clear) locally, or turn it into an Asana task (its link is remembered). */
+export async function markDigestItem(pipelineId: string, itemIds: string[], op: 'done' | 'dismissed' | 'clear' | 'task') {
   if (op !== 'task') {
     await updateState((s) => {
       if (!s.pipelines.some((x) => x.id === pipelineId)) throw new Error('View not found.');
       const d = (s.digests ||= {})[pipelineId] ||= emptyDigest();
-      if (op === 'clear') delete d.marks[itemId]; else d.marks[itemId] = op;
+      for (const id of itemIds) if (op === 'clear') delete d.marks[id]; else d.marks[id] = op;
     });
     return '';
   }
+  const itemId = itemIds[0] || '';
   const s = await readState();
   const p = s.pipelines.find((x) => x.id === pipelineId);
   if (!p) throw new Error('View not found.');

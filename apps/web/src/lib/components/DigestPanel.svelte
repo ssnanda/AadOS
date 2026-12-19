@@ -7,7 +7,7 @@
   import { page } from '$app/state';
   import TopicHistory from './TopicHistory.svelte';
   import LunchMonth from './LunchMonth.svelte';
-  import { READ_WINDOWS } from '$lib/digest-defaults';
+  import { READ_WINDOWS, pastDue } from '$lib/digest-defaults';
   import type { LunchData } from '$lib/lunch';
   let { review, lunch = null, owner = false }: { review: Review; lunch?: Promise<LunchData | null> | null; owner?: boolean } = $props();
   type Tab = 'week' | 'sessions' | 'lunch' | 'history';
@@ -27,8 +27,13 @@
   const fmt = (iso: string) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '');
   const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
   const open = (list: DigestEntry[]) => list.filter((i) => showDone || !i.mark);
-  const late = (i: DigestEntry) => i.due && i.due < review.today;
-  const activeActions = $derived(d.actions.filter((i) => !i.mark && !i.paid));
+  const late = (i: DigestEntry) => i.kind === 'action' && i.due && i.due < review.today;
+  const activeActions = $derived(d.actions.filter((i) => !i.mark && !i.paid && !pastDue(i, review.today)));
+  const currentActions = $derived(open(d.actions).filter((i) => !pastDue(i, review.today)));
+  const pastActions = $derived(open(d.actions).filter((i) => pastDue(i, review.today) && (showDone || !i.paid)));
+  const pastOpen = $derived(pastActions.filter((i) => !i.mark && !i.paid));
+  // A date that has passed needs no click: it leaves by itself.
+  const dates = $derived(open(d.dates).filter((i) => showDone || !i.due || i.due >= review.today));
   const urgentActions = $derived(activeActions.filter((i) => i.priority === 'urgent' || late(i)));
   const nextDate = $derived(d.dates.filter((i) => !i.mark && i.due >= review.today).sort((a, b) => a.due.localeCompare(b.due))[0]);
   const maxWeek = $derived(Math.max(1, ...(s?.trends.weeks.map((w) => w.sessions) || [1])));
@@ -38,7 +43,7 @@
   <div class="bar">
     <form method="POST" action="?/review" use:enhance={() => async () => { await invalidateAll(); }}><button class="review-now" disabled={review.progress.running || review.blocked}>{review.progress.running ? `Reading ${review.progress.done}/${review.progress.total}…` : 'Read with AI'}</button></form>
     {#if owner && review.progress.running}<form method="POST" action="?/reviewStop" use:enhance={() => async () => { await invalidateAll(); }}><button disabled={review.progress.cancel}>{review.progress.cancel ? 'Stopping…' : 'Stop'}</button></form>{/if}
-    <div class="tabs"><button class:on={tab === 'week'} onclick={() => pick('week')}>Action report <i>{d.actions.filter((i) => !i.mark && !i.paid).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => pick('sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => pick('lunch')}>Lunch</button>{/if}<button class:on={tab === 'history'} onclick={() => pick('history')}>History <i>{review.topicCount}</i></button></div>
+    <div class="tabs"><button class:on={tab === 'week'} onclick={() => pick('week')}>Action report <i>{activeActions.length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => pick('sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => pick('lunch')}>Lunch</button>{/if}<button class:on={tab === 'history'} onclick={() => pick('history')}>History <i>{review.topicCount}</i></button></div>
     <span class="meta">{#if review.progress.running}Reading {review.progress.done}/{review.progress.total}… {review.progress.note}{:else}Last read {when(review.lastRun)}{review.reading.backlog ? ` · ${review.reading.backlog} waiting` : ''}{/if}</span>
     {#if owner}<form class="reading" method="POST" action="?/reviewSettings" use:enhance={() => async ({ update }) => update({ reset: false })}>
       <label class="inline"><input type="checkbox" name="on" checked={review.reading.on} onchange={(e) => e.currentTarget.form?.requestSubmit()}> Read new mail hourly</label>
@@ -50,10 +55,10 @@
 
   {#if tab === 'week'}
     {#if review.brief}<div class="brief"><ul>{#each review.brief.lines as line}<li>{line}</li>{/each}</ul><small>AJMCP · {when(review.brief.at)}</small></div>{/if}
-    <p class="meta">AJMCP reviewed {d.reviewed} of {d.inWindow} emails since {fmt(d.from.slice(0, 10))}, including readable PDFs · {d.ignored.length} not for this focus{d.pending.length ? ` · ${d.pending.length} waiting` : ''}{d.failed.length ? ` · ${d.failed.length} failed` : ''} · <label class="inline"><input type="checkbox" bind:checked={showDone}> show done</label></p>
+    <p class="meta">AJMCP reviewed {d.reviewed} of {d.inWindow} emails since {fmt(d.from.slice(0, 10))}, including readable PDFs · {d.ignored.length} not for this focus{d.pending.length ? ` · ${d.pending.length} waiting` : ''}{d.failed.length ? ` · ${d.failed.length} failed` : ''} · <label class="inline"><input type="checkbox" bind:checked={showDone}> show done and past</label></p>
     <div class="overview">
       <div class:hot={urgentActions.length > 0}><b>{urgentActions.length}</b><span>urgent</span><small>{urgentActions[0]?.title || 'Nothing urgent'}</small></div>
-      <div><b>{activeActions.length}</b><span>open actions</span><small>{activeActions.length ? 'Assigned to parent, Aad, or both' : 'Nothing waiting'}</small></div>
+      <div><b>{activeActions.length}</b><span>open actions</span><small>{pastOpen.length ? `${pastOpen.length} more past due` : activeActions.length ? 'Assigned to parent, Aad, or both' : 'Nothing waiting'}</small></div>
       <div><b>{nextDate ? fmt(nextDate.due) : '—'}</b><span>next date</span><small>{nextDate?.title || 'No upcoming date'}</small></div>
       <div><b>{review.owed.total ? usd(review.owed.total) : '—'}</b><span>to pay</span><small>{review.owed.topics.map((t) => t.name).join(', ') || 'Nothing due'}</small></div>
       <div><b>{d.updates.length}</b><span>updates</span><small>{d.fyi.length} additional FYI</small></div>
@@ -71,8 +76,11 @@
       </li>
     {/snippet}
     <div class="cols">
-      <div><h3>Action items</h3>{#if !open(d.actions).length}<p class="none">Nothing to do.</p>{/if}<ul>{#each open(d.actions) as i (i.id)}{@render entry(i)}{/each}</ul>
-        <h3>Dates</h3>{#if !open(d.dates).length}<p class="none">No dates.</p>{/if}<ul>{#each open(d.dates) as i (i.id)}{@render entry(i)}{/each}</ul></div>
+      <div><h3>Action items</h3>{#if !currentActions.length}<p class="none">Nothing to do.</p>{/if}<ul>{#each currentActions as i (i.id)}{@render entry(i)}{/each}</ul>
+        {#if pastActions.length}<details class="past"><summary>Past due ({pastActions.length})</summary>
+          {#if pastOpen.length > 1}<form method="POST" action="?/reviewMark" use:enhance>{#each pastOpen as i (i.id)}<input type="hidden" name="item" value={i.id}>{/each}<button name="op" value="dismissed">✕ All not needed</button></form>{/if}
+          <ul>{#each pastActions as i (i.id)}{@render entry(i)}{/each}</ul></details>{/if}
+        <h3>Dates</h3>{#if !dates.length}<p class="none">No dates.</p>{/if}<ul>{#each dates as i (i.id)}{@render entry(i)}{/each}</ul></div>
       <div><h3>Updates</h3>{#if !open(d.updates).length}<p class="none">None.</p>{/if}<ul>{#each open(d.updates) as i (i.id)}{@render entry(i)}{/each}</ul>
         <h3>FYI</h3>{#if !open(d.fyi).length}<p class="none">None.</p>{/if}<ul>{#each open(d.fyi) as i (i.id)}{@render entry(i)}{/each}</ul></div>
     </div>
@@ -136,6 +144,7 @@
   .priority,.owner{margin-left:6px;font-size:9px;font-weight:800;text-transform:uppercase;border-radius:99px;padding:2px 7px}.priority{background:#eef1ff;color:#3157de}.priority.urgent{background:#fde8eb;color:#a5414d}.priority.soon{background:#fff4df;color:#9b6a18}.owner{background:#e3f6f3;color:#0f7f74}.go{display:inline-block;margin:1px 0 3px;font-size:11px;font-weight:700;color:#3157de!important}
   .ops form{display:flex;gap:4px;margin:0}.ops button{padding:3px 7px}.task{font-size:11px;color:#d2474c;align-self:center;text-decoration:none}
   .plain li{border:0;padding:2px 0;display:block;font-size:13px}
+  .past form{margin:8px 0}.past ul{margin-top:8px}
   details{margin-top:10px;font-size:13px}summary{cursor:pointer;color:#43516c;font-weight:700;font-size:12px}
   .stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}.stats div{border:1px solid #edf0f5;border-radius:9px;padding:8px}.stats b{display:block;font-size:18px}.stats small{color:#8a95a8;font-size:11px}
   em{font-style:normal;font-weight:700}em.up{color:#1e7a47}em.down{color:#a5414d}

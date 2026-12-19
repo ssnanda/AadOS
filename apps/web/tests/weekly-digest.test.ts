@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAjmcpClient } from '../src/lib/server/ai/ajmcp.ts';
 import { CHUNK_CHARS, briefBasis, buildDigest, digestDue, emptyDigest, parseBrief, parseReview, reviewPrompt, type EmailReview, type ReviewItem } from '../src/lib/server/ai/weekly-digest.ts';
+import { pastDue } from '../src/lib/digest-defaults.ts';
 import { buildTopics, isPaid, knownTopics, schoolYear, topicId } from '../src/lib/server/ai/digest-history.ts';
 
 const item = (x: Partial<ReviewItem>): ReviewItem => ({ kind: 'fyi', title: 'T', detail: '', due: '', audience: '', ...x });
@@ -54,6 +55,16 @@ test('digest: a break and a sign-up deadline from an old email stay until they p
   const state = { ...emptyDigest(), reviews: { 'a:1': { fp: 'x', relevant: 'yes', reason: '', items, at: '', chunks: 1, truncated: false, attachments: [] } as EmailReview } };
   const d = buildDigest([e], state, { 'a:1': 'x' }, '2026-12-20', now);
   assert.deepEqual([d.actions.map((i) => i.title), d.dates.map((i) => i.title), d.fyi.length], [['Select clubs'], ['School resumes after winter break'], 0]);
+});
+
+test('digest: a past-due action is kept 30 days and set apart; money owed stays open; a passed date goes', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z'), e = { key: 'a:1', subject: 'S', sender: 's', receivedAt: '2026-11-01T12:00:00Z', href: '' };
+  const items = [item({ kind: 'action', title: 'Deliver items', due: '2026-12-14' }), item({ kind: 'action', title: 'Pay lunch', due: '2026-12-17', amountDue: 57 }), item({ kind: 'action', title: 'Long gone', due: '2026-11-10' }), item({ kind: 'date', title: 'Concert', due: '2026-12-18' })];
+  const d = buildDigest([e], { ...emptyDigest(), reviews: { 'a:1': review('2026-11-01', items) } }, { 'a:1': 'f' }, '2026-12-20', now);
+  assert.deepEqual([d.actions.map((i) => [i.title, pastDue(i, '2026-12-20')]), d.dates.length], [[['Deliver items', true], ['Pay lunch', false]], 0]);
+  assert.equal(pastDue({ kind: 'action', due: '2026-12-20' }, '2026-12-20'), false);
+  const basis = briefBasis(d, '2026-12-20');
+  assert.match(basis, /Pay lunch/); assert.doesNotMatch(basis, /Deliver items/);
 });
 
 test('schedule: the backlog goes on at every pass; afterwards hourly', () => {
