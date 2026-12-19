@@ -67,7 +67,7 @@ function jobs() {
   add('calendar','Sync calendar events','Also on calendar open','accounts', calendarPass);
   add('finance','Refresh market prices and alerts','Market hours or every 12 h','updated', () => refreshPrices());
   add('asana','Acknowledge incoming Asana tasks','Scheduled & after completion','moved', autoAcknowledgeNow);
-  add('digest','Focused AI: read new mail of the chosen folders','New mail, every 30 min','emails', () => digestTick(true));
+  add('digest','Focused AI: read new mail of the chosen folders','Recent mail first, then new mail hourly','emails', () => digestTick(true));
   add('triage','Classify new emails with AI','Recent inbox mail','processed', async () => { status('triage').detail = (await triagePass()).note; });
   add('docs','Extract text from pending documents',enrichmentYear + ' · up to 3 documents','checked', async () => {
     if (!(await storageStatus()).configured) throw new Error('Storage not configured');

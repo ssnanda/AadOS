@@ -81,7 +81,7 @@
 
 <AppShell title="AJMCP">
   {#if !data.connected}
-    <section class="empty"><h2>Connect AJMCP</h2><p>Add an AJMCP integration token in <a href="/settings/ajmcp">Settings → AJMCP</a>.</p>{#if data.adminUrl}<a href={data.adminUrl} target="_blank" rel="noopener noreferrer">Open AJMCP admin ↗</a>{/if}</section>
+    <section class="empty"><h2>Connect AJMCP</h2><p>Sign in to AJMCP in <a href="/settings/ajmcp">Settings → AJMCP</a>.</p>{#if data.adminUrl}<a href={data.adminUrl} target="_blank" rel="noopener noreferrer">Open AJMCP admin ↗</a>{/if}</section>
   {:else if ov}
     <div class="wrap">
       <nav class="tabs">{#each TABS as [k, label] (k)}<button class:on={tab === k} onclick={() => (tab = k)}>{label}{#if k === 'spam' && ov.spam.data?.inbox?.length}<i>{ov.spam.data.inbox.length}</i>{/if}{#if k === 'followups' && ov.followups.data?.open?.length}<i>{ov.followups.data.open.length}</i>{/if}</button>{/each}

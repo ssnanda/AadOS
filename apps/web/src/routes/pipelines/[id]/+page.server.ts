@@ -4,9 +4,10 @@ import type { PageServerLoad } from './$types';
 import { hasDatabase, readState, updateState } from '$lib/server/aados-store';
 import { clean, parseMessage } from '$lib/server/pipeline-parser';
 import { filterItems } from '$lib/server/search';
-import { digestFromPage, digestView, markDigestItem, readOlder, runDigest } from '$lib/server/ai/weekly-digest-service';
+import { digestView, markDigestItem, runDigest, stopDigest } from '$lib/server/ai/weekly-digest-service';
 import { buildRows, messageKey } from '$lib/server/inbox';
 import type { AadOSState, Pipeline } from '$lib/server/aados-store';
+import { READ_WINDOWS } from '$lib/digest-defaults';
 import { aiConfigured } from '$lib/server/ai/service';
 import { lunchData, lunchRows } from '$lib/server/lunch';
 
@@ -54,7 +55,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
   const hasLunch = pipeline.parser === 'digest' && (/\baad\b/i.test(`${pipeline.name} ${pipeline.id}`) || lunchRows(rows).some((r) => r.copyIds.some((id) => id.startsWith(`${pipeline.id}:`))));
   return {
     lunch: hasLunch ? lunchData(state, rows).catch((e) => { console.warn('[aados] lunch failed:', e instanceof Error ? e.message : e); return null; }) : null,
-    pipeline,
+    pipeline, owner: Boolean(locals.user?.owner),
     total: all.length,
     searched: searched.length,
     kinds: count(searched.map((item) => item.kind)),
@@ -76,13 +77,30 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 
 export const actions: Actions = {
   // Weekly review: start in the background (the page polls progress); only new/changed emails are read.
-  review: async ({ params, request }) => {
-    const id = params.id ?? '', auto = (await request.formData()).get('auto') === '1';
-    void (auto ? digestFromPage(id) : runDigest(id)).catch((e) => console.warn('[aados] review failed:', e instanceof Error ? e.message : e));
+  review: async ({ params }) => {
+    void runDigest(params.id ?? '').catch((e) => console.warn('[aados] review failed:', e instanceof Error ? e.message : e));
     return { reviewing: true };
   },
-  // Also read mail older than 30 days, for the history. Runs in the background.
-  reviewOlder: async ({ params }) => { void readOlder(params.id ?? '').catch((e) => console.warn('[aados] older mail failed:', e instanceof Error ? e.message : e)); return { reviewing: true }; },
+  // The panel's reading controls (owner only): on/off, how far back, stop.
+  reviewSettings: async ({ params, request, locals }) => {
+    if (!locals.user?.owner) return fail(403, { error: 'Only the owner can change this.' });
+    const f = await request.formData(), days = Number(f.get('days')), on = f.get('on') === 'on';
+    if (!READ_WINDOWS.includes(days)) return fail(400, { error: 'Choose how far back to read.' });
+    try {
+      await updateState((s) => {
+        const p = s.pipelines.find((x) => x.id === params.id && x.parser === 'digest');
+        if (!p) throw new Error('View not found.');
+        p.aiRead = on; p.aiReadDays = days;
+      });
+    } catch (cause) { return fail(400, { error: cause instanceof Error ? cause.message : 'Could not save.' }); }
+    if (!on) stopDigest(params.id ?? '');
+    return { readingSaved: true };
+  },
+  reviewStop: async ({ params, locals }) => {
+    if (!locals.user?.owner) return fail(403, { error: 'Only the owner can change this.' });
+    stopDigest(params.id ?? '');
+    return { stopping: true };
+  },
   reviewMark: async ({ params, request }) => {
     const f = await request.formData(), op = String(f.get('op') || '') as 'done' | 'dismissed' | 'clear' | 'task';
     if (!['done', 'dismissed', 'clear', 'task'].includes(op)) return fail(400, { error: 'Unknown action.' });

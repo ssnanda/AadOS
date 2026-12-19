@@ -7,8 +7,9 @@
   import { page } from '$app/state';
   import TopicHistory from './TopicHistory.svelte';
   import LunchMonth from './LunchMonth.svelte';
+  import { READ_WINDOWS } from '$lib/digest-defaults';
   import type { LunchData } from '$lib/lunch';
-  let { review, lunch = null }: { review: Review; lunch?: Promise<LunchData | null> | null } = $props();
+  let { review, lunch = null, owner = false }: { review: Review; lunch?: Promise<LunchData | null> | null; owner?: boolean } = $props();
   type Tab = 'week' | 'sessions' | 'lunch' | 'history';
   const asked = page.url.searchParams.get('tab');
   let tab = $state<Tab>(asked === 'lunch' || asked === 'history' ? asked : 'week');
@@ -23,14 +24,6 @@
   const s = $derived(review.sessions);
   // Poll while a run is in progress (the run happens in the background on the server).
   $effect(() => { if (!review.progress.running) return; const t = setInterval(() => void invalidateAll(), 4000); return () => clearInterval(t); });
-  // New mail on the page that AJMCP has not read yet: read it now instead of at the next background pass.
-  let askedAt = 0;
-  $effect(() => {
-    if (!d.pending.length || review.progress.running || review.blocked || Date.now() - askedAt < 300_000) return;
-    askedAt = Date.now();
-    const body = new FormData(); body.set('auto', '1');
-    void fetch('?/review', { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' } }).then(() => setTimeout(() => void invalidateAll(), 3000)).catch(() => undefined);
-  });
   const fmt = (iso: string) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '');
   const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
   const open = (list: DigestEntry[]) => list.filter((i) => showDone || !i.mark);
@@ -43,9 +36,15 @@
 
 <section class="review" id="review">
   <div class="bar">
-    <form method="POST" action="?/review" use:enhance={() => async () => { await invalidateAll(); }}><button class="review-now" disabled={review.progress.running}>{review.progress.running ? `Reading ${review.progress.done}/${review.progress.total}…` : 'Review now'}</button></form>
+    <form method="POST" action="?/review" use:enhance={() => async () => { await invalidateAll(); }}><button class="review-now" disabled={review.progress.running || review.blocked}>{review.progress.running ? `Reading ${review.progress.done}/${review.progress.total}…` : 'Read with AI'}</button></form>
+    {#if owner && review.progress.running}<form method="POST" action="?/reviewStop" use:enhance={() => async () => { await invalidateAll(); }}><button disabled={review.progress.cancel}>{review.progress.cancel ? 'Stopping…' : 'Stop'}</button></form>{/if}
     <div class="tabs"><button class:on={tab === 'week'} onclick={() => pick('week')}>Action report <i>{d.actions.filter((i) => !i.mark && !i.paid).length}</i></button>{#if s}<button class:on={tab === 'sessions'} onclick={() => pick('sessions')}>{s.label} <i>{s.trends.totals.sessions}</i></button>{/if}{#if lunch}<button class:on={tab === 'lunch'} onclick={() => pick('lunch')}>Lunch</button>{/if}<button class:on={tab === 'history'} onclick={() => pick('history')}>History <i>{review.topicCount}</i></button></div>
-    <span class="meta">{#if review.progress.running}Reading {review.progress.done}/{review.progress.total}… {review.progress.note}{:else}Reviewed {when(review.lastRun)}{/if}</span>
+    <span class="meta">{#if review.progress.running}Reading {review.progress.done}/{review.progress.total}… {review.progress.note}{:else}Last read {when(review.lastRun)}{review.reading.backlog ? ` · ${review.reading.backlog} waiting` : ''}{/if}</span>
+    {#if owner}<form class="reading" method="POST" action="?/reviewSettings" use:enhance={() => async ({ update }) => update({ reset: false })}>
+      <label class="inline"><input type="checkbox" name="on" checked={review.reading.on} onchange={(e) => e.currentTarget.form?.requestSubmit()}> Read new mail hourly</label>
+      <label class="inline">Last <select name="days" value={review.reading.days} onchange={(e) => e.currentTarget.form?.requestSubmit()}>{#each READ_WINDOWS as n (n)}<option value={n}>{n} days</option>{/each}</select></label>
+      <a href="/settings/ajmcp" title="AJMCP assistant">{review.reading.assistant || 'Default assistant'}</a>
+    </form>{/if}
   </div>
   {#if review.error}<div class="alert">{review.error}{#if review.blocked} <a href="/settings/ai#focused">Open settings</a>{/if}</div>{/if}
 
@@ -144,4 +143,5 @@
   .chart{width:100%;height:90px}.chart rect{fill:#3157de}.chart .m{fill:#1e7a47}.chart line{stroke:#dbe1eb}
   table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid #edf0f5;vertical-align:top}th{color:#8a95a8;font-size:11px}
   @media(max-width:760px){.overview{grid-template-columns:1fr 1fr}.cols,.cols.three{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}}
+  .bar .reading{display:flex;gap:12px;align-items:center;font-size:12px;color:#53607a}.reading select{border:1px solid #d9dfeb;border-radius:8px;padding:4px 6px;font:inherit;background:#fff}.reading a{color:#3157de;text-decoration:none;font-weight:700}
 </style>

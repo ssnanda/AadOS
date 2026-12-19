@@ -1,6 +1,5 @@
-// Server-side client for the AJMCP admin API (the AJMCP menu). Auth: an integration token from AJMCP admin ›
-// Connections › Integration tokens (`ajmcpi_…`), sent as a bearer header. AJMCP limits that token to reads plus a
-// fixed list of actions (docs/API.md in ajmcp-server); the token never reaches the browser.
+// Saved logins live in the encrypted integration store. Session cookies stay server-side.
+import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import type { AadOSState } from './aados-store';
 import { ajmcpAdminConfig } from './integrations';
@@ -20,30 +19,83 @@ const FRIENDLY: Record<string, string> = {
 
 export function ajmcpAdminReady(state: Pick<AadOSState, 'integrations'>) {
   const c = ajmcpAdminConfig(state);
-  return Boolean(c.url && c.token);
+  return Boolean(c.url && (savedLogin(state) || c.token));
+}
+
+type State = Pick<AadOSState, 'integrations'>;
+export function savedLogin(state: State) {
+  const login = state.integrations.ajmcp.adminLogin;
+  return login && login.url === ajmcpAdminConfig(state).url ? login : undefined;
+}
+
+let cached: { key: string; cookie: Promise<string> } | undefined;
+export function forgetSession() { cached = undefined; }
+
+async function session(state: State, username: string, password: string) {
+  const url = ajmcpAdminConfig(state).url;
+  if (!url) throw new AjmcpAdminError('Set the AJMCP gateway URL in Settings → AI first.');
+  const hosts = (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
+  if (!validBaseUrl(url, hosts)) throw new AjmcpAdminError('The AJMCP URL must start with https://');
+  const send = async (path: string, init: RequestInit) => {
+    try { const res = await fetch(`${url}/admin/api${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(20_000) }); return { res, data: (await res.json().catch(() => ({}))) as Record<string, unknown> }; }
+    catch { throw new AjmcpAdminError('AJMCP is unreachable.'); }
+  };
+  const signIn = async () => {
+    const login = await send('/login', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ username, password, remember: false }) });
+    if (login.res.status === 429) throw new AjmcpAdminError('Too many sign-in attempts; wait a minute.', 429);
+    if (!login.res.ok) throw new AjmcpAdminError(login.data.error === 'invalid_credentials' ? 'Wrong AJMCP admin username or password.' : `AJMCP sign-in failed (HTTP ${login.res.status}).`, login.res.status);
+    const cookie = (login.res.headers.get('set-cookie') || '').split(';')[0];
+    if (!cookie.startsWith('ajmcp_session=')) throw new AjmcpAdminError('AJMCP sign-in failed.');
+    return cookie;
+  };
+  // The overview requests several sections in parallel. Share one sign-in.
+  const key = createHash('sha256').update(JSON.stringify([url, username, password])).digest('hex');
+  if (cached?.key !== key) cached = { key, cookie: signIn() };
+  const current = cached;
+  try { return { send, cookie: await current.cookie }; }
+  catch (e) { if (cached === current) forgetSession(); throw e; }
+}
+
+/** Checks a login against AJMCP; returns what to save, and its assistants' count. */
+export async function ajmcpSignIn(state: State, username: string, password: string) {
+  forgetSession(); // a fresh sign-in, so a changed password is really checked
+  const adminLogin = { url: ajmcpAdminConfig(state).url, username, password };
+  const trial = { integrations: { ...state.integrations, ajmcp: { ...state.integrations.ajmcp, adminLogin } } };
+  const st = await ajmcpAdmin<{ version?: string; sites?: unknown[] }>(trial, '/state');
+  return { adminLogin, version: st.version || '', assistants: st.sites?.length ?? 0 };
 }
 
 /** One admin API call. `path` is relative to /admin/api (e.g. "/state"). */
 export async function ajmcpAdmin<T = any>(state: Pick<AadOSState, 'integrations'>, path: string, method: 'GET' | 'PUT' | 'POST' | 'DELETE' = 'GET', body?: unknown, timeoutMs = 20_000): Promise<T> {
   const c = ajmcpAdminConfig(state);
-  if (!c.url || !c.token) throw new AjmcpAdminError('AJMCP is not connected (Settings → AJMCP).');
+  const login = savedLogin(state);
+  if (!c.url || (!login && !c.token)) throw new AjmcpAdminError('AJMCP is not connected (Settings → AJMCP).');
   const hosts = (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
   if (!validBaseUrl(c.url, hosts)) throw new AjmcpAdminError('The AJMCP URL must start with https://');
+  const request = (auth: Record<string, string>) => fetch(`${c.url}/admin/api${path}`, {
+    method, redirect: 'error',
+    headers: { ...auth, accept: 'application/json', ...(method !== 'GET' ? { 'content-type': 'application/json' } : {}) },
+    ...(method !== 'GET' ? { body: JSON.stringify(body ?? {}) } : {}),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
   let res: Response;
   try {
-    res = await fetch(`${c.url}/admin/api${path}`, {
-      method,
-      // Writes must be JSON for AJMCP's same-origin guard; no Origin header is sent server-side.
-      headers: { authorization: `Bearer ${c.token}`, accept: 'application/json', ...(method !== 'GET' ? { 'content-type': 'application/json' } : {}) },
-      ...(method !== 'GET' ? { body: JSON.stringify(body ?? {}) } : {}),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    if (login) {
+      const { cookie } = await session(state, login.username, login.password);
+      res = await request({ cookie });
+      if (res.status === 401) {
+        if (cached && await cached.cookie === cookie) forgetSession();
+        res = await request({ cookie: (await session(state, login.username, login.password)).cookie });
+      }
+    } else res = await request({ authorization: `Bearer ${c.token}` });
   } catch (e) {
+    if (e instanceof AjmcpAdminError) throw e;
     throw new AjmcpAdminError(e instanceof Error && e.name === 'TimeoutError' ? 'AJMCP did not answer in time.' : 'AJMCP is unreachable.');
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const code = String((data as { error?: unknown })?.error || `HTTP ${res.status}`);
+    if (login && code === 'unauthorized') throw new AjmcpAdminError('AJMCP ended the session. Sign in again in Settings → AJMCP.', 401);
     throw new AjmcpAdminError(FRIENDLY[code] || `AJMCP: ${code.replace(/_/g, ' ')}`, res.status);
   }
   return data as T;
@@ -79,27 +131,20 @@ export type AjmcpAction = keyof typeof AJMCP_ACTIONS;
 
 /**
  * Creates (or replaces) AadOS' own site token on one AJMCP assistant, like AJOps' Connect: signs in with the AJMCP
- * admin login (used once for this call, never stored or logged) and asks for a token labelled per AadOS feature,
+ * admin login and asks for a token labelled per AadOS feature,
  * so features never replace each other's tokens. The integration token cannot do this (AJMCP keeps tokens
  * session-only).
  */
 export async function ajmcpCreateSiteToken(state: Pick<AadOSState, 'integrations'>, username: string, password: string, assistant: string, label: string): Promise<string> {
   if (!/^[a-z0-9][a-z0-9-_]{1,63}$/.test(assistant)) throw new AjmcpAdminError('Choose an assistant.');
-  const url = ajmcpAdminConfig(state).url;
-  if (!url) throw new AjmcpAdminError('Set the AJMCP gateway URL in Settings → AI first.');
-  const hosts = (env.AADOS_ALLOW_HTTP_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
-  if (!validBaseUrl(url, hosts)) throw new AjmcpAdminError('The AJMCP URL must start with https://');
-  const send = async (path: string, init: RequestInit) => {
-    try { const res = await fetch(`${url}/admin/api${path}`, { ...init, signal: AbortSignal.timeout(20_000) }); return { res, data: (await res.json().catch(() => ({}))) as Record<string, unknown> }; }
-    catch { throw new AjmcpAdminError('AJMCP is unreachable.'); }
-  };
-  const login = await send('/login', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ username, password, remember: false }) });
-  if (login.res.status === 429) throw new AjmcpAdminError('Too many sign-in attempts; wait a minute.', 429);
-  if (!login.res.ok) throw new AjmcpAdminError(login.data.error === 'invalid_credentials' ? 'Wrong AJMCP admin username or password.' : `AJMCP sign-in failed (HTTP ${login.res.status}).`, login.res.status);
-  const cookie = (login.res.headers.get('set-cookie') || '').split(';')[0];
-  if (!cookie.startsWith('ajmcp_session=')) throw new AjmcpAdminError('AJMCP sign-in failed.');
+  const { send, cookie } = await session(state, username, password);
   const clean = label.replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 40) || 'AadOS';
-  const made = await send(`/sites/${assistant}/tokens`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', cookie }, body: JSON.stringify({ label: clean, replace: true }) });
+  const issue = (cookie: string) => send(`/sites/${assistant}/tokens`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', cookie }, body: JSON.stringify({ label: clean, replace: true }) });
+  let made = await issue(cookie);
+  if (made.res.status === 401) {
+    forgetSession();
+    made = await issue((await session(state, username, password)).cookie);
+  }
   if (made.res.status === 404) throw new AjmcpAdminError('AJMCP has no assistant with that id.', 404);
   if (!made.res.ok || typeof made.data.token !== 'string') throw new AjmcpAdminError(`AJMCP did not issue a token (HTTP ${made.res.status}${typeof made.data.error === 'string' ? `, ${made.data.error}` : ''}).`, made.res.status);
   return made.data.token;

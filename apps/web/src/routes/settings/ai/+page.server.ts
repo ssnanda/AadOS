@@ -6,7 +6,7 @@ import { env } from '$env/dynamic/private';
 import { aiConfigured, client, gatewayHost, recordAi } from '$lib/server/ai/service';
 import { normalizeBaseUrl, validBaseUrl } from '$lib/server/ai/ajmcp';
 import { ajmcpConfig } from '$lib/server/integrations';
-import { digestProgress, runDigest } from '$lib/server/ai/weekly-digest-service';
+import { backlogOf, digestError, digestProgress, readDays, runDigest, stopDigest } from '$lib/server/ai/weekly-digest-service';
 
 export const load: PageServerLoad = async () => {
   const state = await readState();
@@ -15,8 +15,8 @@ export const load: PageServerLoad = async () => {
   // Focused AI: the folders AJMCP reads in full, each with its own switch and instructions.
   const link = state.integrations.ajmcp.features?.digest;
   const focused = state.pipelines.filter((p) => p.parser === 'digest' && !p.system).map((p) => {
-    const d = state.digests?.[p.id], reviews = Object.values(d?.reviews || {});
-    return { id: p.id, name: p.name, folder: p.folders.map((f) => f.name).join(' + '), on: p.aiRead ?? state.ai.emailBodies, focus: p.focus || '', read: reviews.filter((r) => !r.error).length, failed: reviews.filter((r) => r.error).length, last: d?.lastRun || '', error: d?.error || '', progress: digestProgress(p.id) };
+    const d = state.digests?.[p.id], reviews = Object.values(d?.reviews || {}), on = p.aiRead ?? state.ai.emailBodies;
+    return { id: p.id, name: p.name, folder: p.folders.map((f) => f.name).join(' + '), on, days: readDays(p), focus: p.focus || '', read: reviews.filter((r) => !r.error).length, failed: reviews.filter((r) => r.error).length, waiting: on ? backlogOf(state, p).length : 0, last: d?.lastRun || '', error: on ? digestError(state, p) : '', progress: digestProgress(p.id) };
   });
   return { focused, assistant: link?.token ? link.assistant : '', gateway: { url: cfg.url, urlFromEnv: cfg.from.url === 'env', hasToken: Boolean(cfg.token), tokenFromEnv: cfg.from.token === 'env' }, ai: state.ai, status: state.aiStatus, configured: aiConfigured(state), host: gatewayHost(state) };
 };
@@ -68,6 +68,7 @@ export const actions: Actions = {
         if (focus) p.focus = focus; else delete p.focus;
       });
     } catch (e) { return fail(400, { error: e instanceof Error ? e.message : 'Could not save.' }); }
+    if (!bool(f, 'on')) stopDigest(id);
     if (f.get('read') === '1') { void runDigest(id); return { message: 'Saved. Reading in the background.' }; }
     return { message: 'Saved.' };
   }

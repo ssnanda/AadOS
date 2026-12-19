@@ -460,9 +460,12 @@ Keep scope small: deliver useful inbox access before extending to household task
 ### Focused AI: Aad dashboard (2026-12-18)
 - [~] Settings → AI → Focused AI (replaces the Email triage card; its Run now stays in Background Jobs): per folder a switch, what to look for, assistant, Read now. Full text of that folder only; the general full-text setting can stay off
 - [~] Whole emails with PDFs go to AJMCP in one internal job (`/v1/assistant`, no transcript), with the instructions of the folder's own assistant; older gateways still get small pieces
-- [~] New mail is read every 30 minutes, or within minutes while Dashboard → Aad is open; results are saved as they come in
-- [~] Aad page: "right now" lines, To pay, paid marks, and History (one row per topic with every email, date, payment and receipt; earlier school years through Read older emails)
+- [~] Aad page reading controls (owner): Read with AI, Stop, hourly on/off, and how far back (7 to 180 days, 30 by default). Older mail is not read; results already read stay in History. The whole folder is fetched only when stored mail doesn't cover the window
+- [~] Breaks (first day and the day school resumes) and sign-up deadlines such as clubs are always picked up, and stay on the page until they pass, even from old emails
+- [~] Settings → AJMCP: one AJMCP admin sign-in (saved encrypted) replaces the integration token and the login per Connect
+- [~] Aad page: "right now" lines, To pay, paid marks, and History (one row per topic with every email, date, payment and receipt)
 - [x] Unit tests `tests/weekly-digest.test.ts`
+- [~] Settings → AI no longer shows an old setup error after the settings are fixed; a new read clears the last error
 - [ ] Try against real emails; AJMCP assistant `aad` must be pushed and chosen first
 
 ### Email reader matches Gmail (2026-12-17)

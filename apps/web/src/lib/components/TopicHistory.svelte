@@ -1,7 +1,5 @@
 <script lang="ts">
   // History of a focused folder: one row per topic; a row opens to every email about it, with dates, amounts and receipts.
-  import { enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
   import type { DigestViewData as Review } from '$lib/server/ai/weekly-digest-service';
   let { review }: { review: Review } = $props();
   let q = $state(''), year = $state(''), from = $state<'' | 'child' | 'other'>(''), openId = $state('');
@@ -18,15 +16,13 @@
   const day = (iso: string) => (iso ? new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '');
   const usd = (n: number) => n.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
   const LABEL = { due: 'To pay', upcoming: 'Upcoming', paid: 'Paid', past: 'Past' } as const;
-  const busy = $derived(review.progress.running || review.older.syncing);
 </script>
 
 <div class="find">
   <input type="search" bind:value={q} placeholder="Search topic, email or receipt…" aria-label="Search history">
   <select bind:value={year} aria-label="School year"><option value="">All years</option>{#each years as y (y)}<option>{y}</option>{/each}</select>
   <select bind:value={from} aria-label="Sent to"><option value="">Sent to anyone</option><option value="child">Sent to {review.name}</option><option value="other">Sent to others</option></select>
-  {#if review.older.on}<span class="note">{review.older.waiting ? `${review.older.waiting} older emails waiting` : 'All older emails read'}</span>
-  {:else}<form method="POST" action="?/reviewOlder" use:enhance={() => async () => { await invalidateAll(); }}><button disabled={busy || review.blocked}>Read older emails</button></form>{/if}
+  <span class="note">{review.reading.backlog ? `${review.reading.backlog} emails waiting` : `New mail: last ${review.reading.days} days`}</span>
 </div>
 
 {#if !review.topics}<p class="note">Loading…</p>
@@ -54,9 +50,8 @@
 {/if}
 
 <style>
-  .find{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}.find form{margin:0}.find input{flex:1;min-width:180px}
+  .find{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}.find input{flex:1;min-width:180px}
   input,select{border:1px solid #d9dfeb;border-radius:8px;padding:6px 9px;font:inherit;font-size:12px;background:#fff;color:#29344c}
-  .find button{border:1px solid #d9dfeb;background:#fff;border-radius:8px;padding:6px 11px;font-weight:700;font-size:12px;color:#3157de;cursor:pointer}.find button:disabled{opacity:.5}
   .note{color:#8a95a8;font-size:12px}.scroll{overflow-x:auto}
   table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #edf0f5;vertical-align:top}th{color:#8a95a8;font-size:11px}.n{text-align:right;white-space:nowrap}td small,.mail small{color:#8a95a8;font-size:11px}
   .topic button{border:0;background:none;padding:0;font:inherit;font-weight:700;color:#29344c;cursor:pointer;text-align:left}.topic.on td{background:#f5f8ff}

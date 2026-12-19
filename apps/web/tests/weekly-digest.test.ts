@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAjmcpClient } from '../src/lib/server/ai/ajmcp.ts';
-import { CHUNK_CHARS, briefBasis, buildDigest, emptyDigest, parseBrief, parseReview, reviewPrompt, type EmailReview, type ReviewItem } from '../src/lib/server/ai/weekly-digest.ts';
+import { CHUNK_CHARS, briefBasis, buildDigest, digestDue, emptyDigest, parseBrief, parseReview, reviewPrompt, type EmailReview, type ReviewItem } from '../src/lib/server/ai/weekly-digest.ts';
 import { buildTopics, isPaid, knownTopics, schoolYear, topicId } from '../src/lib/server/ai/digest-history.ts';
 
 const item = (x: Partial<ReviewItem>): ReviewItem => ({ kind: 'fyi', title: 'T', detail: '', due: '', audience: '', ...x });
@@ -46,6 +46,19 @@ test('digest: an earlier review stays visible while its email waits to be read a
   assert.match(briefBasis(d, '2026-03-03'), /Pay for the trip \| \$18/);
   assert.deepEqual(parseBrief('{"brief":["a","",  "b"]}'), ['a', 'b']);
   assert.equal(parseBrief('no'), null);
+});
+
+test('digest: a break and a sign-up deadline from an old email stay until they pass', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z'), e = { key: 'a:1', subject: 'Calendar', sender: 's', receivedAt: '2026-08-15T12:00:00Z', href: '' };
+  const items = [item({ kind: 'date', title: 'Winter break starts', due: '2026-12-19' }), item({ kind: 'date', title: 'School resumes after winter break', due: '2027-01-04' }), item({ kind: 'action', title: 'Select clubs', due: '2027-01-03' }), item({ title: 'Old news' })];
+  const state = { ...emptyDigest(), reviews: { 'a:1': { fp: 'x', relevant: 'yes', reason: '', items, at: '', chunks: 1, truncated: false, attachments: [] } as EmailReview } };
+  const d = buildDigest([e], state, { 'a:1': 'x' }, '2026-12-20', now);
+  assert.deepEqual([d.actions.map((i) => i.title), d.dates.map((i) => i.title), d.fyi.length], [['Select clubs'], ['School resumes after winter break'], 0]);
+});
+
+test('schedule: the backlog goes on at every pass; afterwards hourly', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z'), ago = (min: number) => new Date(now - min * 60_000).toISOString();
+  assert.deepEqual([digestDue(ago(1), true, now), digestDue(ago(43), false, now), digestDue(ago(58), false, now), digestDue('', false, now)], [true, false, true, true]);
 });
 
 test('task: internal job without a transcript; own instructions only when asked', async () => {

@@ -46,10 +46,10 @@
   <section id="focused"><h2>Focused AI</h2>
     {#each data.focused as v (v.id)}
       <form method="POST" action="?/focused" class="opts focus" use:enhance={() => async ({ update }) => update({ reset: false })}><input type="hidden" name="id" value={v.id}>
-        <label><input type="checkbox" name="on" checked={v.on}> <b>{v.name}</b> · {v.folder}<small>AJMCP reads every email of this folder in full, with attachments, and keeps its dashboard updated</small></label>
+        <label><input type="checkbox" name="on" checked={v.on}> <b>{v.name}</b> · {v.folder}<small>AJMCP reads this folder's recent emails in full (last {v.days} days), with attachments</small></label>
         <label class="what">What to look for<textarea name="focus" rows="3" maxlength="400" placeholder={DEFAULT_FOCUS} value={v.focus}></textarea></label>
         <dl><dt>Assistant</dt><dd>{data.assistant || 'Default'} · <a href="/settings/ajmcp">Change</a></dd>
-          <dt>Read</dt><dd>{v.progress.running ? `Reading ${v.progress.done}/${v.progress.total}…` : `${v.read} emails${v.failed ? ` · ${v.failed} failed` : ''} · last ${when(v.last)}`}</dd>
+          <dt>Read</dt><dd>{v.progress.running ? `Reading ${v.progress.done}/${v.progress.total}…` : `${v.read} emails${v.waiting ? ` · ${v.waiting} waiting` : ''}${v.failed ? ` · ${v.failed} failed` : ''} · last ${when(v.last)}`}</dd>
           {#if v.error}<dt>Last error</dt><dd class="err">{v.error}</dd>{/if}</dl>
         <div class="row"><button>Save</button><button name="read" value="1" disabled={!data.configured || !data.ai.enabled || v.progress.running}>Save and read now</button><a href={`/pipelines/${v.id}`}>Open dashboard</a></div>
       </form>

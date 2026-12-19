@@ -12,7 +12,8 @@ import { htmlToText } from './email-ai';
 import { AiError, describeError } from './ajmcp';
 import { aiConfigured, chat, task, tzOf } from './service';
 import { buildTopics, isPaid, knownTopics, type Topic } from './digest-history';
-import { fullSyncCompletion, startFullSync, syncJob } from '../sync-job';
+import { DEFAULT_READ_DAYS, READ_WINDOWS } from '../../digest-defaults';
+import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '../sync-job';
 import { recipients } from '../../recipients';
 import { ajmcpConfig } from '../integrations';
 import { todayIn } from '../../calendar/view';
@@ -20,7 +21,7 @@ import * as asana from '../asana';
 import { duePayload } from '../../asana-model';
 import type { Attention } from '../../attention';
 import {
-  CHUNK_CHARS, DEFAULT_FOCUS, KEEP_DAYS, MAX_ATTEMPTS, MAX_WHOLE_PARTS, WHOLE_CHARS, briefBasis, briefPrompt, parseBrief, buildDigest, chunkText, combineParts, digestScore, emptyDigest, needsReview, parseReview,
+  CHUNK_CHARS, DEFAULT_FOCUS, KEEP_DAYS, digestDue, MAX_ATTEMPTS, MAX_WHOLE_PARTS, WHOLE_CHARS, briefBasis, briefPrompt, parseBrief, buildDigest, chunkText, combineParts, digestScore, emptyDigest, needsReview, parseReview,
   reviewFingerprint, reviewPrompt, type DigestEmail, type DigestState, type EmailReview
 } from './weekly-digest';
 import { SESSION_KEEP_DAYS, emptySessions, narrativePrompt, parseSession, sessionFingerprint, sessionPrompt, sessionSourceOf, sessionTrends, trendBasis, type Session } from './session-tracker';
@@ -48,19 +49,27 @@ const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Non-PDF coverage stays bounded; every PDF attached to an AAD review email is inspected. */
 const MAX_OTHER_ATTACHMENTS = 4;
 const MAX_PDF_CHUNKS = 20;
-/** Background runs: at most once per this interval per view (only new mail goes to the AI, so this is cheap). */
-const AUTO_EVERY_MS = 25 * 60_000;
-/** An open page asks for a run when it shows unread-by-AI mail; not more often than this. */
-const PAGE_EVERY_MS = 4 * 60_000;
-/** Mail older than KEEP_DAYS (owner's request): this many per run, so other AI use keeps its share. */
-const OLDER_PER_RUN = 60;
+/** Mail in the reading window but older than KEEP_DAYS: this many per run, so new mail and other AI use keep their share. */
+const BACKLOG_PER_RUN = 60;
 /** Results are saved as they come in: a restart costs at most this many emails. */
 const SAVE_EVERY = 5;
 
-type Progress = { running: boolean; done: number; total: number; note: string };
+type Progress = { running: boolean; done: number; total: number; note: string; cancel?: boolean; /** A whole-folder sync this run started. */ fetching?: boolean };
 declare global { var __aadosDigest: Map<string, Progress> | undefined; }
 const progressMap = () => (globalThis.__aadosDigest ??= new Map());
 export const digestProgress = (id: string): Progress => progressMap().get(id) || { running: false, done: 0, total: 0, note: '' };
+
+/** Stop button: finishes the emails being read now, then ends the run. */
+export function stopDigest(id: string) {
+  const p = progressMap().get(id);
+  if (!p?.running) return;
+  p.cancel = true; p.note = 'Stopping…';
+  if (p.fetching) cancelFullSync();
+}
+
+/** The reading window in days: the AI never reads mail older than this. */
+export const readDays = (p: Pipeline) => (READ_WINDOWS.includes(p.aiReadDays ?? 0) ? p.aiReadDays! : DEFAULT_READ_DAYS);
+const ageDays = (iso: string, now = Date.now()) => (now - Date.parse(iso)) / 86_400_000;
 
 export const focusOf = (p: Pipeline) => (p.focus || '').trim() || DEFAULT_FOCUS;
 const childOf = (p: Pipeline) => p.name.replace(/\b(summary|review|weekly|school|mail)\b/gi, '').trim() || 'your child';
@@ -72,18 +81,22 @@ export const readBlocked = (state: AadOSState, p: Pipeline) => !state.ai.enabled
   : !aiConfigured(state, 'digest') ? 'Connect AJMCP in Settings → AI.'
   : !state.ai.share.email ? 'Allow Email in Settings → AI.'
   : !(p.aiRead ?? state.ai.emailBodies) ? `Turn on “${p.name}” in Settings → AI → Focused AI.` : '';
+/** What stops this view now, else the last run's error. Saved setup errors are stale once the settings allow reading. */
+export const digestError = (state: AadOSState, p: Pipeline) => {
+  const saved = state.digests?.[p.id]?.error || '';
+  return readBlocked(state, p) || (/^(Turn on|Connect AJMCP|Allow )/.test(saved) ? '' : saved);
+};
 const ownAssistant = (state: AadOSState) => ajmcpConfig(state, 'digest').from.token === 'feature';
 
 type Email = DigestEmail & { item: PipelineItem; session: boolean; toChild: boolean };
-/** This view's emails, one per source message, newest kept window. */
-function emailsOf(state: AadOSState, pipeline: Pipeline, keepDays = KEEP_DAYS, now = Date.now()): Email[] {
+/** This view's emails, one per source message: school mail up to `days` old, tutoring reports up to SESSION_KEEP_DAYS. */
+function emailsOf(state: AadOSState, pipeline: Pipeline, days = Math.min(KEEP_DAYS, readDays(pipeline))): Email[] {
   const child = childOf(pipeline).toLowerCase();
   const seen = new Set<string>(), out: Email[] = [];
   for (const item of state.items.filter((i) => i.pipelineId === pipeline.id)) {
     const key = keyOf(state, item);
     const session = Boolean(sessionSourceOf(item));
-    const age = (now - Date.parse(item.receivedAt)) / 86_400_000;
-    if (seen.has(key) || age > (session ? SESSION_KEEP_DAYS : keepDays)) continue;
+    if (seen.has(key) || ageDays(item.receivedAt) > (session ? SESSION_KEEP_DAYS : days)) continue;
     seen.add(key);
     out.push({ key, subject: item.subject || '(no subject)', sender: item.sender, receivedAt: item.receivedAt, href: `/emails?view=all&q=${encodeURIComponent((item.subject || '').slice(0, 60))}`, item, session, toChild: recipients(item.to).some((a) => a.split(/[@+]/)[0] === child) });
   }
@@ -137,26 +150,39 @@ export async function runDigest(pipelineId: string): Promise<void> {
       if (!pipeline || pipeline.parser !== 'digest') throw new Error('Not a weekly review view.');
       const blocked = readBlocked(state, pipeline);
       if (blocked) throw new Error(blocked);
+      // The previous run's error no longer applies to this one.
+      if (state.digests?.[pipelineId]?.error) await updateState((s) => { const d = s.digests?.[pipelineId]; if (d) d.error = ''; });
       // Newest mail first (a request-bound sync adds at most ~100 per folder).
       await updateStateDetached(async (s) => { const p = s.pipelines.find((x) => x.id === pipelineId); if (!p) return; await syncZohoPipeline(s, p); await syncGmailPipeline(s, p); }).catch((e) => { progress.note = `Sync failed (${e instanceof Error ? e.message : e}); using stored mail.`; });
       state = await readState();
+      // Stored mail doesn't reach back over the reading window: fetch the folders completely, once per set of folders.
+      // Not completed (stopped, failed, another sync busy) = tried again next run.
+      const synced = state.pipelines.find((p) => p.id === pipelineId);
+      if (synced && !progress.cancel && !windowStored(state, synced) && state.digests?.[pipelineId]?.fetched !== foldersKey(synced) && startFullSync([pipelineId])) {
+        progress.note = 'Fetching the whole folder…'; progress.fetching = true;
+        await fullSyncCompletion();
+        progress.fetching = false;
+        const { error: syncError, stopped } = syncJob();
+        if (!syncError && !stopped) await updateState((s) => { if (s.pipelines.some((p) => p.id === pipelineId)) ((s.digests ||= {})[pipelineId] ||= emptyDigest()).fetched = foldersKey(synced); });
+        state = await readState();
+      }
       const view = state.pipelines.find((p) => p.id === pipelineId)!;
       const focus = focusOf(view), tz = tzOf(state), today = todayIn(tz), own = ownAssistant(state);
       const prev = state.digests?.[pipelineId] || emptyDigest();
       const sessionsPrev = prev.sessions || emptySessions();
       const emails = emailsOf(state, view);
-      const recentKeys = new Set(emails.map((e) => e.key));
-      // School mail of the last KEEP_DAYS; older mail (owner's request) once each, newest first.
+      // School mail of the last KEEP_DAYS, then the rest of the reading window once each, newest first.
       const toReview = needsReview(emails.filter((e) => !e.session).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) })), prev.reviews);
-      if (prev.older) toReview.push(...olderWaiting(state, view, recentKeys).slice(0, OLDER_PER_RUN).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) })));
+      toReview.push(...backlogOf(state, view).slice(0, BACKLOG_PER_RUN).map((e) => ({ ...e, fp: reviewFingerprint(e, focus) })));
       toReview.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
       const sessions = emails.filter((e) => e.session).map((e) => ({ ...e, fp: sessionFingerprint(e) }));
-      const toExtract = sessions.filter((e) => { const r = sessionsPrev.records[e.key]; return !r || r.fp !== e.fp || (r.error && (r.attempts || 0) < MAX_ATTEMPTS); });
+      const toExtract = sessions.filter((e) => { if (ageDays(e.receivedAt) > readDays(view)) return false; const r = sessionsPrev.records[e.key]; return !r || r.fp !== e.fp || (r.error && (r.attempts || 0) < MAX_ATTEMPTS); });
       progress.total = toReview.length + toExtract.length; job.total += progress.total;
-      progress.note = progress.total ? `Reading ${progress.total} emails…` : 'Up to date.';
+      if (!progress.cancel) progress.note = progress.total ? `Reading ${progress.total} emails…` : 'Up to date.';
       const reviews: Record<string, EmailReview> = {}, records: NonNullable<DigestState['sessions']>['records'] = {};
       const known = () => knownTopics({ ...prev.reviews, ...reviews });
       let stop = '', unsaved = 0;
+      const halted = () => Boolean(stop) || Boolean(progress.cancel);
       const saveReviews = async () => {
         unsaved = 0;
         const done = { ...reviews };
@@ -197,7 +223,7 @@ export async function runDigest(pipelineId: string): Promise<void> {
           else if (before && !before.error) reviews[e.key] = { ...before, email, attempts, ...(attempts < MAX_ATTEMPTS ? { tryFp: e.fp } : { fp: e.fp }) };
           else reviews[e.key] = { fp: e.fp, relevant: 'no', reason: '', items: [], at: new Date().toISOString(), chunks: 0, truncated: false, attachments: [], error: describeError(err).slice(0, 200), attempts, email };
         } finally { progress.done++; job.done++; if (++unsaved >= SAVE_EVERY) await saveReviews().catch(() => undefined); }
-      }, () => Boolean(stop));
+      }, halted);
       await pool(toExtract, async (e) => {
         const attempts = (sessionsPrev.records[e.key]?.fp === e.fp ? sessionsPrev.records[e.key]?.attempts || 0 : 0) + 1;
         const label = sessionSourceOf(e.item)!.label;
@@ -211,12 +237,12 @@ export async function runDigest(pipelineId: string): Promise<void> {
           if (fatal(err)) stop = describeError(err);
           else records[e.key] = { fp: e.fp, source: label, at: new Date().toISOString(), session: null, error: describeError(err).slice(0, 200), attempts };
         } finally { progress.done++; job.done++; }
-      }, () => Boolean(stop));
+      }, halted);
       // Narrative only when the session data changed (one small call).
       let narrative = sessionsPrev.narrative;
       const merged = { ...sessionsPrev.records, ...records };
       const rows = sessions.flatMap((e) => (merged[e.key]?.session ? [{ ...merged[e.key].session!, key: e.key }] : []));
-      if (rows.length >= 2 && !stop) {
+      if (rows.length >= 2 && !halted()) {
         const basis = trendBasis(sessionTrends(rows, today));
         if (basis !== narrative?.basis) {
           try { const r = await ask(state, narrativePrompt(sessionSourceOf(sessions[0].item)!.label, childOf(view), basis)); narrative = { text: r.reply.trim().slice(0, 1500), at: new Date().toISOString(), basis }; }
@@ -241,7 +267,7 @@ export async function runDigest(pipelineId: string): Promise<void> {
       });
       // "Right now" lines: rewritten only when the open items or the day changed.
       let brief: DigestState['brief'] | null = null;
-      if (!stop) {
+      if (!halted()) {
         const now = await readState(), p = now.pipelines.find((x) => x.id === pipelineId);
         const basis = p ? briefBasis(digestView(now, p).digest, today) : '';
         if (basis && basis !== prev.brief?.basis) {
@@ -250,7 +276,7 @@ export async function runDigest(pipelineId: string): Promise<void> {
         } else if (!basis) brief = { lines: [], at: new Date().toISOString(), basis: '' };
       }
       await updateState((s) => { const d = s.digests?.[pipelineId]; if (!d) return; if (brief) d.brief = brief; d.lastRun = new Date().toISOString(); d.error = stop; });
-      progress.note = stop ? `Stopped: ${stop}` : 'Up to date.';
+      progress.note = stop ? `Stopped: ${stop}` : progress.cancel ? 'Stopped.' : 'Up to date.';
       error = stop;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -262,7 +288,7 @@ export async function runDigest(pipelineId: string): Promise<void> {
   });
 }
 
-/** Scheduler hook: refresh each enabled review view at most every AUTO_EVERY_MS. */
+/** Scheduler hook: go on until the reading window is read, then look for new mail hourly. */
 export async function digestTick(force = false) {
   const state = await readState();
   const all = state.pipelines.filter(x => x.parser === 'digest' && x.enabled);
@@ -270,31 +296,23 @@ export async function digestTick(force = false) {
   if (all.length && !views.length) { skip('digest', readBlocked(state, all[0])); return; }
   let due = false;
   for (const p of views) {
-    const last = Date.parse(state.digests?.[p.id]?.lastRun || '') || 0;
-    if (force || Date.now() - last >= AUTO_EVERY_MS) { due = true; await runDigest(p.id); }
+    if (force || digestDue(state.digests?.[p.id]?.lastRun || '', backlogOf(state, p).length > 0)) { due = true; await runDigest(p.id); }
   }
   if (!due) skip('digest', views.length ? 'No review due yet' : 'No enabled review views');
 }
 
-/** Mail older than KEEP_DAYS that was never read (or failed, with attempts left), newest first. */
-function olderWaiting(state: AadOSState, p: Pipeline, recent: Set<string>): Email[] {
-  const reviews = state.digests?.[p.id]?.reviews || {};
-  return emailsOf(state, p, Infinity).filter((e) => !e.session && !recent.has(e.key) && (!reviews[e.key] || (reviews[e.key].error && (reviews[e.key].attempts || 0) < MAX_ATTEMPTS)))
+const foldersKey = (p: Pipeline) => p.folders.map((f) => f.id).sort().join('|') || p.folderId;
+/** Each folder has stored mail from before the reading window, so nothing inside the window is missing. */
+const windowStored = (state: AadOSState, p: Pipeline) => {
+  const old = state.items.filter((i) => i.pipelineId === p.id && ageDays(i.receivedAt) > readDays(p));
+  return p.folders.every((f) => old.some((i) => i.folderId ? i.folderId === f.id : p.folders.length === 1));
+};
+
+/** Mail in the reading window but older than KEEP_DAYS that was never read (or failed, with attempts left), newest first. */
+export function backlogOf(state: AadOSState, p: Pipeline): Email[] {
+  const reviews = state.digests?.[p.id]?.reviews || {}, recent = new Set(emailsOf(state, p).map((e) => e.key));
+  return emailsOf(state, p, readDays(p)).filter((e) => !e.session && !recent.has(e.key) && (!reviews[e.key] || (reviews[e.key].error && (reviews[e.key].attempts || 0) < MAX_ATTEMPTS)))
     .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
-}
-
-/** Owner's request: fetch the whole folder and read every older email too. Goes on in the background runs until done. */
-export async function readOlder(pipelineId: string) {
-  await updateState((s) => { if (!s.pipelines.some((p) => p.id === pipelineId && p.parser === 'digest')) throw new Error('View not found.'); ((s.digests ||= {})[pipelineId] ||= emptyDigest()).older ||= new Date().toISOString(); });
-  if (startFullSync([pipelineId])) await fullSyncCompletion();
-  await runDigest(pipelineId);
-}
-
-/** An open page noticed mail the AI has not read yet. */
-export async function digestFromPage(pipelineId: string) {
-  const s = await readState(), p = s.pipelines.find((x) => x.id === pipelineId);
-  if (!p || readBlocked(s, p) || Date.now() - (Date.parse(s.digests?.[pipelineId]?.lastRun || '') || 0) < PAGE_EVERY_MS) return;
-  await runDigest(pipelineId);
 }
 
 /** Everything the view page shows. `history` adds every topic with its emails (the History tab only: it is large). */
@@ -302,11 +320,11 @@ export function digestView(state: AadOSState, pipeline: Pipeline, history = fals
   const d = state.digests?.[pipeline.id] || emptyDigest();
   const focus = focusOf(pipeline), today = todayIn(tzOf(state));
   const blocked = readBlocked(state, pipeline);
-  // A configuration error from an earlier run is stale once the corresponding settings are enabled.
-  const error = blocked || (/^(Turn on|Connect AJMCP|Allow )/.test(d.error) ? '' : d.error);
-  const emails = emailsOf(state, pipeline);
-  const school = emails.filter((e) => !e.session);
-  const fps = Object.fromEntries(school.map((e) => [e.key, reviewFingerprint(e, focus)]));
+  const error = digestError(state, pipeline);
+  // Emails already read stay in, whatever their age: one from August can hold next month's break or deadline.
+  const emails = emailsOf(state, pipeline, Infinity), due = new Set(emailsOf(state, pipeline).map((e) => e.key));
+  const school = emails.filter((e) => !e.session && (due.has(e.key) || (d.reviews[e.key] && !d.reviews[e.key].error)));
+  const fps = Object.fromEntries(school.map((e) => [e.key, due.has(e.key) ? reviewFingerprint(e, focus) : d.reviews[e.key].fp]));
   const digest = buildDigest(school.map(({ item: _i, session: _s, toChild: _c, ...e }) => e), d, fps, today);
   const topics = buildTopics(d.reviews, today), byTopic = new Map<string, Topic>(topics.map((t) => [t.id, t]));
   for (const i of digest.actions) if (isPaid(i, byTopic)) i.paid = true;
@@ -315,14 +333,14 @@ export function digestView(state: AadOSState, pipeline: Pipeline, history = fals
   const sessionEmails = emails.filter((e) => e.session);
   const rows: (Session & { key: string })[] = sessionEmails.flatMap((e) => (ss.records[e.key]?.session ? [{ ...ss.records[e.key].session!, key: e.key }] : []));
   const sessionFailed = sessionEmails.filter((e) => ss.records[e.key]?.error).length;
-  const sessionPending = sessionEmails.filter((e) => !ss.records[e.key]).length;
+  const sessionPending = sessionEmails.filter((e) => !ss.records[e.key] && ageDays(e.receivedAt) <= readDays(pipeline)).length;
   return {
     name: childOf(pipeline), focus, lastRun: d.lastRun, error, blocked: Boolean(blocked), progress: digestProgress(pipeline.id), digest, today,
     brief: blocked ? null : d.brief?.lines.length ? { lines: d.brief.lines, at: d.brief.at } : null,
     owed: { total: owed.reduce((n, t) => n + t.owed, 0), topics: owed.map((t) => ({ id: t.id, name: t.name, amount: t.owed, by: t.owedBy })) },
     topicCount: topics.length,
     topics: history ? topics : null,
-    older: { on: Boolean(d.older), waiting: history ? olderWaiting(state, pipeline, new Set(emails.map((e) => e.key))).length : 0, syncing: syncJob().running },
+    reading: { on: pipeline.aiRead ?? state.ai.emailBodies, days: readDays(pipeline), backlog: backlogOf(state, pipeline).length, assistant: state.integrations.ajmcp.features?.digest?.assistant || '' },
     sessions: sessionEmails.length ? { label: sessionSourceOf(sessionEmails[0].item)!.label, trends: sessionTrends(rows, today), narrative: ss.narrative?.text || '', narrativeAt: ss.narrative?.at || '', failed: sessionFailed, pending: sessionPending } : null
   };
 }
