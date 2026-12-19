@@ -3,6 +3,7 @@
 import type { InboxRow } from '../inbox.ts';
 import { agenda, type CalEvent, type Occurrence } from '../../calendar/model.ts';
 import { addDays, rangeUtc, todayIn } from '../../calendar/view.ts';
+import { emailSearchHref } from '../../email-link.ts';
 import { clip, type Source } from './context.ts';
 
 /** Overlapping timed events (same or different calendars) in the given occurrences. */
@@ -34,7 +35,7 @@ export function briefingData(input: BriefingInput): BriefingData {
   for (const o of occ.filter((o) => day(o) > tomorrow).slice(0, 4)) event('This week', o);
   const conflicts = findConflicts(occ);
   for (const [a, b] of conflicts.slice(0, 3)) add('Conflicts', { kind: 'event', ref: `${a.id}|${a.occurrenceStart}`, title: `${a.title} overlaps ${b.title}`, date: day(a), href: `/calendar?view=day&date=${day(a)}`, excerpt: clip(`${when(a)} and ${when(b)}`), meta: '' });
-  const email = (section: string, r: InboxRow) => add(section, { kind: 'email', ref: r.key, title: r.subject || '(no subject)', date: r.receivedAt.slice(0, 10), href: `/emails?view=all&q=${encodeURIComponent((r.subject || '').slice(0, 60))}`, excerpt: clip(r.summary, 180), meta: clip(`From ${r.sender}${r.due ? ` · due ${r.due}` : ''}`, 120) });
+  const email = (section: string, r: InboxRow) => add(section, { kind: 'email', ref: r.key, title: r.subject || '(no subject)', date: r.receivedAt.slice(0, 10), href: emailSearchHref(r.subject), excerpt: clip(r.summary, 180), meta: clip(`From ${r.sender}${r.due ? ` · due ${r.due}` : ''}`, 120) });
   for (const r of input.rows.filter((r) => r.importance === 'high' && r.unread).slice(0, 4)) email('Important email', r);
   for (const r of input.rows.filter((r) => r.action === 'reply' && !r.reviewed).slice(0, 4)) email('Needs reply', r);
   for (const r of input.rows.filter((r) => r.unread && r.categories.some((c) => c === 'Bills' || c === 'Payments')).slice(0, 3)) email('Bills', r);

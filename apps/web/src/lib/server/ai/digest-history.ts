@@ -2,6 +2,7 @@
 // topic shows all of its emails, dates, amounts and receipts, also from earlier school years. Built in code from the
 // stored reviews, no AI call. Pure; unit-testable.
 import type { DigestState, ReviewItem } from './weekly-digest.ts';
+import { emailSearchHref } from '../../email-link.ts';
 
 export type HistoryEmail = { key: string; subject: string; sender: string; receivedAt: string; href: string; toChild: boolean; attachments: string[]; items: ReviewItem[] };
 export type TopicStatus = 'due' | 'upcoming' | 'paid' | 'past';
@@ -41,7 +42,7 @@ export function buildTopics(reviews: DigestState['reviews'], today: string): Top
       groups.set(id, g);
       g.name = name;
       let e = g.emails.find((x) => x.key === key);
-      if (!e) g.emails.push((e = { key, subject, sender, receivedAt, toChild, attachments: r.attachments, href: `/emails?view=all&q=${encodeURIComponent(subject.slice(0, 60))}`, items: [] }));
+      if (!e) g.emails.push((e = { key, subject, sender, receivedAt, toChild, attachments: r.attachments, href: emailSearchHref(subject), items: [] }));
       e.items.push(item);
     }
   }

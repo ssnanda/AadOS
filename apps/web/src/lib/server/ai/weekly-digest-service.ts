@@ -15,6 +15,7 @@ import { buildTopics, isPaid, knownTopics, type Topic } from './digest-history';
 import { DEFAULT_READ_DAYS, READ_WINDOWS } from '../../digest-defaults';
 import { cancelFullSync, fullSyncCompletion, startFullSync, syncJob } from '../sync-job';
 import { recipients } from '../../recipients';
+import { emailSearchHref } from '../../email-link';
 import { ajmcpConfig } from '../integrations';
 import { todayIn } from '../../calendar/view';
 import * as asana from '../asana';
@@ -98,7 +99,7 @@ function emailsOf(state: AadOSState, pipeline: Pipeline, days = Math.min(KEEP_DA
     const session = Boolean(sessionSourceOf(item));
     if (seen.has(key) || ageDays(item.receivedAt) > (session ? SESSION_KEEP_DAYS : days)) continue;
     seen.add(key);
-    out.push({ key, subject: item.subject || '(no subject)', sender: item.sender, receivedAt: item.receivedAt, href: `/emails?view=all&q=${encodeURIComponent((item.subject || '').slice(0, 60))}`, item, session, toChild: recipients(item.to).some((a) => a.split(/[@+]/)[0] === child) });
+    out.push({ key, subject: item.subject || '(no subject)', sender: item.sender, receivedAt: item.receivedAt, href: emailSearchHref(item.subject), item, session, toChild: recipients(item.to).some((a) => a.split(/[@+]/)[0] === child) });
   }
   return out;
 }

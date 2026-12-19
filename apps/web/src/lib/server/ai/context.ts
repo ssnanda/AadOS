@@ -4,6 +4,7 @@ import type { InboxRow } from '../inbox.ts';
 import { queryInbox } from '../inbox.ts';
 import { agenda, type CalEvent } from '../../calendar/model.ts';
 import { addDays, rangeUtc, todayIn } from '../../calendar/view.ts';
+import { emailSearchHref } from '../../email-link.ts';
 
 export type SourceKind = 'email' | 'event' | 'document' | 'finance';
 export type Source = { id: string; kind: SourceKind; ref: string; title: string; date: string; href: string; excerpt: string; meta: string };
@@ -60,7 +61,7 @@ export function retrieve(input: ContextInput): { sources: Source[]; intents: Int
   const out: Omit<Source, 'id'>[] = [];
   const seen = new Set<string>();
   const push = (s: Omit<Source, 'id'>) => { const k = `${s.kind}:${s.ref}`; if (!seen.has(k)) { seen.add(k); out.push(s); } };
-  const email = (r: InboxRow, why: string) => push({ kind: 'email', ref: r.key, title: r.subject || '(no subject)', date: r.receivedAt.slice(0, 10), href: `/emails?view=all&q=${encodeURIComponent((r.subject || '').slice(0, 60))}`,
+  const email = (r: InboxRow, why: string) => push({ kind: 'email', ref: r.key, title: r.subject || '(no subject)', date: r.receivedAt.slice(0, 10), href: emailSearchHref(r.subject),
     excerpt: clip(r.summary), meta: clip(`From: ${r.sender} · ${r.accountEmail} · ${r.categories.join(', ')}${r.due ? ` · due ${r.due}` : ''}${r.unread ? ' · unread' : ''}${why ? ` · ${why}` : ''}`, 200) });
   let window = '';
 
