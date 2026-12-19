@@ -58,7 +58,8 @@ export async function finishGmailOAuth(state: AadOSState, code: string, returned
   // An account belongs to whoever linked it first; nobody else can take it over by connecting it again.
   if (existing && (existing.ownerId || '') !== (flow.owner || '')) throw new Error(`${account.email} is already connected in AadOS by someone else.`);
   if (flow.owner) account.ownerId = flow.owner;
-  if (existing) Object.assign(existing, account, { refreshToken: account.refreshToken || existing.refreshToken });
+  // A reconnect is a clean start: the old error is cleared and the next sync rescans instead of replaying an old history cursor.
+  if (existing) Object.assign(existing, account, { refreshToken: account.refreshToken || existing.refreshToken, lastError: '', historyIds: {} });
   else if (!account.refreshToken) throw new Error('Google did not return a refresh token. Remove AadOS from your Google account permissions and try again.');
   else state.accounts.push(account);
   return { owner: flow.owner || '', accountId: account.id };
@@ -106,8 +107,22 @@ const SYNC_BATCH = 100;
 const MAX_PAGES = 200;
 const CONCURRENCY = 4;
 
-async function gmailItem(headers: Record<string, string>, pipeline: Pipeline, messageId: string): Promise<PipelineItem> {
-  const message = await json(await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`, { headers }));
+/** Fetch several messages (CONCURRENCY at a time). Messages Gmail no longer has are skipped. */
+async function gmailItems(headers: Record<string, string>, pipeline: Pipeline, ids: string[], each: (item: PipelineItem) => void, into: PipelineItem[]) {
+  for (let i = 0; i < ids.length; i += CONCURRENCY) {
+    const items = (await Promise.all(ids.slice(i, i + CONCURRENCY).map((id) => gmailItem(headers, pipeline, id)))).filter((item): item is PipelineItem => item !== null);
+    for (const item of items) each(item);
+    into.push(...items);
+  }
+}
+
+/** One message as a feed item, or null when Gmail answers 404: history and list results can name a message that was
+ *  permanently deleted (Trash emptied, a sent draft, spam purge) before it is fetched. One such id must not fail the
+ *  whole sync forever, because the history checkpoint would never move past it. */
+async function gmailItem(headers: Record<string, string>, pipeline: Pipeline, messageId: string): Promise<PipelineItem | null> {
+  const response = await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`, { headers });
+  if (response.status === 404) return null;
+  const message = await json(response);
   const messageHeaders = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
   const header = (name: string) => String(messageHeaders.find((item: Record<string, unknown>) => String(item.name).toLowerCase() === name.toLowerCase())?.value || '');
   const subject = clean(header('Subject'));
@@ -129,12 +144,8 @@ export async function syncGmailPage(state: AadOSState, account: MailAccount, pip
   const rows: Record<string, unknown>[] = Array.isArray(list.messages) ? list.messages : [];
   const unknownIds = rows.map((row) => String(row.id || '')).filter((id) => id && !known.has(id));
   const fresh = unknownIds.slice(0, maxAdd);
-  for (let i = 0; i < fresh.length; i += CONCURRENCY) {
-    const items = await Promise.all(fresh.slice(i, i + CONCURRENCY).map((id) => gmailItem(headers, pipeline, id)));
-    const threads = new Map(rows.map((row) => [String(row.id || ''), String(row.threadId || '')]));
-    for (const item of items) { item.accountId = account.id; item.folderId = folderId; item.threadId = threads.get(item.messageId) || undefined; }
-    state.items.push(...items);
-  }
+  const threads = new Map(rows.map((row) => [String(row.id || ''), String(row.threadId || '')]));
+  await gmailItems(headers, pipeline, fresh, (item) => { item.accountId = account.id; item.folderId = folderId; item.threadId = threads.get(item.messageId) || undefined; }, state.items);
   return { scanned: rows.length, added: fresh.length, unknown: unknownIds.length, next: String(list.nextPageToken || ''), ids: rows.map((row) => String(row.id || '')).filter(Boolean) };
 }
 
@@ -146,11 +157,7 @@ export async function searchGmail(state: AadOSState, account: MailAccount, pipel
   const rows: Record<string, unknown>[] = Array.isArray(list.messages) ? list.messages : [];
   const fresh = rows.map((r) => String(r.id || '')).filter((id) => id && !known.has(id));
   const threads = new Map(rows.map((row) => [String(row.id || ''), String(row.threadId || '')]));
-  for (let i = 0; i < fresh.length; i += CONCURRENCY) {
-    const items = await Promise.all(fresh.slice(i, i + CONCURRENCY).map((id) => gmailItem(headers, pipeline, id)));
-    for (const item of items) { item.accountId = account.id; item.folderId ||= 'INBOX'; item.threadId = threads.get(item.messageId) || undefined; }
-    state.items.push(...items);
-  }
+  await gmailItems(headers, pipeline, fresh, (item) => { item.accountId = account.id; item.folderId ||= 'INBOX'; item.threadId = threads.get(item.messageId) || undefined; }, state.items);
   return { added: fresh.length, found: rows.length };
 }
 
@@ -176,11 +183,7 @@ export async function reconcileGmailUnread(state: AadOSState, account: MailAccou
     if (pageToken) continue;
     const known = knownMessageIds(state, pipeline.id);
     const fresh = [...unread.keys()].filter((id) => !known.has(id)).slice(0, maxFetch);
-    for (let i = 0; i < fresh.length; i += CONCURRENCY) {
-      const items = await Promise.all(fresh.slice(i, i + CONCURRENCY).map((id) => gmailItem(headers, pipeline, id)));
-      for (const item of items) { item.accountId = account.id; item.folderId = folderId; item.threadId = unread.get(item.messageId) || undefined; }
-      state.items.push(...items);
-    }
+    await gmailItems(headers, pipeline, fresh, (item) => { item.accountId = account.id; item.folderId = folderId; item.threadId = unread.get(item.messageId) || undefined; }, state.items);
     applyUnread(state, pipeline, folderId, new Set(unread.keys()), account.id);
     if (!(account.folders || []).some((f) => f.id === folderId) && folderId === 'INBOX') account.folders = [...(account.folders || []), { id: 'INBOX', name: 'Inbox', path: 'Inbox', type: 'system' } as MailAccount['folders'][number]];
     account.folders = account.folders.map((f) => (f.id === folderId ? { ...f, unread: unread.size } : f));
@@ -235,11 +238,7 @@ async function syncGmailHistory(state: AadOSState, account: MailAccount, pipelin
   const known = knownMessageIds(state, pipeline.id);
   const fresh = delta.added.filter((id) => !known.has(id));
   const batch = fresh.slice(0, SYNC_BATCH);
-  for (let i = 0; i < batch.length; i += CONCURRENCY) {
-    const items = await Promise.all(batch.slice(i, i + CONCURRENCY).map((id) => gmailItem(headers, pipeline, id)));
-    for (const item of items) { item.accountId = account.id; item.folderId = folderId; }
-    state.items.push(...items);
-  }
+  await gmailItems(headers, pipeline, batch, (item) => { item.accountId = account.id; item.folderId = folderId; }, state.items);
   // Mail that left the label in Gmail (deleted, trashed, moved — e.g. on the phone).
   const removed = removeFromFolder(state, pipeline, folderId, new Set(delta.removed), account.id);
   // Read/unread changes made in Gmail since the checkpoint.
