@@ -462,6 +462,7 @@ Keep scope small: deliver useful inbox access before extending to household task
 - [~] Whole emails with PDFs go to AJMCP in one internal job (`/v1/assistant`, no transcript), with the instructions of the folder's own assistant; older gateways still get small pieces
 - [~] Aad page reading controls (owner): Read with AI, Stop, hourly on/off, and how far back (7 to 180 days, 30 by default). Older mail is not read; results already read stay in History. The whole folder is fetched only when stored mail doesn't cover the window
 - [~] Breaks (first day and the day school resumes) and sign-up deadlines such as clubs are always picked up, and stay on the page until they pass, even from old emails
+- [~] Email reads go to AJMCP as `email-review`: they wait for a free slot (up to 290 s) instead of failing after 15 s; needs the matching AJMCP version
 - [~] Settings → AJMCP: one AJMCP admin sign-in (saved encrypted) replaces the integration token and the login per Connect
 - [~] Aad page: "right now" lines, To pay, paid marks, and History (one row per topic with every email, date, payment and receipt)
 - [x] Unit tests `tests/weekly-digest.test.ts`

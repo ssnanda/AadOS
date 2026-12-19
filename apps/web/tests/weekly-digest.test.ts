@@ -66,6 +66,6 @@ test('task: internal job without a transcript; own instructions only when asked'
   const c = createAjmcpClient({ baseUrl: 'https://ai.example.test', token: 'TOKEN-123', fetchImpl: async (url, init) => { seen.push({ url, body: JSON.parse(String(init?.body)) }); return new Response(JSON.stringify({ type: 'text', text: '{"x":1}', provider: 'p', model: 'm' })); } });
   assert.equal((await c.task('job', true)).reply, '{"x":1}'); await c.task('job');
   assert.equal(seen[0].url, 'https://ai.example.test/v1/assistant');
-  assert.deepEqual([seen[0].body.task, seen[0].body.ownInstructions, seen[0].body.purpose, seen[1].body.ownInstructions], [true, true, 'internal', undefined]);
+  assert.deepEqual([seen[0].body.task, seen[0].body.ownInstructions, seen[0].body.purpose, seen[1].body.ownInstructions], [true, true, 'email-review', undefined]);
   await assert.rejects(c.task('x'.repeat(80_000)), (e: any) => e.kind === 'too_large');
 });

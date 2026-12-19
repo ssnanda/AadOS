@@ -81,6 +81,10 @@ export function fitMessages(messages: ChatMessage[], limits: Limits = DEFAULT_LI
 
 /** One internal job per call (POST /v1/assistant, task mode): up to 80k characters, no chat transcript kept by AJMCP. */
 export const MAX_TASK_CHARS = 78_000;
+/** AJMCP lets an 'email-review' task queue and run for 280 s; Node's fetch itself gives up at 300 s. */
+export const TASK_TIMEOUT_MS = 290_000;
+/** An attempt that already took this long is not sent again at once: it would only add to the gateway's queue. */
+const LONG_ATTEMPT_MS = 45_000;
 
 export function createAjmcpClient(opts: ClientOptions) {
   const limits: Limits = { ...DEFAULT_LIMITS, ...(opts.limits || {}) };
@@ -108,7 +112,7 @@ export function createAjmcpClient(opts: ClientOptions) {
       } catch (cause) {
         if (signal?.aborted) throw new AiError('cancelled', 'cancelled');
         last = cause instanceof AiError ? cause : timeout.aborted ? new AiError('timeout', `no answer within ${timeoutMs} ms`) : new AiError('unavailable', `network error${netCode(cause) ? `: ${netCode(cause)}` : ''}`);
-        if (!RETRYABLE.has(last.kind) || attempt === retries) throw last;
+        if (!RETRYABLE.has(last.kind) || attempt === retries || Date.now() - started >= LONG_ATTEMPT_MS) throw last;
         await sleep(Math.min(1000 * 2 ** attempt, 8000));
       }
     }
@@ -132,8 +136,8 @@ export function createAjmcpClient(opts: ClientOptions) {
     /** `own`: the token belongs to an assistant made for this job, so its instructions and knowledge apply too. */
     async task(prompt: string, own = false, signal?: AbortSignal): Promise<ChatResult> {
       if (prompt.length > MAX_TASK_CHARS) throw new AiError('too_large', `task longer than ${MAX_TASK_CHARS} characters`);
-      const payload = { task: true, ...(own ? { ownInstructions: true } : {}), purpose: 'internal', tools: [], messages: [{ role: 'user', content: prompt }] };
-      const { body, latencyMs } = await call('/v1/assistant', { method: 'POST', body: JSON.stringify(payload) }, signal, Math.max(opts.timeoutMs ?? 0, 110_000));
+      const payload = { task: true, ...(own ? { ownInstructions: true } : {}), purpose: 'email-review', tools: [], messages: [{ role: 'user', content: prompt }] };
+      const { body, latencyMs } = await call('/v1/assistant', { method: 'POST', body: JSON.stringify(payload) }, signal, TASK_TIMEOUT_MS);
       if (!body || typeof body.text !== 'string' || !body.text.trim()) throw new AiError('invalid_response', 'missing text');
       return { reply: body.text.trim(), provider: String(body.provider || ''), model: String(body.model || ''), usage: null, requestId: String(body.requestId || ''), latencyMs };
     }
