@@ -11,6 +11,7 @@ import 'sideloop_api.dart';
 const sideloopBackgroundJob = 'com.aadnanda.aados.sideloop-refresh';
 const _notifiedKey = 'aados.sideloop.notified.v1';
 const _lastCheckKey = 'aados.sideloop.background.result.v1';
+const _expiryNotifiedKey = 'aados.sideloop.expiry-notified.v1';
 
 /// Workmanager's background entry point (a separate Dart isolate). Sideloop is AadOS's only background task.
 @pragma('vm:entry-point')
@@ -86,6 +87,7 @@ class SideloopBackground {
           sideloopPreferredDevice(state.devices, await api.savedDevice());
       final status = await api.autoRun(device);
       await reportFailures(status, state);
+      await reportExpiring(state, device);
       await _store.write(key: _lastCheckKey,
           value: '${DateTime.now().toIso8601String()} ok');
       return true;
@@ -144,6 +146,45 @@ class SideloopBackground {
       ),
     );
     await _store.write(key: _notifiedKey, value: key);
+  }
+
+  /// One alert per signing when an app has under a day left, so a phone that
+  /// keeps missing the Sideloop network is noticed before the app stops opening.
+  Future<void> reportExpiring(SideloopState state, String device) async {
+    final soon = <String>[];
+    final keys = <String>[];
+    for (final app in state.apps) {
+      final left = app.targetFor(device)?.secondsLeft(state.now);
+      if (left == null || left > 86400) continue;
+      soon.add('${app.name.isEmpty ? app.bundleId : app.name}: '
+          '${app.targetFor(device)!.remaining(state.now)}');
+      keys.add('${app.id}@${app.targetFor(device)!.expiry}');
+    }
+    if (soon.isEmpty) {
+      await _store.delete(key: _expiryNotifiedKey);
+      return;
+    }
+    keys.sort();
+    final key = keys.join(',');
+    if (await _store.read(key: _expiryNotifiedKey) == key) return;
+    await _init();
+    await _notifications.show(
+      id: 0x51de10ae,
+      title: 'Sideloop: sign again soon',
+      body: '${soon.join('\n')}\nOpen Sideloop on the Mac\'s network and tap Renew now.',
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'aados_sideloop', 'Sideloop renewals',
+          channelDescription: 'Failed automatic app renewals or updates.',
+          importance: Importance.high, priority: Priority.high,
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true, presentBanner: true,
+          presentList: true, presentSound: true,
+        ),
+      ),
+    );
+    await _store.write(key: _expiryNotifiedKey, value: key);
   }
 
   Future<void> _init() async {

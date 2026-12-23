@@ -107,12 +107,17 @@ export async function ajmcpOverview(state: Pick<AadOSState, 'integrations'>) {
     try { return { data: await ajmcpAdmin<T>(state, path, 'GET', undefined, timeoutMs), error: '' }; }
     catch (e) { return { data: null, error: e instanceof Error ? e.message : 'failed' }; }
   };
-  const [admin, activity, sessions, spam, followups, github, cli, tools] = await Promise.all([
+  const [admin, activity, sessions, spam, followups, github, cli, tools, workload] = await Promise.all([
     part<any>('/state'), part<any>('/activity'), part<any>('/sessions'), part<any>('/spam'), part<any>('/followups'),
-    part<any>('/github'), part<any>('/cli'), part<any>('/tool-versions', 30_000)
+    part<any>('/github'), part<any>('/cli'), part<any>('/tool-versions', 30_000), part<any>('/workload')
   ]);
-  return { admin, activity, sessions, spam, followups, github, cli, tools };
+  return { admin, activity, sessions, spam, followups, github, cli, tools, workload };
 }
+
+/** The AI master switch choices, in AJMCP admin's order ('' = per assistant, switch off). */
+export const MASTER_KEYS = ['claude', 'codex', 'antigravity', 'gemini', 'copilot', 'muse', 'nvidia', 'ollama'] as const;
+/** Subscriptions AJMCP reads usage for (GET /usage?provider=). Gemini shares Antigravity's sign-in. */
+export const USAGE_KEYS = ['claude', 'codex', 'antigravity'] as const;
 
 /** The actions the AJMCP menu offers (each maps to one route AJMCP allows for integration tokens). */
 export const AJMCP_ACTIONS = {

@@ -1,26 +1,67 @@
 <script lang="ts">
-  // AJMCP: the owner's AJMCP server seen from AadOS. Home = action buttons, then Activity as chat conversations.
-  // Other tabs: Assistants, Sessions, Spam, Follow-ups, System. All data comes live from AJMCP through /ajmcp/api.
+  // AJMCP: the owner's AJMCP server seen from AadOS. Home, most important first: status strip (live provider, running
+  // work, problems), AI master switch as an ordered list with usage and health, usage left, then Activity as chat
+  // conversations. Other tabs: Assistants, Sessions, Spam, Follow-ups, System (GitHub sync lives there). All data comes
+  // live from AJMCP through /ajmcp/api; Home refreshes itself every 20 s.
   import { onMount } from 'svelte';
   import AppShell from '$lib/components/AppShell.svelte';
   import type { PageData } from './$types';
   let { data }: { data: PageData } = $props();
 
   type Part<T = any> = { data: T | null; error: string };
-  type Overview = { admin: Part; activity: Part; sessions: Part; spam: Part; followups: Part; github: Part; cli: Part; tools: Part };
+  type Overview = { admin: Part; activity: Part; sessions: Part; spam: Part; followups: Part; github: Part; cli: Part; tools: Part; workload?: Part };
+  type Limit = { window: string; left: number; resetAt: number | null };
+  type Group = { name: string; pool?: string; limits: Limit[] };
+  type Master = { provider: string; fallback?: string[]; preferred?: { provider: string; fallback?: string[] }; models?: Record<string, string>; usage?: Record<string, { groups?: Group[] }>; health?: Record<string, { code: string; until: number }>; ready?: Record<string, boolean>; disabled?: string[]; sites?: { id: string; own: string; running: string }[] };
   type Turn = { role: 'user' | 'assistant' | 'tool'; content: string; name?: string };
   type Entry = Record<string, any> & { t: string; transcript?: Turn[] };
 
   const TABS = [['home', 'Home'], ['assistants', 'Assistants'], ['sessions', 'Sessions'], ['spam', 'Spam'], ['followups', 'Follow-ups'], ['system', 'System']] as const;
-  const MASTER = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']] as const;
+  // Same choices and order as AJMCP admin. Antigravity is two choices on one sign-in (Claude and Gemini pools).
+  const MASTER: Record<string, string> = { '': 'Per assistant', claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity Claude', gemini: 'Antigravity Gemini', copilot: 'Copilot', muse: 'Muse', nvidia: 'NVIDIA', ollama: 'Ollama' };
+  const USAGE = [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']] as const;
   const ROUTES: Record<string, string> = { '/v1/ajcore/reply': 'Chat / text', '/v1/chat': 'Chat', '/v1/assistant': 'Assistant', '/mcp': 'MCP', '/v1/agents/run': 'Agent' };
 
   let ov = $state<Overview | null>(data.connected ? (data.overview as Overview) : null);
   let tab = $state<(typeof TABS)[number][0]>('home');
   let busy = $state(''), notice = $state(''), bad = $state(false), onlyProblems = $state(false);
   let openConv = $state<string | null>(null);
+  let liveMaster = $state<Master | null>(null);
+  let workload = $state<{ count: number; elapsed: number; purpose?: string; route?: string } | null>(data.connected ? ((data.overview as Overview).workload?.data ?? null) : null);
 
   const admin = $derived(ov?.admin.data);
+  const master = $derived<Master | null>(liveMaster || admin?.master || null);
+  const orderOf = (m?: { provider: string; fallback?: string[] } | null) => (m ? [m.provider, ...(m.fallback || []).filter((k) => k !== m.provider)] : ['']);
+  const preferred = $derived(orderOf(master?.preferred || master));
+  const liveOrder = $derived(orderOf(master));
+  const cli = $derived<Record<string, any>>(ov?.cli.data || {});
+  // Signed in / key set, same rule as AJMCP admin's isSetUp().
+  const isSetUp = (k: string) => !k || k === 'ollama' || (k === 'nvidia' ? Boolean(admin?.keys?.nvidia?.set) : !cli[k] || Boolean(cli[k].loggedIn));
+  const addable = $derived(Object.keys(MASTER).filter((k) => k && !preferred.includes(k) && !master?.disabled?.includes(k) && isSetUp(k)));
+  // Usage groups for a switch choice: Antigravity's Claude pool vs everything else (Gemini).
+  const groupsFor = (k: string): Group[] => { const u = master?.usage?.[k === 'gemini' ? 'antigravity' : k]?.groups || []; return k === 'antigravity' || k === 'gemini' ? u.filter((g) => (g.pool === 'claude') === (k === 'antigravity')) : u; };
+  const limitName = (w: string) => (w === 'weekly' ? 'Week' : w);
+  const usageText = (k: string) => { const left: Record<string, number> = {}; for (const l of groupsFor(k).flatMap((g) => g.limits)) left[l.window] = Math.min(left[l.window] ?? 100, l.left); const ws = Object.keys(left).sort((a, b) => Number(b === '5h') - Number(a === '5h')); return ws.length === 1 ? `${left[ws[0]]}% left` : ws.map((w) => `${limitName(w)} ${left[w]}%`).join(' · '); };
+  const tightest = (k: string) => { const all = groupsFor(k).flatMap((g) => g.limits.map((l) => l.left)); return all.length ? Math.min(...all) : null; };
+  const clock = (t: number) => { const d = new Date(t); return d.toLocaleString([], { ...(d.toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' }); };
+  const secs = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
+  /** One status for a switch row: out of usage / failing, not set up, or usage left. */
+  function status(k: string): { text: string; tone: 'bad' | 'off' | 'ok' | 'warn' | '' } {
+    if (!k) return { text: 'each assistant uses its own provider', tone: '' };
+    const h = master?.health?.[k];
+    if (h && h.until > Date.now()) return { text: h.code === 'cli_usage_limit' ? `out of usage · back ${clock(h.until)}` : `${words(h.code)} · skipped until ${clock(h.until)}`, tone: 'bad' };
+    if (master?.ready && master.ready[k] === false) return { text: 'not set up', tone: 'off' };
+    if (!isSetUp(k)) return { text: 'login needed', tone: 'off' };
+    const left = tightest(k);
+    return left == null ? { text: 'ready', tone: 'ok' } : { text: usageText(k), tone: left < 15 ? 'bad' : left < 40 ? 'warn' : 'ok' };
+  }
+  const saveOrder = (order: string[], ok: string) => call('master', { order: order[0] ? order : ['', ...order.filter(Boolean)] }, ok);
+  function moveTo(k: string, to: number) {
+    const next = preferred.filter((x) => x !== k);
+    if (to === 0 && !next[0]) next.shift(); // replaces "Per assistant"
+    next.splice(to, 0, k);
+    void saveOrder(next, to === 0 ? `AI master: ${MASTER[k]} first.` : 'Order saved.');
+  }
   const github = $derived(ov?.github.data);
   const entries = $derived<Entry[]>(ov?.activity.data?.entries || []);
   const pairs = (o: unknown) => Object.entries((o || {}) as Record<string, any>);
@@ -28,6 +69,7 @@
   const when = (v: unknown) => { const d = new Date(typeof v === 'number' ? v : String(v || '')); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const ago = (v: unknown) => { const t = new Date(typeof v === 'number' ? v : String(v || '')).getTime(); if (!t) return ''; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
   const isBad = (e: Entry) => !e.running && (Number(e.status) >= 400 || Boolean(e.error));
+  const problemCount = $derived(entries.filter(isBad).length);
   const at = (v: any) => (v && typeof v === 'object' ? v.at || v.time || '' : v);
   // "line|customer" (AJOps phone conversation keys) → the customer's number.
   const peer = (key: string) => { const p = String(key || '').split('|').pop() || ''; return /^\d{10,15}$/.test(p) ? `+${p}` : key; };
@@ -57,8 +99,10 @@
       const res = await fetch('/ajmcp/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...payload }) });
       const out = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
-      if (op === 'refresh') ov = out;
+      if (op === 'refresh') { ov = out; liveMaster = null; workload = out.workload?.data ?? null; }
       else if (op === 'activity' && ov) ov.activity = { data: out.activity, error: '' };
+      else if (op === 'live' && ov) { ov.activity = { data: out.activity, error: '' }; workload = out.workload; liveMaster = out.master; }
+      else if (op === 'usage') { liveMaster = out.master; if (ok) notice = ok; }
       else { if (ok) notice = ok; await refresh(true); }
       return out;
     } catch (e) { notice = (e as Error).message; bad = true; }
@@ -73,8 +117,8 @@
   }
   const markSpam = (e: Entry) => confirm('Mark this conversation as spam? The AI stops replying to it.') && call('spam-status', { key: `${e.site}|${e.channel || 'chat'}|${e.conversationKey || e.sessionId}`, status: 'spam' }, 'Marked as spam.');
 
-  // Activity refreshes itself every 20 s while Home is open.
-  onMount(() => { const t = setInterval(() => { if (data.connected && tab === 'home' && !busy && document.visibilityState === 'visible') void call('activity'); }, 20_000); return () => clearInterval(t); });
+  // Home (status, switch, usage, activity) refreshes itself every 20 s while open and visible.
+  onMount(() => { const t = setInterval(() => { if (data.connected && tab === 'home' && !busy && document.visibilityState === 'visible') void call('live'); }, 20_000); return () => clearInterval(t); });
 </script>
 
 <svelte:head><title>AJMCP · AadOS</title></svelte:head>
@@ -90,16 +134,52 @@
       {#if ov.admin.error}<p class="notice bad">{ov.admin.error}</p>{/if}
 
       {#if tab === 'home'}
-        <section class="actions">
-          <div class="group"><b>GitHub</b>
-            <button disabled={!!busy || !github?.repo} onclick={() => confirm('Push every assistant to GitHub?') && call('github-push', {}, 'Pushed all assistants.')}>{busy === 'github-push' ? 'Pushing…' : '⬆ Push all'}</button>
-            <button disabled={!!busy || !github?.repo} onclick={() => confirm('Pull every assistant from GitHub? Local edits not yet pushed are replaced.') && call('github-pull', {}, 'Pulled all assistants.')}>{busy === 'github-pull' ? 'Pulling…' : '⬇ Pull all'}</button>
-            <button disabled={!!busy || !github?.repo || !github?.syncChats} onclick={() => call('github-push-chats', {}, 'Chat transcripts pushed.')} title={github?.syncChats ? 'Send queued chat transcripts now' : 'Chat transcript sync is off in AJMCP'}>{busy === 'github-push-chats' ? 'Pushing…' : '💬 Push chats'}</button>
-            <button disabled={!!busy || !github?.repo} onclick={tag}>🏷 Tag</button>
-            {#if github}<small class="muted">{github.repo ? `${github.repo}@${github.branch}` : 'Not configured'}{#if at(github.status?.lastPush)} · push {ago(at(github.status.lastPush))}{/if}{#if at(github.status?.lastPull)} · pull {ago(at(github.status.lastPull))}{/if}</small>{#if github.status?.lastError}<small class="err" title={github.status.lastError}>⚠ {github.status.lastError}</small>{/if}{:else if ov.github.error}<small class="err">{ov.github.error}</small>{/if}
-          </div>
-          {#if admin}<div class="group"><b>AI master</b><div class="seg">{#each MASTER as [k, label] (k)}<button class:on={(admin.master?.provider || '') === k} disabled={!!busy} onclick={() => (admin.master?.provider || '') !== k && call('master', { provider: k }, `AI master: ${label}.`)}>{label}</button>{/each}</div></div>{/if}
-        </section>
+        <nav class="strip" aria-label="AJMCP status">
+          <span class="chip" class:on={!!preferred[0]}><small>Live</small><b>{MASTER[liveOrder[0]] || liveOrder[0]}</b></span>
+          <span class="chip" class:run={!!workload?.count}><small>Working</small><b>{workload?.count ? `${workload.count} · ${secs(workload.elapsed)}` : 'idle'}</b></span>
+          <button class="chip" class:warn={problemCount > 0} onclick={() => (onlyProblems = !onlyProblems)}><small>Problems</small><b>{problemCount}</b></button>
+          <button class="chip" class:warn={!!ov.spam.data?.inbox?.length} onclick={() => (tab = 'spam')}><small>Spam</small><b>{ov.spam.data?.inbox?.length || 0}</b></button>
+          <button class="chip" onclick={() => (tab = 'followups')}><small>Follow-ups</small><b>{ov.followups.data?.open?.length || 0}</b></button>
+        </nav>
+
+        {#if master}
+          <section class="card master">
+            <header><h2>AI master</h2>{#if preferred.join() !== liveOrder.join()}<i class="pill warn" title={`Running now: ${liveOrder.map((k, i) => `${i + 1} ${MASTER[k]}`).join(' · ')}`}>Live · {MASTER[liveOrder[0]]}</i>{/if}<span class="sp"></span><small class="muted">1 runs everything, the rest take over in order</small></header>
+            <ol class="order">
+              {#each preferred as k, i (k || 'per')}
+                {@const st = status(k)}
+                <li class:first={i === 0}>
+                  <span class="rank">{i + 1}</span>
+                  <span class="name"><b>{MASTER[k] ?? k}</b>{#if k && master.models?.[k]}<small class="muted"> · {master.models[k]}</small>{/if}<span class="st {st.tone}">{st.text}</span></span>
+                  {#if k}<span class="moves">
+                    {#if i > 0}<button class="ghost" disabled={!!busy} title="Make it run everything" onclick={() => moveTo(k, 0)}>1st</button><button class="ghost" disabled={!!busy} aria-label="Move up" onclick={() => moveTo(k, i - 1)}>↑</button>{/if}
+                    {#if i < preferred.length - 1}<button class="ghost" disabled={!!busy} aria-label="Move down" onclick={() => moveTo(k, i + 1)}>↓</button>{/if}
+                    {#if i > 0}<button class="ghost danger" disabled={!!busy} aria-label="Remove" onclick={() => saveOrder(preferred.filter((x) => x !== k), `${MASTER[k]} removed.`)}>✕</button>{/if}
+                  </span>{/if}
+                </li>
+              {/each}
+            </ol>
+            {#if addable.length || preferred[0]}<div class="adds"><small class="muted">Add</small>
+              {#each addable as k (k)}<button class="ghost" disabled={!!busy} onclick={() => saveOrder([...preferred, k], `${MASTER[k]} added.`)}>+ {MASTER[k]}</button>{/each}
+              {#if preferred[0]}<button class="ghost danger" disabled={!!busy} onclick={() => confirm('Turn the master switch off? Each assistant goes back to its own provider.') && saveOrder(['', ...preferred], 'Master switch off: per assistant.')}>Switch off</button>{/if}
+            </div>{/if}
+          </section>
+
+          <section class="card usage">
+            <header><h2>Usage left</h2></header>
+            {#each USAGE as [k, label] (k)}
+              {@const groups = master.usage?.[k]?.groups || []}
+              <div class="sub"><b>{label}</b>
+                {#each groups as g (g.name + (g.pool || ''))}
+                  <div class="grp">{#if groups.length > 1 || g.name !== label}<small class="muted">{g.name}</small>{/if}
+                    {#each g.limits as l (l.window)}<div class="lim"><span class="win">{limitName(l.window)}</span><span class="bar"><i style:width="{Math.max(2, l.left)}%" class:low={l.left < 15} class:mid={l.left >= 15 && l.left < 40}></i></span><span class="pct">{l.left}%</span>{#if l.resetAt}<small class="muted">resets {clock(l.resetAt)}</small>{/if}</div>{/each}
+                  </div>
+                {:else}<small class="muted">{cli[k]?.loggedIn === false ? 'Not signed in' : 'No numbers yet'}</small>{/each}
+                <button class="ghost" disabled={!!busy || cli[k]?.loggedIn === false} onclick={() => call('usage', { provider: k }, `${label} usage updated.`)}>{busy === 'usage' ? '…' : '↻'}</button>
+              </div>
+            {/each}
+          </section>
+        {/if}
 
         <section class="activity">
           <header><h2>Activity</h2><label><input type="checkbox" bind:checked={onlyProblems}> Problems only</label><span class="sp"></span>{#if ov.activity.data?.since}<small class="muted">since {when(ov.activity.data.since)}</small>{/if}<button class="ghost danger" disabled={!!busy || !entries.length} onclick={() => confirm('Clear AJMCP Activity? Transcripts in memory are removed (GitHub copies stay).') && call('activity-clear', {}, 'Activity cleared.')}>Clear</button></header>
@@ -180,7 +260,14 @@
 
       {:else}
         <section class="sys">
-          <div class="box"><h3>AJMCP</h3><dl><dt>Version</dt><dd>{admin?.version || '—'}</dd><dt>Master</dt><dd>{admin?.master?.label || 'Per assistant'}</dd><dt>Storage</dt><dd>{admin?.storage ? 'Persistent' : 'None'}</dd>
+          <div class="box wide"><h3>GitHub</h3><div class="ghbar">
+            <button disabled={!!busy || !github?.repo} onclick={() => confirm('Push every assistant to GitHub?') && call('github-push', {}, 'Pushed all assistants.')}>{busy === 'github-push' ? 'Pushing…' : '⬆ Push all'}</button>
+            <button disabled={!!busy || !github?.repo} onclick={() => confirm('Pull every assistant from GitHub? Local edits not yet pushed are replaced.') && call('github-pull', {}, 'Pulled all assistants.')}>{busy === 'github-pull' ? 'Pulling…' : '⬇ Pull all'}</button>
+            <button disabled={!!busy || !github?.repo || !github?.syncChats} onclick={() => call('github-push-chats', {}, 'Chat transcripts pushed.')} title={github?.syncChats ? 'Send queued chat transcripts now' : 'Chat transcript sync is off in AJMCP'}>{busy === 'github-push-chats' ? 'Pushing…' : '💬 Push chats'}</button>
+            <button disabled={!!busy || !github?.repo} onclick={tag}>🏷 Tag</button>
+            {#if github}<small class="muted">{github.repo ? `${github.repo}@${github.branch}` : 'Not configured'}{#if at(github.status?.lastPush)} · push {ago(at(github.status.lastPush))}{/if}{#if at(github.status?.lastPull)} · pull {ago(at(github.status.lastPull))}{/if}</small>{#if github.status?.lastError}<small class="err" title={github.status.lastError}>⚠ {github.status.lastError}</small>{/if}{:else if ov.github.error}<small class="err">{ov.github.error}</small>{/if}
+          </div></div>
+          <div class="box"><h3>AJMCP</h3><dl><dt>Version</dt><dd>{admin?.version || '—'}</dd><dt>Master</dt><dd>{liveOrder.map((k, i) => `${i + 1} ${MASTER[k] ?? k}`).join(' · ')}</dd><dt>Storage</dt><dd>{admin?.storage ? 'Persistent' : 'None'}</dd>
             {#if admin?.keys}<dt>API keys</dt><dd>{pairs(admin.keys).map(([k, v]) => `${k} ${v?.set ? `✓ ${v.source}` : "—"}`).join(' · ')}</dd>{/if}
             {#if admin?.ollama}<dt>Ollama</dt><dd>{admin.ollama.sshHost || 'not set'} · tunnel {admin.ollama.tunnelConnected ? 'up' : 'down'}</dd>{/if}
             {#if admin?.timeouts && Object.keys(admin.timeouts).length}<dt>Timeouts</dt><dd>{Object.entries(admin.timeouts).map(([k, v]) => `${k} ${v}s`).join(' · ')}</dd>{/if}</dl></div>
@@ -204,9 +291,27 @@
   button:disabled{opacity:.5;cursor:default}.ghost{color:#3157de}.danger{color:#b53c50}
   .notice{margin:0;padding:8px 12px;border-radius:8px;background:#eaf7ee;color:#22663a}.notice.bad{background:#fdeeee;color:#b53c50}
   .empty{padding:24px;border:1px solid #e6e9f0;border-radius:12px;background:#fff}
-  .actions{display:grid;gap:10px;background:#fff;border:1px solid #e6e9f0;border-radius:12px;padding:12px}
-  .group{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.group b{min-width:80px;color:#53607a;font-size:13px}
-  .seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}.seg button:last-child{border-radius:0 8px 8px 0}.seg .on{background:#3157de;border-color:#3157de;color:#fff}
+  .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px}
+  .chip{display:flex;flex-direction:column;align-items:flex-start;gap:1px;background:#fff;border:1px solid #e6e9f0;border-radius:10px;padding:7px 10px;text-align:left;font-weight:400;min-width:0}
+  .chip small{color:#8a95a8;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em}.chip b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .chip.on{border-color:#c9d4fb;background:#f4f6ff}.chip.run b{color:#3157de}.chip.warn{border-color:#f2c4cb;background:#fff7f8}.chip.warn b{color:#b53c50}
+  .card{background:#fff;border:1px solid #e6e9f0;border-radius:12px;padding:10px 12px}
+  .card>header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.card h2{margin:0;font-size:15px}.card>header small{font-size:12px}
+  .order{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+  .order li{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 8px;border:1px solid #eef0f5;border-radius:10px}
+  .order li.first{border-color:#c9d4fb;background:#f4f6ff}
+  .rank{width:22px;height:22px;border-radius:11px;background:#eef1f8;color:#53607a;font-size:12px;font-weight:700;display:grid;place-items:center}.first .rank{background:#3157de;color:#fff}
+  .name{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px}.name small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+  .st{flex-basis:100%;font-size:12px;color:#53607a}.st.ok{color:#22663a}.st.warn{color:#8a5a00}.st.bad{color:#b53c50;font-weight:600}.st.off{color:#8a95a8}
+  .moves{display:flex;gap:4px}.moves button{padding:4px 8px;min-width:32px}
+  .adds{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+  .usage .sub{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:6px 10px;align-items:start;padding:6px 0;border-top:1px solid #f1f3f7}.usage .sub:first-of-type{border-top:0}
+  .usage .sub>b{font-size:13px;padding-top:2px}.grp{display:grid;gap:3px;grid-column:2}.grp+.grp{margin-top:4px}
+  .usage .sub>button{grid-column:3;grid-row:1;padding:3px 9px}
+  .lim{display:grid;grid-template-columns:44px minmax(60px,1fr) 38px auto;gap:6px;align-items:center;font-size:12px}
+  .win{color:#53607a}.pct{font-weight:700;text-align:right}
+  .bar{height:7px;border-radius:4px;background:#eef1f8;overflow:hidden}.bar i{display:block;height:100%;background:#2f9e5b}.bar i.mid{background:#d99a12}.bar i.low{background:#d0465d}
+  .ghbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0 12px 12px}
   .activity{display:grid;gap:8px}.activity header{display:flex;gap:10px;align-items:center}.activity h2{margin:0;font-size:16px}.activity label{font-size:13px;color:#53607a;display:flex;gap:4px;align-items:center}
   .conv{background:#fff;border:1px solid #e6e9f0;border-radius:12px;overflow:hidden}.conv.bad{border-color:#f2c4cb}
   .head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;width:100%;border:0;border-radius:0;background:none;text-align:left;padding:10px 12px;font-weight:400}
@@ -230,5 +335,7 @@
   .recent{max-width:360px;color:#53607a}
   .sys{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px}.box{background:#fff;border:1px solid #e6e9f0;border-radius:12px;padding:10px 0 0}.box h3{margin:0 12px 6px;font-size:14px}.box>small,.box>p{display:block;margin:0 12px 10px}.wide{grid-column:1/-1}
   .road{margin:0;padding:0 12px 12px;list-style:none;columns:2;font-size:13px}.road .done{color:#8a95a8}
-  @media(max-width:700px){.bubble span{max-width:88%}dl{grid-template-columns:1fr}.road{columns:1}}
+  @media(max-width:700px){.bubble span{max-width:88%}dl{grid-template-columns:1fr}.road{columns:1}
+    .usage .sub{grid-template-columns:minmax(0,1fr) auto}.usage .sub>b{grid-column:1}.grp{grid-column:1/-1}.usage .sub>button{grid-column:2}
+    .lim{grid-template-columns:40px minmax(50px,1fr) 36px}.lim small{grid-column:2/-1}}
 </style>

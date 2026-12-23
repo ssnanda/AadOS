@@ -397,6 +397,9 @@ class SideloopTarget {
         _number(_child(json['signature'])['expiry']),
         _text(_child(json['installation'])['state']));
   }
+  /// Seconds of signing left, or null when Sideloop has no expiry.
+  int? secondsLeft(int now) => expiry == null ? null : expiry! - now;
+
   String remaining(int now) {
     final seconds = expiry == null ? null : expiry! - now;
     if (seconds == null) return 'Signing expiry unavailable';
@@ -476,13 +479,21 @@ class SideloopJob {
 /// Server-side automatic renewal/update status (GET/POST /api/auto).
 class SideloopAutoStatus {
   SideloopAutoStatus(this.paused, this.running, this.lastRun, this.lastRc,
-      this.lastMessage, this.lastUpdates);
+      this.lastMessage, this.lastUpdates,
+      [this.nextRun, this.due = const [], this.renewBelowDays]);
   final String paused;
   final bool running;
   final int? lastRun;
   final int? lastRc;
   final String lastMessage;
   final List<String> lastUpdates;
+
+  /// When the server's watcher next checks for due renewals (epoch seconds).
+  final int? nextRun;
+
+  /// Apps inside the server's renewal window (soonest first).
+  final List<SideloopDue> due;
+  final int? renewBelowDays;
 
   factory SideloopAutoStatus.fromJson(Map<String, dynamic> json) =>
       SideloopAutoStatus(
@@ -492,6 +503,12 @@ class SideloopAutoStatus {
         _number(json['last_rc']),
         _text(json['last_message']),
         (json['last_updates'] as List? ?? const []).map(_text).toList(),
+        _number(json['next_run']),
+        (json['due'] as List? ?? const [])
+            .whereType<Map>()
+            .map((item) => SideloopDue.fromJson(_asMap(item)))
+            .toList(),
+        _number(json['renew_below_days']),
       );
 
   /// Update results that did not install ("bundle version: reason").
@@ -500,4 +517,14 @@ class SideloopAutoStatus {
 
   bool get lastRunFailed =>
       lastRun != null && ((lastRc ?? 0) != 0 || failedUpdates.isNotEmpty);
+}
+
+/// One app/device pair the server will renew (GET /api/auto → due).
+class SideloopDue {
+  const SideloopDue(this.app, this.device, this.expiry);
+  final String app;
+  final String device;
+  final int? expiry;
+  factory SideloopDue.fromJson(Map<String, dynamic> json) => SideloopDue(
+      _text(json['app']), _text(json['device']), _number(json['expiry']));
 }

@@ -28,8 +28,11 @@ class _SideloopScreenState extends State<SideloopScreen>
   List<SideloopPhoneApp>? _inventory;
   List<SideloopSourceApp> _sources = [];
   SideloopJob? _job;
+  SideloopAutoStatus? _auto;
   _Action? _pending;
-  Timer? _timer;
+  Timer? _timer, _autoTimer;
+  int _pollErrors = 0;
+  bool _renewing = false;
 
   SideloopDevice? get _device {
     final devices = _state?.devices ?? const <SideloopDevice>[];
@@ -109,16 +112,39 @@ class _SideloopScreenState extends State<SideloopScreen>
       _sourcesError = '';
       _inventory = null;
     });
-    if (choice.isNotEmpty) {
-      try {
-        final result = await _api.inventory(choice);
-        if (mounted && choice == _deviceId) setState(() => _inventory = result);
-      } catch (e) {
-        if (mounted && choice == _deviceId) {
-          setState(() => _scanError = 'iPhone scan failed: $e');
-        }
+    // The iPhone scan can take up to two minutes; run it beside the source
+    // catalog and server status so a pending Apple code shows at once.
+    final work = <Future<void>>[
+      if (choice.isNotEmpty) _scan(choice),
+      _loadSources(),
+      _loadAuto(),
+    ];
+    final job = await _api.currentJob();
+    if (!mounted) return;
+    final running = job?.running == true;
+    if (running) {
+      setState(() {
+        _job = job;
+        _activeApp = job!.title;
+      });
+      _scheduleStatusCheck(job!.id, delay: Duration.zero);
+    }
+    await Future.wait(work);
+    if (!running) unawaited(_startNextAutomaticUpdate());
+  }
+
+  Future<void> _scan(String udid) async {
+    try {
+      final result = await _api.inventory(udid);
+      if (mounted && udid == _deviceId) setState(() => _inventory = result);
+    } catch (e) {
+      if (mounted && udid == _deviceId) {
+        setState(() => _scanError = 'iPhone scan failed: $e');
       }
     }
+  }
+
+  Future<void> _loadSources() async {
     try {
       final catalog = await _api.sources();
       if (mounted) setState(() => _sources = catalog);
@@ -130,17 +156,86 @@ class _SideloopScreenState extends State<SideloopScreen>
         });
       }
     }
-    final job = await _api.currentJob();
-    if (!mounted) return;
-    if (job?.running == true) {
-      setState(() {
-        _job = job;
-        _activeApp = job!.title;
-      });
-      _scheduleStatusCheck(job!.id);
-    } else {
-      unawaited(_startNextAutomaticUpdate());
+  }
+
+  Future<void> _loadAuto() async {
+    try {
+      final status = await _api.autoStatus();
+      if (!mounted) return;
+      setState(() => _auto = status);
+      if (status.running) _watchAuto();
+    } catch (_) {
+      // Older Sideloop servers have no /api/auto; the card stays hidden.
     }
+  }
+
+  /// Renew every app inside the server's window and install source updates
+  /// now (the same check the hourly background task asks for).
+  Future<void> _renewAll() async {
+    if (_renewing || _deviceId.isEmpty) return;
+    setState(() {
+      _renewing = true;
+      _error = '';
+      _message = '';
+    });
+    try {
+      final status = await _api.autoRun(_deviceId);
+      if (!mounted) return;
+      setState(() {
+        _auto = status;
+        _message = status.paused.isNotEmpty
+            ? ''
+            : 'Renewal check sent to Sideloop.';
+        if (status.paused.isNotEmpty) {
+          _error = 'Automatic renewal paused: ${status.paused}';
+        }
+      });
+      _watchAuto();
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Renew check not sent: $e');
+    } finally {
+      if (mounted) setState(() => _renewing = false);
+    }
+  }
+
+  /// Follow the server's automatic job (it starts within ~5 s of a request)
+  /// until it finishes, then rescan so new expiries and versions show.
+  void _watchAuto([int ticks = 0]) {
+    _autoTimer?.cancel();
+    // 15 minutes at 5 s; a stuck job never polls forever.
+    if (ticks > 180) return;
+    _autoTimer = Timer(const Duration(seconds: 5), () async {
+      if (!mounted || !_connected) return;
+      try {
+        final before = _auto;
+        final status = await _api.autoStatus();
+        if (!mounted) return;
+        setState(() => _auto = status);
+        final finished = !status.running &&
+            status.lastRun != null &&
+            status.lastRun != before?.lastRun;
+        if (finished) {
+          setState(() => _message = status.lastRunFailed
+              ? ''
+              : (status.lastMessage.isEmpty
+                  ? 'Automatic renewal finished.'
+                  : status.lastMessage));
+          if (status.lastRunFailed) {
+            setState(() => _error = [
+                  if (status.lastMessage.isNotEmpty) status.lastMessage,
+                  ...status.failedUpdates,
+                ].join('\n'));
+          }
+          await _refresh();
+          return;
+        }
+        // Idle with nothing new after ~30 s: the server had nothing to do.
+        if (!status.running && ticks >= 6) return;
+        _watchAuto(ticks + 1);
+      } catch (_) {
+        _watchAuto(ticks + 1);
+      }
+    });
   }
 
   Future<void> _refresh() async {
@@ -161,10 +256,15 @@ class _SideloopScreenState extends State<SideloopScreen>
   bool _installed(SideloopApp app) =>
       _inventory?.any((row) => row.matches(app.bundleId)) == true;
 
+  // When the iPhone scan failed, trust Sideloop's own install record; its
+  // refresh script re-checks the phone before it signs.
+  bool _onPhone(SideloopApp app) => _inventory == null
+      ? app.targetFor(_deviceId)?.installation == 'installed'
+      : _installed(app);
+
   bool _canSign(SideloopApp app) =>
       _device?.reachable == true &&
-      _inventory != null &&
-      _installed(app) &&
+      _onPhone(app) &&
       app.targetFor(_deviceId) != null &&
       !_busy &&
       _job?.running != true &&
@@ -178,7 +278,16 @@ class _SideloopScreenState extends State<SideloopScreen>
           ? target.installation == 'installed'
           : _installed(app);
     }).toList();
-    result.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    // Soonest expiry first: that is the app that needs signing again.
+    final now = _state?.now ?? 0;
+    int left(SideloopApp app) =>
+        app.targetFor(_deviceId)?.secondsLeft(now) ?? 1 << 40;
+    result.sort((a, b) {
+      final order = left(a).compareTo(left(b));
+      return order != 0
+          ? order
+          : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
     return result;
   }
 
@@ -232,8 +341,7 @@ class _SideloopScreenState extends State<SideloopScreen>
       setState(() {
         _job = SideloopJob(id, 'Updating ${app.name}', true, null, 'signin',
             null, false, false, '', null, '');
-        _message =
-            '${app.name} update sent. Installation will be checked once in 90 seconds.';
+        _message = '${app.name} update sent.';
       });
       _scheduleStatusCheck(id);
     } catch (e) {
@@ -296,49 +404,64 @@ class _SideloopScreenState extends State<SideloopScreen>
     }
   }
 
-  void _scheduleStatusCheck(String jobId) {
+  /// Follow a signing job until it ends: every 2 s while Apple waits for a
+  /// code, otherwise every 4 s.
+  void _scheduleStatusCheck(String jobId,
+      {Duration delay = const Duration(seconds: 3)}) {
     _timer?.cancel();
-    _timer = Timer(const Duration(seconds: 90),
-        () => unawaited(_checkSubmittedJob(jobId)));
+    _timer = Timer(delay, () => unawaited(_checkSubmittedJob(jobId)));
   }
 
   Future<void> _checkSubmittedJob(String jobId) async {
-    if (!mounted || _polling || !_connected) return;
+    if (!mounted || !_connected) return;
+    if (_polling) {
+      _scheduleStatusCheck(jobId);
+      return;
+    }
     _polling = true;
     try {
       final result = await _api.currentJob();
+      _pollErrors = 0;
       if (!mounted) return;
       if (result == null || result.id != jobId) {
+        // Replaced by a newer job or cleared on the server: rescan.
         setState(() {
           _job = null;
           _updatingBundle = '';
-          _message =
-              'Update was sent. Check the installed version or Sideloop Activity for its result.';
+          _message = 'Signing finished. Checking the iPhone…';
         });
+        await _refresh();
         return;
       }
       setState(() => _job = result);
       if (result.running) {
-        setState(() => _message =
-            'Update is still processing. Refresh manually later to verify installation.');
-      } else {
-        setState(() => _message = result.rc == 0
-            ? 'Installation completed.'
-            : 'Signing failed; review server Activity.');
-        final succeeded = result.rc == 0;
-        setState(() {
-          _updatingBundle = '';
-          _job = null;
-        });
+        _scheduleStatusCheck(jobId,
+            delay: Duration(seconds: result.needsInput ? 2 : 4));
+        return;
+      }
+      final succeeded = result.rc == 0;
+      setState(() {
+        _updatingBundle = '';
         if (succeeded) {
-          await _refresh();
+          _message = '$_activeApp signed and installed.';
         } else {
-          unawaited(_startNextAutomaticUpdate());
+          _error = 'Signing failed${result.last.isEmpty ? '' : ': ${result.last}'}';
         }
+      });
+      if (succeeded) {
+        setState(() => _job = null);
+        await _refresh();
+      } else {
+        // Keep the failed job panel up until dismissed.
+        unawaited(_startNextAutomaticUpdate());
       }
     } catch (e) {
-      _timer?.cancel();
-      if (mounted) setState(() => _error = 'Cannot monitor job: $e');
+      // A brief Wi-Fi drop must not end monitoring; give up after 5 tries.
+      if (++_pollErrors < 5) {
+        _scheduleStatusCheck(jobId, delay: const Duration(seconds: 6));
+      } else if (mounted) {
+        setState(() => _error = 'Lost track of the signing job: $e');
+      }
     } finally {
       _polling = false;
     }
@@ -370,7 +493,7 @@ class _SideloopScreenState extends State<SideloopScreen>
       await _api.sendCode(_code.text.trim());
       _code.clear();
       if (mounted) setState(() => _message = 'Code submitted.');
-      _scheduleStatusCheck(job.id);
+      _scheduleStatusCheck(job.id, delay: const Duration(seconds: 1));
     } catch (e) {
       if (mounted) setState(() => _error = 'Verification failed: $e');
     } finally {
@@ -380,6 +503,7 @@ class _SideloopScreenState extends State<SideloopScreen>
 
   Future<void> _disconnect() async {
     _timer?.cancel();
+    _autoTimer?.cancel();
     try {
       await _api.disconnect();
       await SideloopBackground.instance.cancel();
@@ -391,6 +515,7 @@ class _SideloopScreenState extends State<SideloopScreen>
         _sources = [];
         _pending = null;
         _job = null;
+        _auto = null;
         _message = '';
         _error = '';
         _password.clear();
@@ -404,6 +529,7 @@ class _SideloopScreenState extends State<SideloopScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _autoTimer?.cancel();
     _api.close();
     _server.dispose();
     _user.dispose();
@@ -616,6 +742,7 @@ class _SideloopScreenState extends State<SideloopScreen>
             )),
           if (_pending != null) _confirmation(_pending!),
           if (_job != null) _jobPanel(_job!),
+          if (_auto != null) _autoPanel(_auto!),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
             child: Row(children: [
@@ -639,9 +766,8 @@ class _SideloopScreenState extends State<SideloopScreen>
           for (final app in _apps) _appPanel(app),
           const SizedBox(height: 12),
           const Text(
-              'Re-sign uses the saved IPA. Reinstall latest downloads '
-              'from a saved source, regardless of version. Installation requires '
-              'Sideloop to reach the iPhone.',
+              'Re-sign: saved IPA. Update / Reinstall latest: downloads from '
+              'the saved source first. Sideloop must reach the iPhone.',
               style: TextStyle(fontSize: 12)),
           const SizedBox(height: 32),
         ]),
@@ -674,7 +800,10 @@ class _SideloopScreenState extends State<SideloopScreen>
                     style: const TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 17))),
             Text(target?.remaining(_state?.now ?? 0) ?? 'Expiry unknown',
-                style: const TextStyle(fontSize: 12)),
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _expiryColor(target))),
           ]),
           const SizedBox(height: 4),
           Text('${app.version} · ${app.bundleId}',
@@ -696,15 +825,97 @@ class _SideloopScreenState extends State<SideloopScreen>
             OutlinedButton(
                 onPressed: _canSign(app) ? () => _choose(app, false) : null,
                 child: const Text('Re-sign')),
-            OutlinedButton(
-                onPressed: !updating && _canSign(app) && source != null
-                    ? () => _choose(app, true)
-                    : null,
-                child: Text(updating ? 'Updating…' : 'Reinstall latest')),
+            if (newer)
+              FilledButton(
+                  onPressed: !updating && _canSign(app)
+                      ? () => _choose(app, true)
+                      : null,
+                  child: Text(
+                      updating ? 'Updating…' : 'Update to ${source.version}'))
+            else
+              OutlinedButton(
+                  onPressed: !updating && _canSign(app) && source != null
+                      ? () => _choose(app, true)
+                      : null,
+                  child: Text(updating ? 'Updating…' : 'Reinstall latest')),
           ]),
         ]),
       ),
     );
+  }
+
+  Color? _expiryColor(SideloopTarget? target) {
+    final left = target?.secondsLeft(_state?.now ?? 0);
+    if (left == null) return null;
+    if (left <= 86400) return Colors.red;
+    if (left <= 2 * 86400) return Colors.orange;
+    return null;
+  }
+
+  String _ago(int epoch) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final s = now - epoch;
+    if (s < 0) {
+      final m = (-s) ~/ 60;
+      return m < 60 ? 'in $m m' : 'in ${m ~/ 60} h ${m % 60} m';
+    }
+    if (s < 3600) return '${s ~/ 60} m ago';
+    if (s < 86400) return '${s ~/ 3600} h ago';
+    return '${s ~/ 86400} d ago';
+  }
+
+  /// Server-side automatic renewal: what is due, the last run, Renew now.
+  Widget _autoPanel(SideloopAutoStatus auto) {
+    final failed = auto.lastRunFailed;
+    return Card(
+        child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.autorenew),
+          const SizedBox(width: 8),
+          const Expanded(
+              child: Text('Automatic renewal',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+          FilledButton.tonal(
+              onPressed: _renewing ||
+                      auto.running ||
+                      _job?.running == true ||
+                      _device?.reachable != true ||
+                      _state?.blocked == true
+                  ? null
+                  : _renewAll,
+              child: Text(auto.running
+                  ? 'Running…'
+                  : _renewing
+                      ? 'Sending…'
+                      : 'Renew now')),
+        ]),
+        if (auto.running) ...[
+          const SizedBox(height: 6),
+          const LinearProgressIndicator(),
+        ],
+        if (auto.paused.isNotEmpty)
+          Text('Paused: ${auto.paused}',
+              style: const TextStyle(color: Colors.orange)),
+        if (auto.lastRun != null)
+          Text(
+              'Last run ${_ago(auto.lastRun!)}: '
+              '${failed ? 'failed' : 'ok'}'
+              '${auto.lastMessage.isEmpty ? '' : ' · ${auto.lastMessage}'}',
+              style: TextStyle(color: failed ? Colors.red : null)),
+        for (final line in auto.failedUpdates)
+          Text(line, style: const TextStyle(color: Colors.red, fontSize: 12)),
+        if (auto.due.isNotEmpty)
+          Text(
+              'Due (under ${auto.renewBelowDays ?? 6} d): '
+              '${auto.due.map((d) => d.app).toSet().join(', ')}',
+              style: const TextStyle(fontSize: 12)),
+        if (!auto.running && auto.nextRun != null && auto.nextRun! > 0)
+          Text('Next check ${_ago(auto.nextRun!)}',
+              style: Theme.of(context).textTheme.bodySmall),
+      ]),
+    ));
   }
 
   Widget _confirmation(_Action action) => Card(
@@ -786,9 +997,9 @@ class _SideloopScreenState extends State<SideloopScreen>
                       setState(() {
                         _job = null;
                         _updatingBundle = '';
-                        _message =
-                            'Cancellation sent. Refresh manually to verify status.';
+                        _message = 'Signing attempt cancelled.';
                       });
+                      unawaited(_refresh());
                     }
                   } catch (e) {
                     if (mounted) setState(() => _error = 'Cancel failed: $e');
